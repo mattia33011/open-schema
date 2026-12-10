@@ -1,0 +1,296 @@
+//! The Applica / Sync flow against real Postgres 18 (SPEC §5, milestone 5): dev → test → prod,
+//! conflicts, first contact, guards, impact notes, hostile names and credentials.
+//! Needs Docker; set OPEN_SCHEMA_SKIP_DOCKER=1 to skip where Docker is unavailable.
+
+mod common;
+
+use common::{Pg, Setup};
+use open_schema_core::compare::sync::{sync_ops, SyncChoice};
+use open_schema_core::compare::{prepare_db, Part, Side};
+use open_schema_core::datasource::Datasources;
+use open_schema_core::ddl::full_script;
+use open_schema_core::model::{Column, QName, Table};
+use open_schema_core::ops::{ColumnUpdate, Edit, ModelOp};
+use open_schema_core::plan::{Plan, PlanOptions};
+use open_schema_core::project::Project;
+use open_schema_core::session::{Op, Session};
+use open_schema_pg::apply::Outcome;
+use open_schema_pg::connect::{test as test_connection, Conn};
+use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared};
+use open_schema_pg::secret::{Keyring, Secrets};
+use std::path::Path;
+
+struct NoKeyring;
+
+impl Keyring for NoKeyring {
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<String> + Sync), pgpass: Option<&Path>) -> Result<(Conn, Compared), String> {
+    let project = Project::open(s.root()).unwrap();
+    let all = Datasources::load(&s.datasources()).unwrap();
+    let target = by_env(&project, &all, env)?;
+    run_compare(&project, target, &Secrets { keyring: &NoKeyring, pgpass: pgpass.map(Path::to_path_buf), env: vars }).await
+}
+
+async fn compare(s: &Setup, env: &str) -> (Conn, Compared) {
+    compare_with(s, env, &|_| None, None).await.unwrap()
+}
+
+fn applicable(c: &Compared) -> Vec<String> {
+    c.cmp.changes.iter().filter(|x| matches!(x.side, Side::Project | Side::TwoWay)).map(|x| x.id.clone()).collect()
+}
+
+async fn plan_of(s: &Setup, conn: &mut Conn, c: &Compared, ids: &[String]) -> Plan {
+    build_plan(conn, &Project::open(s.root()).unwrap(), c, ids, &PlanOptions::default()).await.unwrap()
+}
+
+/// Compare, plan every Project-side item and apply it; the environment's own name confirms.
+async fn align(s: &Setup, env: &str) -> (Plan, Outcome) {
+    let (mut conn, c) = compare(s, env).await;
+    let p = plan_of(s, &mut conn, &c, &applicable(&c)).await;
+    let project = Project::open(s.root()).unwrap();
+    let o = run_apply(&mut conn, &project, &c, &p, &PlanOptions::default(), Some(&c.database)).await.unwrap();
+    assert!(o.ok, "{env}: {o:?}");
+    (p, o)
+}
+
+async fn assert_clean(s: &Setup, env: &str) {
+    let (_, c) = compare(s, env).await;
+    let left: Vec<_> = c.cmp.changes.iter().map(|x| (&x.id, x.side, &x.project, &x.db)).collect();
+    assert!(left.is_empty(), "{env}: {left:?}");
+}
+
+fn edit(s: &Setup, ops: Vec<ModelOp>) {
+    let mut session = Session::new(Project::open(s.root()).unwrap());
+    session.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    let r = session.save().unwrap();
+    assert!(r.conflicts.is_empty() && r.skipped.is_empty(), "{r:?}");
+}
+
+fn user() -> QName {
+    QName::new("public", "user")
+}
+
+#[tokio::test]
+async fn dev_test_prod_with_rename() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev", "test", "prod"], |_| {});
+    for env in ["dev", "test", "prod"] {
+        let (p, _) = align(&s, env).await;
+        assert!(!p.steps.is_empty());
+        pg.psql(env, "INSERT INTO public.\"user\" (email, full_name, tags) VALUES ('ada@example.com', 'Ada', '{vip}'), ('bob@example.com', 'Bob', '{}')").unwrap();
+        assert_clean(&s, env).await;
+        assert!(s.root().join(format!(".open-schema/baseline/{env}/meta.yaml")).is_file());
+    }
+
+    edit(&s, vec![ModelOp::RenameColumn { table: user(), column: "tags".into(), new_name: "labels".into() }]);
+    for env in ["dev", "test", "prod"] {
+        let (p, _) = align(&s, env).await;
+        let sql: Vec<&str> = p.steps.iter().map(|x| x.sql.as_str()).collect();
+        assert!(sql.iter().any(|x| x.contains("RENAME COLUMN")), "{env}: {sql:?}");
+        assert!(sql.iter().all(|x| !x.contains("DROP COLUMN")), "{env}: {sql:?}");
+        assert_eq!(pg.value(env, "SELECT string_agg(labels::text, ',' ORDER BY id) FROM public.\"user\""), "{vip},{}", "{env}");
+        assert_clean(&s, env).await;
+        let base = s.root().join(format!(".open-schema/baseline/{env}"));
+        let stored = std::fs::read_to_string(base.join("db/schema/public/user.sql")).unwrap();
+        assert!(stored.contains("labels") && !stored.contains("tags"), "{env}: {stored}");
+    }
+}
+
+#[tokio::test]
+async fn conflicts_and_one_sided_changes() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let update = |t: &str| ColumnUpdate { data_type: Some(t.into()), ..Default::default() };
+    // Same column changed on both sides, differently.
+    let address = QName::new("public", "address");
+    edit(&s, vec![ModelOp::AlterColumn { table: address, column: "line1".into(), update: update("varchar(250)") }]);
+    pg.psql("dev", "ALTER TABLE public.address ALTER COLUMN line1 TYPE varchar(300)").unwrap();
+    // Database only.
+    pg.psql("dev", "ALTER TABLE store.product ALTER COLUMN name SET DEFAULT 'n'").unwrap();
+    // Project only.
+    let category = QName::new("store", "category");
+    edit(&s, vec![ModelOp::AlterColumn { table: category, column: "name".into(), update: ColumnUpdate { comment: Some(Edit::Set("Nome".into())), ..Default::default() } }]);
+
+    let (_, c) = compare(&s, "dev").await;
+    let side_of = |table: &str, col: &str| c.cmp.changes.iter().find(|x| x.key.name.name == table && x.key.part == Part::Column { name: col.into() }).map(|x| x.side);
+    assert_eq!(side_of("address", "line1"), Some(Side::Conflict), "{:?}", c.cmp.changes);
+    assert_eq!(side_of("product", "name"), Some(Side::Db));
+    assert_eq!(side_of("category", "name"), Some(Side::Project));
+    assert_eq!(c.cmp.changes.len(), 3, "{:?}", c.cmp.changes);
+}
+
+#[tokio::test]
+async fn sync_imports_a_database_change() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql("dev", "ALTER TABLE store.product ALTER COLUMN name SET DEFAULT 'n'; ALTER TABLE public.\"user\" ADD COLUMN nick text; CREATE INDEX user_nick_idx ON public.\"user\" (nick)").unwrap();
+
+    let (_, c) = compare(&s, "dev").await;
+    let import: Vec<String> = c.cmp.changes.iter().filter(|x| x.side == Side::Db).map(|x| x.id.clone()).collect();
+    assert_eq!(import.len(), c.cmp.changes.len(), "{:?}", c.cmp.changes);
+    assert!(import.len() >= 3, "{import:?}");
+    let choice = SyncChoice { import, ..SyncChoice::default() };
+    let project = Project::open(s.root()).unwrap();
+    let prepared = prepare_db(&c.db, &options(&project, &c.target).unwrap());
+    let ops = sync_ops(&project.schema, &prepared, &c.cmp, &choice).unwrap();
+    let mut session = Session::new(project);
+    session.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    assert!(session.save().unwrap().conflicts.is_empty());
+    finish_sync(&session.project, &c, &choice).unwrap();
+
+    let reopened = Project::open(s.root()).unwrap();
+    assert!(reopened.schema.tables[&user()].columns.iter().any(|x| x.name == "nick"));
+    assert_clean(&s, "dev").await;
+}
+
+#[tokio::test]
+async fn first_contact_on_an_existing_database() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let project = Project::open(s.root()).unwrap();
+    pg.psql("dev", &full_script(&project.schema).join("\n\n")).unwrap();
+    let (_, c) = compare(&s, "dev").await;
+    assert!(c.cmp.first);
+    assert!(c.cmp.changes.iter().all(|x| x.side == Side::TwoWay));
+    println!("first contact: {} changes", c.cmp.changes.len());
+    for x in &c.cmp.changes {
+        println!("--- {}\n  project: {}\n  db:      {}", x.id, x.project.as_deref().unwrap_or("(absent)").replace('\n', "\n           "), x.db.as_deref().unwrap_or("(absent)").replace('\n', "\n           "));
+    }
+}
+
+#[tokio::test]
+async fn guards_refuse_before_any_statement() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev", "prod", "test"], |ds| ds.read_only = ds.id == "test");
+    let untouched = |env: &str| assert_eq!(pg.value(env, "SELECT count(*) FROM pg_tables WHERE schemaname IN ('public', 'store')"), "0", "{env} was written");
+    let project = Project::open(s.root()).unwrap();
+    let o = PlanOptions::default();
+
+    let (mut conn, c) = compare(&s, "test").await;
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    assert!(!p.steps.is_empty());
+    let err = run_apply(&mut conn, &project, &c, &p, &o, Some("test")).await.unwrap_err();
+    assert!(err.contains("sola lettura"), "{err}");
+    untouched("test");
+
+    let (mut conn, c) = compare(&s, "prod").await;
+    assert!(c.target.protected);
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    for confirm in [None, Some("dev"), Some("PROD"), Some("")] {
+        let err = run_apply(&mut conn, &project, &c, &p, &o, confirm).await.unwrap_err();
+        assert!(err.contains("Ambiente protetto"), "{confirm:?}: {err}");
+    }
+    untouched("prod");
+
+    let (mut conn, c) = compare(&s, "dev").await;
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    pg.psql("dev", "CREATE TABLE public.sneaky (id int)").unwrap();
+    let err = run_apply(&mut conn, &project, &c, &p, &o, Some("dev")).await.unwrap_err();
+    assert!(err.contains("ricalcola il piano"), "{err}");
+    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
+}
+
+#[tokio::test]
+async fn destructive_steps_carry_impact_notes() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let long = "x".repeat(100);
+    pg.psql("dev", &format!("INSERT INTO public.\"user\" (email, full_name) VALUES ('a@example.com', '{long}'), ('b@example.com', '{long}'), ('c@example.com', 'short')")).unwrap();
+    edit(
+        &s,
+        vec![
+            ModelOp::DropColumn { table: user(), column: "tags".into() },
+            ModelOp::AlterColumn { table: user(), column: "full_name".into(), update: ColumnUpdate { data_type: Some("varchar(50)".into()), ..Default::default() } },
+        ],
+    );
+    let (mut conn, c) = compare(&s, "dev").await;
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    let note = |needle: &str| p.steps.iter().find(|x| x.sql.contains(needle)).unwrap_or_else(|| panic!("{needle}: {p:?}")).note.clone().unwrap_or_default();
+    assert!(note("DROP COLUMN").contains("Elimina i dati di 3 righe"), "{}", note("DROP COLUMN"));
+    assert!(note("varchar(50)").contains("2 valori più lunghi di 50"), "{}", note("varchar(50)"));
+    assert!(p.steps.iter().filter(|x| x.destructive).all(|x| x.note.is_some()));
+    // Planning only reads.
+    assert_eq!(pg.value("dev", "SELECT count(*) FROM information_schema.columns WHERE table_name = 'user' AND column_name = 'tags'"), "1");
+}
+
+#[tokio::test]
+async fn hostile_names_stay_data() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql("dev", "CREATE TABLE public.victim (id int)").unwrap();
+    let table = "x\"; DROP TABLE victim; --";
+    let column = "c\"; DROP TABLE victim; --";
+    let mut t = Table::new(QName::new("public", table));
+    t.comment = Some("it's'; DROP TABLE victim; --".into());
+    t.columns.push(Column { name: column.into(), data_type: "text".into(), not_null: false, default: Some("'a''; DROP TABLE victim; --'".into()), identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
+    edit(&s, vec![ModelOp::CreateTable { table: t }]);
+    align(&s, "dev").await;
+    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE tablename = 'victim'"), "1");
+    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE tablename = 'x\"; DROP TABLE victim; --'"), "1");
+    // Only the database-only table is left to see.
+    let (_, c) = compare(&s, "dev").await;
+    let left: Vec<&str> = c.cmp.changes.iter().map(|x| x.id.as_str()).collect();
+    assert_eq!(left, ["table:public.victim"]);
+}
+
+#[tokio::test]
+async fn credentials_never_leak() {
+    const RIGHT: &str = "s3cr3t-xyz";
+    const WRONG: &str = "wr0ng-pw-abc";
+    let Some(pg) = Pg::start(Some(RIGHT)) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let pgpass = dir.path().join("pgpass");
+    let write = |text: String, mode: u32| {
+        std::fs::write(&pgpass, text).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let line = |pw: &str| format!("127.0.0.1:{}:dev:postgres:{pw}\n", pg.port);
+    let var = |pw: &'static str| move |k: &str| (k == "OPEN_SCHEMA_PASSWORD_DEV").then(|| pw.to_string());
+    let none = |_: &str| None;
+
+    // The right password, from a private pgpass file and from the environment variable.
+    write(line(RIGHT), 0o600);
+    compare_with(&s, "dev", &none, Some(&pgpass)).await.unwrap();
+    compare_with(&s, "dev", &var(RIGHT), None).await.unwrap();
+    let ds = pg.datasource("dev", "dev");
+    let secrets = Secrets { keyring: &NoKeyring, pgpass: None, env: &var(RIGHT) };
+    assert_eq!(test_connection(&ds, &secrets).await.unwrap().database, "dev");
+
+    // Refused: wrong password, no password, a pgpass file others can read.
+    write(line(WRONG), 0o600);
+    let mut errors = vec![
+        compare_with(&s, "dev", &var(WRONG), None).await.err().unwrap(),
+        compare_with(&s, "dev", &none, Some(&pgpass)).await.err().unwrap(),
+        compare_with(&s, "dev", &none, None).await.err().unwrap(),
+    ];
+    write(line(RIGHT), 0o644);
+    errors.push(compare_with(&s, "dev", &none, Some(&pgpass)).await.err().unwrap());
+    let wrong_env = Secrets { keyring: &NoKeyring, pgpass: None, env: &var(WRONG) };
+    errors.push(test_connection(&ds, &wrong_env).await.unwrap_err());
+    for e in &errors {
+        assert!(e.contains("password") || e.contains("autenticazione"), "{e}");
+        for pw in [RIGHT, WRONG] {
+            assert!(!e.contains(pw) && !format!("{e:?}").contains(pw), "{e}");
+        }
+    }
+    for s in [&wrong_env, &secrets] {
+        let dbg = format!("{:?} {ds:?}", s.password(&ds));
+        assert!(!dbg.contains(RIGHT) && !dbg.contains(WRONG), "{dbg}");
+    }
+}

@@ -1,0 +1,1036 @@
+//! Three-way compare, Sync and baseline (SPEC §5.2).
+
+use open_schema_core::compare::baseline::{self, Meta};
+use open_schema_core::compare::sync::{base_after_apply, base_after_sync, get_part, set_part, sync_ops, PartValue, SyncChoice};
+use open_schema_core::compare::*;
+use open_schema_core::datasource::{Datasource, Datasources};
+use open_schema_core::model::*;
+use open_schema_core::project::Project;
+use open_schema_core::session::{Op, Session};
+use open_schema_core::sql::{assemble, parse_file};
+use proptest::prelude::*;
+use std::collections::BTreeSet;
+use std::fs;
+
+pub fn sch(sql: &str) -> Schema {
+    let (stmts, _) = parse_file(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    assemble(vec![("t.sql".into(), stmts)]).0
+}
+
+fn ds(extra: &str) -> Datasource {
+    let y = format!("datasources:\n- id: d1\n  host: h\n  database: d\n  user: u\n{extra}");
+    Datasources::parse(&y).unwrap().datasources.remove(0)
+}
+
+fn opts(ds: &Datasource) -> CompareOptions<'_> {
+    CompareOptions { ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() }
+}
+
+fn base(p: &str, d: &str, o: &CompareOptions) -> Baseline {
+    Baseline { project: prepare_project(&sch(p), o), db: prepare_db(&sch(d), o) }
+}
+
+fn run(p: &str, d: &str, b: Option<(&str, &str)>, o: &CompareOptions) -> Comparison {
+    compare(&sch(p), &sch(d), b.map(|(bp, bd)| base(bp, bd, o)).as_ref(), o)
+}
+
+fn ids(c: &Comparison) -> Vec<&str> {
+    c.changes.iter().map(|c| c.id.as_str()).collect()
+}
+
+fn get<'a>(c: &'a Comparison, id: &str) -> &'a Change {
+    c.changes.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("{id} not in {:?}", ids(c)))
+}
+
+fn side(c: &Comparison, id: &str) -> Side {
+    get(c, id).side
+}
+
+fn q(s: &str, n: &str) -> QName {
+    QName::new(s, n)
+}
+
+// ---------------------------------------------------------------- two-way
+
+const TWO_P: &str = "
+CREATE TABLE s.u (id bigint PRIMARY KEY);
+CREATE TABLE s.t (id bigint NOT NULL, a text, b int, CONSTRAINT t_pk PRIMARY KEY (id), CONSTRAINT ck CHECK (b > 0));
+CREATE INDEX t_a_idx ON s.t (a);
+ALTER TABLE s.t ADD CONSTRAINT t_fk FOREIGN KEY (b) REFERENCES s.u (id);
+COMMENT ON TABLE s.t IS 'P';
+ALTER TABLE s.t OWNER TO alice;
+";
+const TWO_D: &str = "
+CREATE TABLE s.u (id bigint PRIMARY KEY);
+CREATE TABLE s.t (id bigint NOT NULL, a varchar(5), c date, CONSTRAINT t_pk PRIMARY KEY (id), CONSTRAINT ck CHECK (id > 0));
+COMMENT ON TABLE s.t IS 'D';
+ALTER TABLE s.t OWNER TO bob;
+";
+
+#[test]
+fn two_way_differences_per_part_kind() {
+    let d = ds("");
+    let c = run(TWO_P, TWO_D, None, &opts(&d));
+    assert!(c.first);
+    assert_eq!(ids(&c), ["column:s.t.a", "column:s.t.b", "column:s.t.c", "constraint:s.t:ck", "fk:s.t:t_fk", "index:s.t:t_a_idx", "props:s.t"]);
+    assert!(c.changes.iter().all(|c| c.side == Side::TwoWay && c.rename.is_none() && c.blocked.is_none()));
+    let b = get(&c, "column:s.t.b");
+    assert_eq!((b.project.as_deref(), b.db.as_deref()), (Some("b integer"), None));
+    let cc = get(&c, "column:s.t.c");
+    assert_eq!((cc.project.as_ref(), cc.db.as_deref()), (None, Some("c date")));
+    let a = get(&c, "column:s.t.a");
+    assert_eq!((a.project.as_deref(), a.db.as_deref()), (Some("a text"), Some("a varchar(5)")));
+    let p = get(&c, "props:s.t");
+    assert_eq!(p.project.as_deref(), Some("COMMENT ON TABLE s.t IS 'P';\nALTER TABLE s.t OWNER TO alice;"));
+    assert!(p.db.as_deref().unwrap().contains("bob"));
+    assert_eq!(get(&c, "index:s.t:t_a_idx").db, None);
+    assert!(get(&c, "fk:s.t:t_fk").project.as_deref().unwrap().starts_with("ALTER TABLE s.t ADD CONSTRAINT t_fk"));
+}
+
+#[test]
+fn identical_sides_have_no_changes_and_annotations_do_not_count() {
+    let d = ds("");
+    let annotated = "-- @flag red\nCREATE TABLE s.t (\n  -- @note x\n  id bigint NOT NULL,\n  -- @prior nothing\n  CONSTRAINT pk PRIMARY KEY (id)\n);\n-- @note index\nCREATE INDEX t_i ON s.t (id);";
+    let plain = "CREATE TABLE s.t (id bigint NOT NULL, CONSTRAINT pk PRIMARY KEY (id));\nCREATE INDEX t_i ON s.t (id);";
+    let c = run(annotated, plain, None, &opts(&d));
+    assert!(c.changes.is_empty() && c.first, "{:?}", c.changes);
+    let c = run(annotated, plain, Some((plain, plain)), &opts(&d));
+    assert!(c.changes.is_empty() && !c.first);
+}
+
+#[test]
+fn table_on_one_side_only_is_one_table_item() {
+    let d = ds("");
+    let p = "CREATE TABLE s.only_p (id bigint, x text);";
+    let dbs = "CREATE TABLE s.only_d (n date);";
+    let c = run(p, dbs, None, &opts(&d));
+    assert_eq!(ids(&c), ["table:s.only_d", "table:s.only_p"]);
+    assert_eq!(side(&c, "table:s.only_p"), Side::TwoWay);
+    assert!(get(&c, "table:s.only_p").project.as_deref().unwrap().contains("CREATE TABLE s.only_p"));
+    assert_eq!(get(&c, "table:s.only_p").db, None);
+    assert_eq!(get(&c, "table:s.only_d").project, None);
+    // With a baseline: new in the Project → Project; new in the database → Db; dropped in the
+    // database (still in both snapshots) → Db with the Project text.
+    let c = run(p, dbs, Some(("", "")), &opts(&d));
+    assert_eq!((side(&c, "table:s.only_p"), side(&c, "table:s.only_d")), (Side::Project, Side::Db));
+    let both = "CREATE TABLE s.gone (id bigint, x text);";
+    let c = run(both, "", Some((both, both)), &opts(&d));
+    assert_eq!(ids(&c), ["table:s.gone"]);
+    assert_eq!(side(&c, "table:s.gone"), Side::Db);
+    assert!(get(&c, "table:s.gone").project.is_some() && get(&c, "table:s.gone").db.is_none());
+}
+
+// ---------------------------------------------------------------- three-way
+
+#[test]
+fn three_way_sides() {
+    let d = ds("");
+    let t = |ty: &str| format!("CREATE TABLE s.t (id bigint, a {ty});");
+    let (b, x, y) = (t("text"), t("varchar(5)"), t("varchar(9)"));
+    let o = opts(&d);
+    // Nothing changed.
+    assert!(run(&b, &b, Some((&b, &b)), &o).changes.is_empty());
+    // Project only.
+    assert_eq!(side(&run(&x, &b, Some((&b, &b)), &o), "column:s.t.a"), Side::Project);
+    // Database only.
+    assert_eq!(side(&run(&b, &x, Some((&b, &b)), &o), "column:s.t.a"), Side::Db);
+    // Both changed to the same thing: no item.
+    assert!(run(&x, &x, Some((&b, &b)), &o).changes.is_empty());
+    // Both changed differently.
+    let c = run(&x, &y, Some((&b, &b)), &o);
+    assert_eq!(side(&c, "column:s.t.a"), Side::Conflict);
+    assert_eq!(get(&c, "column:s.t.a").project.as_deref(), Some("a varchar(5)"));
+    assert_eq!(get(&c, "column:s.t.a").db.as_deref(), Some("a varchar(9)"));
+    // The two snapshots differ (the database rewrote the text) but each side matches its own.
+    let rewritten = "CREATE TABLE s.t (id bigint, a text, CONSTRAINT ck CHECK (id >= (0)::bigint));";
+    let written = "CREATE TABLE s.t (id bigint, a text, CONSTRAINT ck CHECK (id >= 0));";
+    assert!(run(written, rewritten, Some((written, rewritten)), &o).changes.is_empty());
+    // A part added in the Project only, one removed in the database only.
+    let with_b = "CREATE TABLE s.t (id bigint, a text, b date);";
+    assert_eq!(side(&run(with_b, &b, Some((&b, &b)), &o), "column:s.t.b"), Side::Project);
+    assert_eq!(side(&run(&b, with_b, Some((with_b, with_b)), &o), "column:s.t.b"), Side::Project);
+    assert_eq!(side(&run(&b, with_b, Some((&b, &b)), &o), "column:s.t.b"), Side::Db);
+}
+
+// ---------------------------------------------------------------- renames
+
+#[test]
+fn declared_table_rename() {
+    let d = ds("");
+    let p = "-- @prior old_t\nCREATE TABLE s.new_t (id bigint, x text);";
+    let db = "CREATE TABLE s.old_t (id bigint, x text);";
+    let c = run(p, db, None, &opts(&d));
+    assert_eq!(ids(&c), ["table:s.new_t"]);
+    let ch = get(&c, "table:s.new_t");
+    assert_eq!(ch.rename, Some(Rename { from: "s.old_t".into(), proposed: false }));
+    assert_eq!(ch.side, Side::TwoWay);
+    assert!(ch.project.as_deref().unwrap().contains("CREATE TABLE s.new_t"));
+    assert!(ch.db.as_deref().unwrap().contains("CREATE TABLE s.old_t"), "shows the old DB definition");
+    let c = run(p, db, Some((p, db)), &opts(&d));
+    assert_eq!(side(&c, "table:s.new_t"), Side::Project);
+    // The rename plus a changed column: parts compare after the rename.
+    let db2 = "CREATE TABLE s.old_t (id bigint, x varchar(3));";
+    let c = run(p, db2, Some((p, db)), &opts(&d));
+    assert_eq!(ids(&c), ["column:s.new_t.x", "table:s.new_t"]);
+    // A @prior whose old name is not in the database, or whose new table exists, is no rename.
+    let c = run("-- @prior zzz\nCREATE TABLE s.new_t (id bigint);", "CREATE TABLE s.new_t (id bigint, y date);", None, &opts(&d));
+    assert_eq!(ids(&c), ["column:s.new_t.y"]);
+    // The old name is still in the Project: not a rename.
+    let both = "-- @prior old_t\nCREATE TABLE s.new_t (id bigint);\nCREATE TABLE s.old_t (id bigint);";
+    let c = run(both, "CREATE TABLE s.old_t (id bigint);", None, &opts(&d));
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{c:?}");
+}
+
+#[test]
+fn declared_column_rename() {
+    let d = ds("");
+    let p = "CREATE TABLE s.t (id bigint,\n  -- @prior old_c\n  new_c text);";
+    let db = "CREATE TABLE s.t (id bigint, old_c text);";
+    let c = run(p, db, None, &opts(&d));
+    assert_eq!(ids(&c), ["column:s.t.new_c"]);
+    let ch = get(&c, "column:s.t.new_c");
+    assert_eq!(ch.rename, Some(Rename { from: "old_c".into(), proposed: false }));
+    assert_eq!((ch.project.as_deref(), ch.db.as_deref()), (Some("new_c text"), Some("old_c text")));
+    assert_eq!(ch.side, Side::TwoWay);
+    let c = run(p, db, Some((p, db)), &opts(&d));
+    assert_eq!(side(&c, "column:s.t.new_c"), Side::Project);
+}
+
+#[test]
+fn guessed_table_rename_is_a_db_proposal() {
+    let d = ds("");
+    let p = "CREATE TABLE s.a (id bigint, x text);";
+    let db = "CREATE TABLE s.b (id bigint, x text);";
+    for b in [None, Some((p, p))] {
+        let c = run(p, db, b, &opts(&d));
+        assert_eq!(ids(&c), ["table:s.b"]);
+        let ch = get(&c, "table:s.b");
+        assert_eq!(ch.rename, Some(Rename { from: "s.a".into(), proposed: true }));
+        assert_eq!(ch.side, Side::Db);
+        assert!(ch.project.as_deref().unwrap().contains("CREATE TABLE s.a"), "old definition from the Project");
+        assert!(ch.db.as_deref().unwrap().contains("CREATE TABLE s.b"));
+    }
+    // Two candidates with the same shape: no guess, plain table items.
+    let p2 = "CREATE TABLE s.a1 (id bigint, x text);\nCREATE TABLE s.a2 (id bigint, x text);";
+    let d2 = "CREATE TABLE s.b1 (id bigint, x text);\nCREATE TABLE s.b2 (id bigint, x text);";
+    let c = run(p2, d2, None, &opts(&d));
+    assert_eq!(ids(&c), ["table:s.a1", "table:s.a2", "table:s.b1", "table:s.b2"]);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()));
+    // A different shape or schema is no rename either.
+    let c = run(p, "CREATE TABLE t.b (id bigint, x text);", None, &opts(&d));
+    assert!(c.changes.iter().all(|c| c.rename.is_none()));
+}
+
+#[test]
+fn guessed_column_rename_is_a_db_proposal() {
+    let d = ds("");
+    let p = "CREATE TABLE s.t (id bigint, old_c text NOT NULL);";
+    let db = "CREATE TABLE s.t (id bigint, new_c text NOT NULL);";
+    for b in [None, Some((p, p))] {
+        let c = run(p, db, b, &opts(&d));
+        assert_eq!(ids(&c), ["column:s.t.new_c"]);
+        let ch = get(&c, "column:s.t.new_c");
+        assert_eq!(ch.rename, Some(Rename { from: "old_c".into(), proposed: true }));
+        assert_eq!(ch.side, Side::Db);
+        assert_eq!((ch.project.as_deref(), ch.db.as_deref()), (Some("old_c text NOT NULL"), Some("new_c text NOT NULL")));
+    }
+    // Two columns of the same shape on one side: ambiguous.
+    let p2 = "CREATE TABLE s.t (id bigint, a text, b text);";
+    let d2 = "CREATE TABLE s.t (id bigint, c text, d text);";
+    let c = run(p2, d2, None, &opts(&d));
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{c:?}");
+    assert_eq!(c.changes.len(), 4);
+}
+
+// ---------------------------------------------------------------- filters, ignore, lint
+
+#[test]
+fn ignore_globs_and_lint_blocks() {
+    let d = ds("");
+    let p = "CREATE TABLE s.t (id bigint, c text, e int);\nCREATE TABLE s.skip_me (id bigint);\nCREATE VIEW s.v AS SELECT 1 AS x;";
+    let db = "CREATE TABLE s.t (id bigint, c date, e date);\nCREATE VIEW s.v AS SELECT 2 AS x;";
+    let mut o = opts(&d);
+    let all = compare(&sch(p), &sch(db), None, &o);
+    assert_eq!(ids(&all), ["column:s.t.c", "column:s.t.e", "table:s.skip_me", "view:s.v"]);
+    o.ignore = vec!["s.t.c".into(), "s.skip*".into(), "s.v".into()];
+    let c = compare(&sch(p), &sch(db), None, &o);
+    assert_eq!(ids(&c), ["column:s.t.e"]);
+    assert_eq!(c.ignored, 3);
+    // Lint errors block the table's items, not other tables.
+    let mut o = opts(&d);
+    o.lint_errors.insert(q("s", "t"));
+    let c = compare(&sch(p), &sch(db), None, &o);
+    assert!(get(&c, "column:s.t.c").blocked.as_deref().unwrap().contains("lint"));
+    assert!(get(&c, "table:s.skip_me").blocked.is_none());
+}
+
+#[test]
+fn datasource_filters() {
+    let p = "CREATE TABLE s.t (id bigint);";
+    let db = "CREATE TABLE s.t (id bigint);\nCREATE TABLE x.other (id bigint);\nCREATE TABLE s.tmp_a (id bigint);\nCREATE VIEW s.tmp_v AS SELECT 1 AS x;\nCREATE VIEW s.keep_v AS SELECT 1 AS x;\nCREATE EXTENSION pg_trgm;";
+    let d = ds("");
+    let c = run(p, db, None, &opts(&d));
+    assert_eq!(ids(&c), ["extension:pg_trgm", "table:s.tmp_a", "table:x.other", "view:s.keep_v", "view:s.tmp_v"]);
+    let d = ds("  include:\n  - s.*\n");
+    let c = run(p, db, None, &opts(&d));
+    assert_eq!(ids(&c), ["extension:pg_trgm", "table:s.tmp_a", "view:s.keep_v", "view:s.tmp_v"]);
+    // `exclude` wins, and objects of excluded names go too; extensions and schemas stay.
+    let d = ds("  include:\n  - s.*\n  exclude:\n  - s.tmp*\n");
+    let c = run(p, db, None, &opts(&d));
+    assert_eq!(ids(&c), ["extension:pg_trgm", "view:s.keep_v"]);
+}
+
+// ---------------------------------------------------------------- roles, owner, grants
+
+#[test]
+fn role_map_maps_owner_and_grantees_back() {
+    let d = ds("  role_map:\n    app_owner: real_owner\n    reader: real_reader\n");
+    let mut o = opts(&d);
+    o.manage_grants = true;
+    let p = "CREATE TABLE s.t (id bigint);\nALTER TABLE s.t OWNER TO app_owner;\nGRANT SELECT ON s.t TO reader;";
+    let db = "CREATE TABLE s.t (id bigint);\nALTER TABLE s.t OWNER TO real_owner;\nGRANT SELECT ON s.t TO real_reader;";
+    assert!(compare(&sch(p), &sch(db), None, &o).changes.is_empty());
+    let prepared = prepare_db(&sch(db), &o);
+    assert_eq!(prepared.tables[&q("s", "t")].owner.as_deref(), Some("app_owner"));
+    assert!(prepared.opaque[0].sql.ends_with("TO reader"), "{}", prepared.opaque[0].sql);
+    // An unmapped role is compared as it is.
+    let other = db.replace("real_owner", "bob");
+    let c = compare(&sch(p), &sch(&other), None, &o);
+    assert_eq!(ids(&c), ["props:s.t"]);
+}
+
+#[test]
+fn owner_rules() {
+    let p = "CREATE TABLE s.t (id bigint);\nALTER TABLE s.t OWNER TO alice;";
+    let db = "CREATE TABLE s.t (id bigint);\nALTER TABLE s.t OWNER TO bob;";
+    let d = ds("");
+    assert_eq!(ids(&run(p, db, None, &opts(&d))), ["props:s.t"]);
+    // ignore_owner: the owner is not compared.
+    let d2 = ds("  ignore_owner: true\n");
+    assert!(run(p, db, None, &opts(&d2)).changes.is_empty());
+    // The Project has no owner: unmanaged.
+    assert!(run("CREATE TABLE s.t (id bigint);", db, None, &opts(&d)).changes.is_empty());
+    // A comment still counts without an owner.
+    let c = run("CREATE TABLE s.t (id bigint);\nCOMMENT ON TABLE s.t IS 'x';", db, None, &opts(&d));
+    assert_eq!(ids(&c), ["props:s.t"]);
+    // New table: the owner is in its text unless ignored.
+    let c = run(p, "", None, &opts(&d));
+    assert!(get(&c, "table:s.t").project.as_deref().unwrap().contains("OWNER TO alice"));
+    let c = run(p, "", None, &opts(&d2));
+    assert!(!get(&c, "table:s.t").project.as_deref().unwrap().contains("OWNER"));
+}
+
+#[test]
+fn grants_compared_only_when_managed() {
+    let tbl = "CREATE TABLE s.t (id bigint);\n";
+    let p = format!("{tbl}GRANT SELECT ON s.t TO a;");
+    let db = format!("{tbl}GRANT SELECT, INSERT ON s.t TO a;");
+    let d = ds("");
+    let mut o = opts(&d);
+    // manage_grants off.
+    assert!(compare(&sch(&p), &sch(&db), None, &o).changes.is_empty());
+    o.manage_grants = true;
+    let c = compare(&sch(&p), &sch(&db), None, &o);
+    assert_eq!(ids(&c), ["grants:s.t"]);
+    assert!(get(&c, "grants:s.t").db.as_deref().unwrap().contains("INSERT, SELECT"));
+    // Same set written differently.
+    let same = format!("{tbl}GRANT INSERT ON TABLE s.t TO a;\nGRANT SELECT ON s.t TO a, PUBLIC;");
+    let c = compare(&sch(&same), &sch(&format!("{tbl}GRANT SELECT, INSERT ON s.t TO a;\nGRANT SELECT ON s.t TO PUBLIC;")), None, &o);
+    assert!(c.changes.is_empty(), "{:?}", c.changes);
+    // The Project has no GRANT for the object: its grants are not managed.
+    assert!(compare(&sch(tbl), &sch(&db), None, &o).changes.is_empty());
+    // ignore_grants of the datasource.
+    let d2 = ds("  ignore_grants: true\n");
+    let mut o2 = opts(&d2);
+    o2.manage_grants = true;
+    assert!(compare(&sch(&p), &sch(&db), None, &o2).changes.is_empty());
+    // REVOKE and other statements stay as written, grouped by object.
+    let c = compare(&sch(&format!("{tbl}GRANT SELECT ON s.t TO a;\nREVOKE SELECT ON s.t FROM b;")), &sch(&format!("{tbl}GRANT SELECT ON s.t TO a;")), None, &o);
+    assert_eq!(ids(&c), ["grants:s.t"]);
+}
+
+// ---------------------------------------------------------------- opaque, unnamed
+
+#[test]
+fn opaque_objects_compare_after_normalization() {
+    let d = ds("");
+    let o = opts(&d);
+    let a = "CREATE VIEW s.v AS SELECT 1   AS  x;\nCREATE FUNCTION s.f(a int) RETURNS int LANGUAGE sql AS 'select 1';";
+    let b = "create view s.v as\n  select 1 as x;\nCREATE FUNCTION s.f(a int) RETURNS int LANGUAGE sql AS 'select 1';";
+    assert!(run(a, b, None, &o).changes.is_empty());
+    let c = run(a, "CREATE VIEW s.v AS SELECT 2 AS x;", None, &o);
+    assert_eq!(ids(&c), ["function:s.f", "view:s.v"]);
+    assert_eq!(get(&c, "function:s.f").db, None);
+    assert!(get(&c, "view:s.v").project.as_deref().unwrap().ends_with("x;"));
+    // Statements of one object are grouped; order does not matter; trigger and comment too.
+    let g1 = "CREATE VIEW s.v AS SELECT 1 AS x;\nCOMMENT ON VIEW s.v IS 'c';";
+    let g2 = "COMMENT ON VIEW s.v IS 'c';\nCREATE VIEW s.v AS SELECT 1 AS x;";
+    assert!(run(g1, g2, None, &o).changes.is_empty());
+}
+
+#[test]
+fn unnamed_statements_are_counted() {
+    let d = ds("");
+    let one = "COMMENT ON COLUMN s.nope.x IS 'a';";
+    let c = run(one, &format!("{one}\n{}", "COMMENT ON COLUMN s.nope.y IS 'b';"), None, &opts(&d));
+    assert_eq!(c.unnamed, 3);
+    assert!(c.changes.is_empty());
+}
+
+// ---------------------------------------------------------------- ids and keys
+
+#[test]
+fn keys_ids_paths_and_object_names() {
+    let k = |s: &str, n: &str, part| ItemKey::new(q(s, n), part);
+    assert_eq!(k("s", "t", Part::Table).path(), "s.t");
+    assert_eq!(k("s", "t", Part::Props).id(), "props:s.t");
+    assert_eq!(k("s", "t", Part::Constraint { name: "c".into() }).path(), "s.t:c");
+    assert_eq!(k("s", "t", Part::ForeignKey { name: "f".into() }).path(), "s.t:f");
+    assert_eq!(k("s", "v", Part::Object { object: "view".into() }).path(), "s.v");
+    assert_eq!(object_name(&q("", "pg_trgm")), "pg_trgm");
+    assert_eq!(object_name(&q("a", "a")), "a");
+    assert_eq!(object_name(&q("a", "b")), "a.b");
+}
+
+// ---------------------------------------------------------------- sync
+
+const SYNC_P: &str = "
+-- @note keep me
+CREATE TABLE s.t (
+  -- @flag red
+  id bigint NOT NULL,
+  a text,
+  CONSTRAINT pk PRIMARY KEY (id)
+);
+COMMENT ON TABLE s.t IS 'mine';
+CREATE VIEW s.v AS SELECT 1 AS x;
+CREATE TABLE s.gone (id bigint);
+";
+const SYNC_D: &str = "
+CREATE TABLE s.t (id bigint NOT NULL, a varchar(9), b date, CONSTRAINT pk PRIMARY KEY (id));
+COMMENT ON TABLE s.t IS 'theirs';
+ALTER TABLE s.t OWNER TO bob;
+CREATE VIEW s.v AS SELECT 2 AS x;
+CREATE TABLE s.fresh (id bigint, n int);
+";
+
+fn session(sql: &str) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    fs::write(dir.path().join("schema/all.sql"), sql).unwrap();
+    let p = Project::open(dir.path()).unwrap();
+    (dir, Session::new(p))
+}
+
+fn choice(import: &[&str]) -> SyncChoice {
+    SyncChoice { import: import.iter().map(|s| s.to_string()).collect(), ..Default::default() }
+}
+
+/// Applies the Sync of `import` and returns the new Project.
+fn sync(project: &str, db: &str, base: Option<(&str, &str)>, c: &SyncChoice) -> Result<Schema, String> {
+    let d = ds("");
+    let o = opts(&d);
+    let (_dir, mut s) = session(project);
+    let cmp = compare(&s.project.schema, &sch(db), base.map(|(a, b)| self::base(a, b, &o)).as_ref(), &o);
+    let ops = sync_ops(&s.project.schema, &prepare_db(&sch(db), &o), &cmp, c)?;
+    s.apply(ops.into_iter().map(Op::Model).collect(), None)?;
+    Ok(s.project.schema.clone())
+}
+
+#[test]
+fn sync_imports_parts_keeping_annotations() {
+    let all = ["column:s.t.a", "column:s.t.b", "props:s.t", "table:s.fresh", "table:s.gone", "view:s.v"];
+    let out = sync(SYNC_P, SYNC_D, None, &choice(&all)).unwrap();
+    let t = &out.tables[&q("s", "t")];
+    assert_eq!(t.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["id", "a", "b"]);
+    assert_eq!(t.columns[0].annotations[0].raw, "@flag red", "annotations of the Project stay on parts");
+    assert_eq!(t.columns[1].data_type, "varchar(9)");
+    assert_eq!(t.comment.as_deref(), Some("theirs"));
+    assert_eq!(t.owner, None, "an owner the Project does not manage stays unmanaged");
+    assert_eq!(t.annotations[0].raw, "@note keep me");
+    assert!(out.tables.contains_key(&q("s", "fresh")) && !out.tables.contains_key(&q("s", "gone")));
+    assert!(out.opaque.iter().any(|o| o.kind == "view" && o.sql.contains("SELECT 2")), "objects replaced");
+}
+
+#[test]
+fn sync_partial_import_and_table_with_annotations() {
+    // Importing a whole table that exists on both sides keeps its annotations.
+    let out = sync(SYNC_P, SYNC_D.replace("varchar(9)", "text").as_str(), None, &choice(&["props:s.t"])).unwrap();
+    assert_eq!(out.tables[&q("s", "t")].comment.as_deref(), Some("theirs"));
+    // Nothing chosen: no ops.
+    let d = ds("");
+    let o = opts(&d);
+    let p = sch(SYNC_P);
+    let cmp = compare(&p, &sch(SYNC_D), None, &o);
+    assert!(sync_ops(&p, &prepare_db(&sch(SYNC_D), &o), &cmp, &SyncChoice::default()).unwrap().is_empty());
+}
+
+#[test]
+fn sync_removes_objects_and_grants_replaced() {
+    let d = ds("");
+    let mut o = opts(&d);
+    o.manage_grants = true;
+    let p = "CREATE TABLE s.t (id bigint);\nGRANT SELECT ON s.t TO a;\nCREATE VIEW s.v AS SELECT 1 AS x;";
+    let db = "CREATE TABLE s.t (id bigint);\nGRANT INSERT ON s.t TO a;";
+    let (_dir, mut s) = session(p);
+    let cmp = compare(&s.project.schema, &sch(db), None, &o);
+    let ops = sync_ops(&s.project.schema, &prepare_db(&sch(db), &o), &cmp, &choice(&["grants:s.t", "view:s.v"])).unwrap();
+    s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    let grants: Vec<_> = s.project.schema.opaque.iter().filter(|o| o.kind == "grant").map(|o| o.sql.as_str()).collect();
+    assert_eq!(grants, ["GRANT INSERT ON TABLE s.t TO a"]);
+    assert!(s.project.schema.opaque.iter().all(|o| o.kind != "view"), "removed object");
+}
+
+#[test]
+fn sync_errors() {
+    // An item changed in the Project goes to the database with Applica.
+    let e = sync("CREATE TABLE s.t (id bigint, a int);", "CREATE TABLE s.t (id bigint);", Some(("CREATE TABLE s.t (id bigint);", "CREATE TABLE s.t (id bigint);")), &choice(&["column:s.t.a"])).unwrap_err();
+    assert!(e.contains("column:s.t.a") && e.contains("Applica"), "{e}");
+    // A part of a table the Project does not have yet (its guessed rename is not imported).
+    let e = sync("CREATE TABLE s.a (id bigint, x text);", "CREATE TABLE s.b (id bigint, x text);\nCREATE INDEX b_i ON s.b (x);", Some(("CREATE TABLE s.a (id bigint, x text);", "CREATE TABLE s.a (id bigint, x text);")), &choice(&["index:s.b:b_i"])).unwrap_err();
+    assert!(e.contains("index:s.b:b_i") && e.contains("s.b"), "{e}");
+}
+
+#[test]
+fn sync_proposed_renames_add_prior() {
+    let p = "-- @note n\nCREATE TABLE s.a (id bigint, x text NOT NULL);";
+    let db = "CREATE TABLE s.b (id bigint, x text NOT NULL);";
+    let out = sync(p, db, None, &choice(&["table:s.b"])).unwrap();
+    let t = &out.tables[&q("s", "b")];
+    assert!(!out.tables.contains_key(&q("s", "a")));
+    assert_eq!(t.annotations.iter().map(|a| a.raw.as_str()).collect::<Vec<_>>(), ["@prior a", "@note n"]);
+    // Column rename inside a table.
+    let p = "CREATE TABLE s.t (id bigint,\n  -- @flag x\n  old_c text NOT NULL);";
+    let db = "CREATE TABLE s.t (id bigint, new_c text NOT NULL);";
+    let out = sync(p, db, None, &choice(&["column:s.t.new_c"])).unwrap();
+    let c = &out.tables[&q("s", "t")].columns[1];
+    assert_eq!(c.name, "new_c");
+    assert_eq!(c.annotations.iter().map(|a| a.raw.as_str()).collect::<Vec<_>>(), ["@prior old_c", "@flag x"]);
+    // Split: not a rename, the old goes and the new comes in.
+    let mut ch = choice(&["table:s.b"]);
+    ch.split = vec!["table:s.b".into()];
+    let out = sync("CREATE TABLE s.a (id bigint, x text);", "CREATE TABLE s.b (id bigint, x text);", None, &ch).unwrap();
+    assert!(out.tables.contains_key(&q("s", "b")) && !out.tables.contains_key(&q("s", "a")));
+    assert!(out.tables[&q("s", "b")].annotations.is_empty());
+    let mut ch = choice(&["column:s.t.new_c"]);
+    ch.split = vec!["column:s.t.new_c".into()];
+    let out = sync("CREATE TABLE s.t (id bigint, old_c text NOT NULL);", db, None, &ch).unwrap();
+    let names: Vec<_> = out.tables[&q("s", "t")].columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["id", "new_c"]);
+}
+
+#[test]
+fn sync_declared_rename_imports_part_of_renamed_table() {
+    // @prior table: the Project already has the new name; a database column change is imported on it.
+    let p = "-- @prior old_t\nCREATE TABLE s.new_t (id bigint);";
+    let db = "CREATE TABLE s.old_t (id bigint, y date);";
+    let out = sync(p, db, Some((p, "CREATE TABLE s.old_t (id bigint);")), &choice(&["column:s.new_t.y"])).unwrap();
+    assert_eq!(out.tables[&q("s", "new_t")].columns.len(), 2);
+    // The baseline follows: the column is imported into it, so it is no longer a database change.
+    let d = ds("");
+    let o = opts(&d);
+    let (pp, dbs) = (sch(p), sch(db));
+    let start = base("CREATE TABLE s.old_t (id bigint);", "CREATE TABLE s.old_t (id bigint);", &o);
+    let cmp = compare(&pp, &dbs, Some(&start), &o);
+    let b = base_after_sync(Some(start), &prepare_db(&dbs, &o), &cmp, &choice(&["column:s.new_t.y"]));
+    let c = compare(&pp, &dbs, Some(&b), &o);
+    assert!(c.changes.iter().all(|c| c.id != "column:s.new_t.y" || c.side != Side::Db), "{:?}", ids(&c));
+}
+
+#[test]
+fn get_and_set_part_for_every_part() {
+    let s = sch("CREATE TABLE s.t (id bigint NOT NULL, a int, CONSTRAINT pk PRIMARY KEY (id), CONSTRAINT ck CHECK (a > 0));\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (id);\nCREATE INDEX i ON s.t (a);\nCOMMENT ON TABLE s.t IS 'c';\nALTER TABLE s.t OWNER TO o;\nGRANT SELECT ON s.t TO a;\nCREATE VIEW s.v AS SELECT 1 AS x;");
+    let k = |p| ItemKey::new(q("s", "t"), p);
+    let parts = [
+        Part::Table,
+        Part::Column { name: "a".into() },
+        Part::Constraint { name: "ck".into() },
+        Part::ForeignKey { name: "f".into() },
+        Part::Index { name: "i".into() },
+        Part::Props,
+    ];
+    for p in parts {
+        let key = k(p);
+        let v = get_part(&s, &key).unwrap_or_else(|| panic!("{key:?}"));
+        let mut c = s.clone();
+        set_part(&mut c, &key, None);
+        assert_ne!(c, s, "{key:?} removed");
+        assert!(get_part(&c, &key).is_none() || matches!(key.part, Part::Props), "{key:?}");
+        set_part(&mut c, &key, Some(v));
+        if key.part != Part::Table {
+            assert_eq!(c.tables[&q("s", "t")].columns.len(), 2);
+        }
+    }
+    // Round trip for every part but Table (which replaces the whole table) restores the schema.
+    let mut c = s.clone();
+    for p in [Part::Column { name: "a".into() }, Part::Constraint { name: "ck".into() }, Part::ForeignKey { name: "f".into() }, Part::Index { name: "i".into() }] {
+        let key = k(p);
+        let v = get_part(&c, &key);
+        set_part(&mut c, &key, None);
+        set_part(&mut c, &key, v);
+    }
+    assert_eq!(c.tables[&q("s", "t")].constraints.len(), 2);
+    assert_eq!(c.tables[&q("s", "t")].indexes.len(), 1);
+    // Props.
+    assert_eq!(get_part(&s, &k(Part::Props)), Some(PartValue::Props { comment: Some("c".into()), owner: Some("o".into()) }));
+    let mut c = s.clone();
+    set_part(&mut c, &k(Part::Props), Some(PartValue::Props { comment: None, owner: Some("z".into()) }));
+    assert_eq!((c.tables[&q("s", "t")].comment.clone(), c.tables[&q("s", "t")].owner.clone()), (None, Some("z".into())));
+    set_part(&mut c, &k(Part::Props), None);
+    assert_eq!(c.tables[&q("s", "t")].owner, None);
+    // Opaque groups.
+    let gk = k(Part::Grants);
+    let Some(PartValue::Opaque(g)) = get_part(&s, &gk) else { panic!() };
+    assert_eq!(g.len(), 1);
+    let vk = ItemKey::new(q("s", "v"), Part::Object { object: "view".into() });
+    let mut c = s.clone();
+    set_part(&mut c, &gk, None);
+    set_part(&mut c, &vk, None);
+    assert!(c.opaque.is_empty());
+    set_part(&mut c, &gk, Some(PartValue::Opaque(g)));
+    assert_eq!(c.opaque.len(), 1);
+    assert!(get_part(&s, &ItemKey::new(q("s", "zz"), Part::Grants)).is_none());
+    // Missing table; a part of a missing table creates it empty; wrong value kinds are no-ops.
+    assert!(get_part(&s, &ItemKey::new(q("s", "nope"), Part::Props)).is_none());
+    let mut c = Schema::default();
+    let col = Column { name: "x".into(), data_type: "int".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
+    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Column { name: "x".into() }), Some(PartValue::Column(col)));
+    assert_eq!(c.tables[&q("s", "n")].columns.len(), 1);
+    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Index { name: "zz".into() }), None);
+    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Table), None);
+    assert!(c.tables.is_empty());
+    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Constraint { name: "c".into() }), Some(PartValue::Props { comment: None, owner: None }));
+    assert!(c.tables[&q("s", "n")].constraints.is_empty());
+}
+
+// ---------------------------------------------------------------- baseline updates
+
+fn changes<'a>(c: &'a Comparison, ids: &[&str]) -> Vec<&'a Change> {
+    ids.iter().map(|i| get(c, i)).collect()
+}
+
+#[test]
+fn base_after_sync_rules() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.t (id bigint, a text);\nCREATE TABLE s.k (id bigint, a text);";
+    let db = "CREATE TABLE s.t (id bigint, a int);\nCREATE TABLE s.k (id bigint, a date);";
+    let dbp = prepare_db(&sch(db), &o);
+    // First time: the baseline is the database on both sides; imported items are the same anyway.
+    let cmp = compare(&sch(p), &sch(db), None, &o);
+    let b = base_after_sync(None, &dbp, &cmp, &choice(&["column:s.t.a"]));
+    assert_eq!(b.project, dbp);
+    assert_eq!(b.db, dbp);
+    // Later: imported items take the database version on both sides; keep_project only the db side.
+    let start = base(p, p, &o);
+    let cmp = compare(&sch(p), &sch(db), Some(&start), &o);
+    assert_eq!(side(&cmp, "column:s.t.a"), Side::Db);
+    let mut ch = choice(&["column:s.t.a"]);
+    ch.keep_project = vec!["column:s.k.a".into()];
+    let b = base_after_sync(Some(start.clone()), &dbp, &cmp, &ch);
+    let col = |s: &Schema, t: &str| s.tables[&q("s", t)].columns[1].data_type.clone();
+    assert_eq!((col(&b.project, "t"), col(&b.db, "t")), ("integer".into(), "integer".into()));
+    assert_eq!((col(&b.project, "k"), col(&b.db, "k")), ("text".into(), "date".into()));
+}
+
+#[test]
+fn base_after_sync_and_apply_rename_remove_old_keys() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.a (id bigint, x text NOT NULL);";
+    let db = "CREATE TABLE s.b (id bigint, x text NOT NULL);";
+    let dbp = prepare_db(&sch(db), &o);
+    let start = base(p, p, &o);
+    let cmp = compare(&sch(p), &sch(db), Some(&start), &o);
+    assert!(get(&cmp, "table:s.b").rename.is_some());
+    let b = base_after_sync(Some(start.clone()), &dbp, &cmp, &choice(&["table:s.b"]));
+    assert!(!b.project.tables.contains_key(&q("s", "a")) && !b.db.tables.contains_key(&q("s", "a")));
+    assert!(b.project.tables.contains_key(&q("s", "b")) && b.db.tables.contains_key(&q("s", "b")));
+    // keep_project of a renamed item drops the old key on the database side only.
+    let ch = SyncChoice { keep_project: vec!["table:s.b".into()], ..Default::default() };
+    let b = base_after_sync(Some(start.clone()), &dbp, &cmp, &ch);
+    assert!(b.project.tables.contains_key(&q("s", "a")) && !b.db.tables.contains_key(&q("s", "a")) && b.db.tables.contains_key(&q("s", "b")));
+
+    // Applica of a declared rename: old key removed, both sides take the new key.
+    let pp = "-- @prior a\nCREATE TABLE s.b (id bigint, x text NOT NULL);";
+    let pd = "CREATE TABLE s.a (id bigint, x text NOT NULL);";
+    let start = base(pp, pd, &o);
+    let cmp = compare(&sch(pp), &sch(pd), Some(&base(pd, pd, &o)), &o);
+    let after = prepare_db(&sch("CREATE TABLE s.b (id bigint, x text NOT NULL);"), &o);
+    let applied = changes(&cmp, &["table:s.b"]);
+    let b = base_after_apply(Some(start), &sch(pp), &after, &cmp, &applied);
+    assert!(!b.project.tables.contains_key(&q("s", "a")) && !b.db.tables.contains_key(&q("s", "a")));
+    assert!(b.project.tables.contains_key(&q("s", "b")) && b.db.tables.contains_key(&q("s", "b")));
+    // Column rename.
+    let pp = "CREATE TABLE s.t (id bigint,\n  -- @prior x\n  y text);";
+    let pd = "CREATE TABLE s.t (id bigint, x text);";
+    let cmp = compare(&sch(pp), &sch(pd), None, &o);
+    let after = prepare_db(&sch("CREATE TABLE s.t (id bigint, y text);"), &o);
+    let b = base_after_apply(None, &sch(pp), &after, &cmp, &changes(&cmp, &["column:s.t.y"]));
+    assert_eq!(b.project, after, "no annotations in the baseline");
+    assert_eq!(b.db, after);
+    // GRANTs of the Project enter the baseline in canonical form (one per role).
+    let mut og = opts(&d);
+    og.manage_grants = true;
+    let pg = "CREATE TABLE s.t (id bigint);\nGRANT SELECT, INSERT ON s.t TO a, b;";
+    let cmp_g = compare(&sch(pg), &sch("CREATE TABLE s.t (id bigint);\nGRANT SELECT ON s.t TO a;"), None, &og);
+    let b = base_after_apply(None, &sch(pg), &prepare_db(&sch(pg), &og), &cmp_g, &changes(&cmp_g, &["grants:s.t"]));
+    let b = base_after_apply(Some(b), &sch(pg), &prepare_db(&sch(pg), &og), &cmp_g, &changes(&cmp_g, &["grants:s.t"]));
+    assert!(compare(&sch(pg), &sch(pg), Some(&b), &og).changes.is_empty());
+    let start = base(pd, pd, &o);
+    let b = base_after_apply(Some(start), &sch(pp), &after, &cmp, &changes(&cmp, &["column:s.t.y"]));
+    assert_eq!(b.db.tables[&q("s", "t")].columns[1].name, "y");
+    assert_eq!(b.project.tables[&q("s", "t")].columns.len(), 2);
+}
+
+// ---------------------------------------------------------------- baseline on disk
+
+#[test]
+fn baseline_round_trip_list_and_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let d = ds("");
+    let o = opts(&d);
+    assert!(baseline::load(root, "d1").unwrap().is_none());
+    assert!(baseline::list(root).is_empty());
+    let mut o = o;
+    o.manage_grants = true;
+    let o = o;
+    let b = base("CREATE TABLE s.t (id bigint NOT NULL, a text);\nCREATE VIEW s.v AS SELECT 1 AS x;\nGRANT SELECT ON s.t TO a, PUBLIC;", "CREATE TABLE s.t (id bigint NOT NULL, a text);\nCREATE VIEW s.v AS SELECT 2 AS x;", &o);
+    let meta = Meta { synced_at: "2026-01-01T00:00:00Z".into(), server_version: "18".into() };
+    baseline::save(root, "d1", &b, &meta).unwrap();
+    assert_eq!(fs::read_to_string(root.join(".open-schema/.gitignore")).unwrap(), "*\n");
+    let (back, m) = baseline::load(root, "d1").unwrap().unwrap();
+    // The files remember where objects were read from; the content is the same.
+    assert_eq!((prepare_project(&back.project, &o), prepare_project(&back.db, &o), m), (b.project.clone(), b.db.clone(), meta.clone()));
+    // Saving again replaces it; the .gitignore is left alone.
+    let b2 = Baseline { project: Schema::default(), db: b.db.clone() };
+    baseline::save(root, "d1", &b2, &Meta { synced_at: "later".into(), ..meta.clone() }).unwrap();
+    let (back, m) = baseline::load(root, "d1").unwrap().unwrap();
+    assert!(back.project.tables.is_empty() && !back.db.tables.is_empty() && m.synced_at == "later");
+    baseline::save(root, "other", &b, &meta).unwrap();
+    // A stray folder with an invalid id is not listed.
+    fs::create_dir_all(root.join(".open-schema/baseline/Bad.Id")).unwrap();
+    let l = baseline::list(root);
+    assert_eq!(l.keys().collect::<Vec<_>>(), ["d1", "other"]);
+    // Invalid ids are rejected everywhere.
+    for id in ["", "../x", "A", "a/b", ".hidden"] {
+        assert!(baseline::dir(root, id).is_err(), "{id}");
+        assert!(baseline::load(root, id).is_err());
+        assert!(baseline::save(root, id, &b, &meta).is_err());
+    }
+    // Corrupt pieces read as "no baseline".
+    fs::write(root.join(".open-schema/baseline/d1/meta.yaml"), "{{{").unwrap();
+    assert!(baseline::load(root, "d1").unwrap().is_none());
+    baseline::save(root, "d1", &b, &meta).unwrap();
+    fs::write(root.join(".open-schema/baseline/d1/db/schema/broken.sql"), "CREATE TABLE (").unwrap();
+    assert!(baseline::load(root, "d1").unwrap().is_none());
+    baseline::save(root, "d1", &b, &meta).unwrap();
+    fs::remove_dir_all(root.join(".open-schema/baseline/d1/project")).unwrap();
+    assert!(baseline::load(root, "d1").unwrap().is_none());
+    assert!(!baseline::list(root).contains_key("d1"));
+}
+
+// ---------------------------------------------------------------- property tests
+
+const NAMES: &[&str] = &["id", "name", "Price", "a b", "x\"y", "tot_2"];
+const TYPES: &[&str] = &["bigint", "integer", "text", "varchar(35)", "numeric(10,2)", "timestamptz", "boolean"];
+
+fn table_sql(i: usize, cols: &[(usize, usize, bool)], idx: bool, owner: bool) -> String {
+    let mut seen = BTreeSet::new();
+    let cols: Vec<_> = cols.iter().filter(|(n, ..)| seen.insert(*n)).collect();
+    let body: Vec<String> = cols.iter().map(|(n, t, nn)| format!("\"{}\" {}{}", NAMES[*n].replace('"', "\"\""), TYPES[*t], if *nn { " NOT NULL" } else { "" })).collect();
+    let mut s = format!("CREATE TABLE s.t{i} ({});\n", body.join(", "));
+    if idx {
+        s.push_str(&format!("CREATE INDEX t{i}_ix ON s.t{i} (\"{}\");\n", NAMES[cols[0].0].replace('"', "\"\"")));
+    }
+    if owner {
+        s.push_str(&format!("ALTER TABLE s.t{i} OWNER TO o{i};\n"));
+    }
+    s
+}
+
+fn schema_strategy() -> impl Strategy<Value = String> {
+    let col = (0..NAMES.len(), 0..TYPES.len(), any::<bool>());
+    prop::collection::vec((prop::collection::vec(col, 1..5), any::<bool>(), any::<bool>()), 0..4).prop_map(|ts| ts.iter().enumerate().map(|(i, (c, ix, ow))| table_sql(i, c, *ix, *ow)).collect())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(150))]
+
+    #[test]
+    fn compare_with_itself_is_empty(x in schema_strategy()) {
+        let d = ds("");
+        let o = opts(&d);
+        let c = run(&x, &x, None, &o);
+        prop_assert!(c.changes.is_empty(), "{:?}", ids(&c));
+        let c = run(&x, &x, Some((&x, &x)), &o);
+        prop_assert!(c.changes.is_empty(), "{:?}", ids(&c));
+    }
+
+    #[test]
+    fn ids_are_unique(a in schema_strategy(), b in schema_strategy()) {
+        let d = ds("");
+        let o = opts(&d);
+        for base in [None, Some((a.as_str(), b.as_str())), Some((b.as_str(), a.as_str()))] {
+            let c = run(&a, &b, base, &o);
+            let set: BTreeSet<&str> = ids(&c).into_iter().collect();
+            prop_assert_eq!(set.len(), c.changes.len(), "{:?}", ids(&c));
+        }
+    }
+}
+
+#[test]
+fn implicit_not_null_is_not_a_difference() {
+    let ds = ds("");
+    let c = run("CREATE TABLE public.t (id bigint GENERATED BY DEFAULT AS IDENTITY, k integer, CONSTRAINT t_pkey PRIMARY KEY (k));", "CREATE TABLE public.t (id bigint GENERATED BY DEFAULT AS IDENTITY NOT NULL, k integer NOT NULL, CONSTRAINT t_pkey PRIMARY KEY (k));", None, &opts(&ds));
+    assert!(c.changes.is_empty(), "{:?}", c.changes);
+}
+
+// ---------------------------------------------------------------- adversarial review regressions
+
+#[test]
+fn filters_hide_project_objects_too() {
+    let d = ds("  exclude: ['public.legacy_*']\n");
+    let c = run("CREATE TABLE public.legacy_x (id int);\nCREATE TABLE public.t (id int);", "CREATE TABLE public.t (id int);", None, &opts(&d));
+    assert!(c.changes.is_empty(), "{:?}", c.changes);
+}
+
+#[test]
+fn picked_schemas_limit_both_sides_and_the_baseline() {
+    let (p, db) = ("CREATE SCHEMA a;\nCREATE TABLE a.t (id int);\nCREATE SCHEMA b;\nCREATE TABLE b.t (id int);", "CREATE SCHEMA a;\nCREATE TABLE a.t (id int, n int);\nCREATE SCHEMA b;\nCREATE TABLE b.t (id int, m int);\nCREATE SCHEMA c;");
+    let all = ds("");
+    let mut only_a = all.clone();
+    only_a.scope = vec!["a".into()];
+    let (oa, oall) = (opts(&only_a), opts(&all));
+    // Only schema `a`: nothing of `b` or `c` (tables, schema statements) shows up on either side.
+    let cmp = run(p, db, None, &oa);
+    assert!(!cmp.changes.is_empty() && cmp.changes.iter().all(|c| c.key.name.schema == "a"), "{:?}", ids(&cmp));
+    // Sync of `a` writes the baseline; the next read of everything still offers `b` and `c`, and `a` is clean.
+    let b = base_after_sync(None, &prepare_db(&sch(db), &oa), &cmp, &SyncChoice { import: cmp.changes.iter().map(|c| c.id.clone()).collect(), ..Default::default() });
+    let imported = p.replace("a.t (id int)", "a.t (id int, n int)");
+    let rest = compare(&sch(&imported), &sch(db), Some(&b), &oall);
+    assert!(!rest.changes.is_empty() && rest.changes.iter().all(|c| c.key.name.schema != "a"), "{:?}", ids(&rest));
+    // And the baseline of other schemas does not leak into a scoped compare.
+    let again = compare(&sch(&imported), &sch(db), Some(&b), &oa);
+    assert!(again.changes.is_empty(), "{:?}", ids(&again));
+}
+
+#[test]
+fn a_table_kept_as_text_never_shares_an_id_with_a_modeled_one() {
+    // Modeled in the Project, partitioned (kept as text) in the database: two changes, two ids.
+    let d = ds("");
+    let o = opts(&d);
+    let cmp = run("CREATE TABLE s.p (id int);", "CREATE TABLE s.p (id int) PARTITION BY LIST (id);", Some(("", "")), &o);
+    let all = ids(&cmp);
+    let unique: BTreeSet<&str> = all.iter().copied().collect();
+    assert_eq!(unique.len(), all.len(), "{all:?}");
+    assert!(all.contains(&"table:s.p") && all.contains(&"table-text:s.p"), "{all:?}");
+    // Syncing the database one must not drag in the Project's change.
+    let db = prepare_db(&sch("CREATE TABLE s.p (id int) PARTITION BY LIST (id);"), &o);
+    sync_ops(&sch("CREATE TABLE s.p (id int);"), &db, &cmp, &SyncChoice { import: vec!["table-text:s.p".into()], ..Default::default() }).unwrap();
+}
+
+#[test]
+fn first_baseline_keeps_database_only_objects_importable() {
+    let d = ds("");
+    let o = opts(&d);
+    let (p, db) = ("CREATE TABLE s.t (id int);", "CREATE TABLE s.t (id int);\nCREATE TABLE s.extra (id int);\nCREATE INDEX extra_i ON s.t (id);");
+    let cmp = run(p, db, None, &o);
+    // A first Sync that imports nothing: the database-only objects stay offered by Sync, not as drops.
+    let b = base_after_sync(None, &prepare_db(&sch(db), &o), &cmp, &SyncChoice::default());
+    let again = compare(&sch(p), &sch(db), Some(&b), &o);
+    assert!(!again.changes.is_empty() && again.changes.iter().all(|c| c.side == Side::Db), "{:?}", again.changes);
+    // Same after a first Applica of something else.
+    let b = base_after_apply(None, &sch(p), &prepare_db(&sch(db), &o), &cmp, &[]);
+    assert!(compare(&sch(p), &sch(db), Some(&b), &o).changes.iter().all(|c| c.side == Side::Db));
+}
+
+#[test]
+fn applied_rename_does_not_hide_other_parts() {
+    let d = ds("");
+    let o = opts(&d);
+    let pp = "-- @prior a\nCREATE TABLE s.b (id bigint, note text);";
+    let pd = "CREATE TABLE s.a (id bigint);";
+    let start = base(pd, pd, &o);
+    let cmp = compare(&sch(pp), &sch(pd), Some(&start), &o);
+    let after = prepare_db(&sch("CREATE TABLE s.b (id bigint);"), &o);
+    let b = base_after_apply(Some(start), &sch(pp), &after, &cmp, &changes(&cmp, &["table:s.b"]));
+    let next = compare(&sch(pp), &sch("CREATE TABLE s.b (id bigint);"), Some(&b), &o);
+    assert_eq!(next.changes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["column:s.b.note"]);
+}
+
+#[test]
+fn sync_of_grants_keeps_the_ones_not_managed() {
+    let p = Project::create(tempfile::tempdir().unwrap().keep(), "t").unwrap();
+    let mut s = Session::new(p);
+    let sql = "CREATE TABLE public.t (id int);";
+    s.apply(vec![Op::Model(open_schema_core::ops::ModelOp::CreateTable { table: sch(sql).tables[&q("public", "t")].clone() })], None).unwrap();
+    let mut st = s.state();
+    st.opaque.push(Opaque { kind: "grant".into(), name: Some(q("public", "t")), sql: "GRANT SELECT (id) ON public.t TO a".into(), annotations: vec![], source: None });
+    st.opaque.push(Opaque { kind: "grant".into(), name: Some(q("public", "t")), sql: "GRANT INSERT ON public.t TO b".into(), annotations: vec![], source: None });
+    s.project.schema.opaque = st.opaque;
+    s.apply(vec![Op::Model(open_schema_core::ops::ModelOp::ReplaceObjects { kind: "grant".into(), name: q("public", "t"), sql: "GRANT SELECT ON TABLE public.t TO b;".into() })], None).unwrap();
+    let left: Vec<&str> = s.project.schema.opaque.iter().filter(|o| o.kind == "grant").map(|o| o.sql.as_str()).collect();
+    assert!(left.contains(&"GRANT SELECT (id) ON public.t TO a") && left.contains(&"GRANT SELECT ON TABLE public.t TO b") && !left.contains(&"GRANT INSERT ON public.t TO b"), "{left:?}");
+}
+
+#[test]
+fn sync_of_guessed_renames_keeps_annotations_of_every_part() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.r (id int, CONSTRAINT r_pkey PRIMARY KEY (id));\n\
+             -- @flag red tabella\nCREATE TABLE s.old (\n  id int,\n  -- @note colonna\n  ref int,\n  -- @note vincolo\n  CONSTRAINT old_k UNIQUE (id)\n);\n\
+             -- @note fk\nALTER TABLE s.old ADD CONSTRAINT old_f FOREIGN KEY (ref) REFERENCES s.r (id);\n-- @note indice\nCREATE INDEX old_i ON s.old (ref);\n\
+             CREATE TABLE s.c (id int, a text);";
+    let db = "CREATE TABLE s.r (id int, CONSTRAINT r_pkey PRIMARY KEY (id));\n\
+              CREATE TABLE s.new (id int, ref int, CONSTRAINT old_k UNIQUE (id));\nALTER TABLE s.new ADD CONSTRAINT old_f FOREIGN KEY (ref) REFERENCES s.r (id);\nCREATE INDEX old_i ON s.new (ref);\n\
+              CREATE TABLE s.c (id int, b text);";
+    let cmp = run(p, db, None, &o);
+    let ids: Vec<&str> = cmp.changes.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["column:s.c.b", "table:s.new"]);
+    let all: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+    let ops = sync_ops(&sch(p), &prepare_db(&sch(db), &o), &cmp, &SyncChoice { import: all, ..Default::default() }).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Project::create(dir.path(), "t").unwrap());
+    s.apply(vec![Op::Model(open_schema_core::ops::ModelOp::AddObjects { sql: String::new() })], None).ok();
+    for t in sch(p).tables.into_values() {
+        s.apply(vec![Op::Model(open_schema_core::ops::ModelOp::CreateTable { table: t })], None).unwrap();
+    }
+    s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    let t = &s.project.schema.tables[&q("s", "new")];
+    let has = |anns: &[Annotation], v: &str| anns.iter().any(|a| a.raw.contains(v));
+    assert!(has(&t.annotations, "@prior old") && has(&t.annotations, "@flag red"));
+    assert!(has(&t.columns[1].annotations, "colonna") && has(&t.constraints[0].annotations, "vincolo"));
+    assert!(has(&t.foreign_keys[0].annotations, "fk") && has(&t.indexes[0].annotations, "indice"));
+    let c = &s.project.schema.tables[&q("s", "c")];
+    assert_eq!(c.columns[1].name, "b");
+    assert!(has(&c.columns[1].annotations, "@prior a"));
+}
+
+// ---------------------------------------------------------------- mutation survivors
+
+#[test]
+fn prepared_objects_carry_no_annotations_or_origin() {
+    let d = ds("");
+    let mut s = sch("-- @flag red\nCREATE VIEW public.v AS SELECT 1 AS x;");
+    s.opaque[0].source = Some("schema/public/views/v.sql".into());
+    let p = prepare_project(&s, &opts(&d));
+    assert!(p.opaque[0].annotations.is_empty() && p.opaque[0].source.is_none());
+}
+
+#[test]
+fn or_replace_is_the_same_object_and_column_comments_count() {
+    let d = ds("");
+    let o = opts(&d);
+    let f = "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'select 1';";
+    let fr = "CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'select 1';";
+    assert!(run(f, fr, None, &o).changes.is_empty());
+    assert!(run("CREATE VIEW public.v AS SELECT 1 AS x;", "CREATE OR REPLACE VIEW public.v AS SELECT 1 AS x;", None, &o).changes.is_empty());
+    let c = run("CREATE TABLE s.t (a int);\nCOMMENT ON COLUMN s.t.a IS 'uno';", "CREATE TABLE s.t (a int);\nCOMMENT ON COLUMN s.t.a IS 'due';", None, &o);
+    assert_eq!(c.changes.len(), 1);
+    assert!(c.changes[0].project.as_deref().unwrap().contains("'uno'"));
+}
+
+#[test]
+fn declared_column_rename_carries_keys_indexes_and_foreign_keys() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.t (\n  id int,\n  -- @prior old\n  new int,\n  other int,\n  CONSTRAINT t_k UNIQUE (new),\n  CONSTRAINT t_c CHECK (new > 0)\n);\nCREATE INDEX t_i ON s.t (new);\n\
+             ALTER TABLE s.t ADD CONSTRAINT t_f FOREIGN KEY (new) REFERENCES s.t (new);\nCREATE TABLE s.u (r int);\nALTER TABLE s.u ADD CONSTRAINT u_f FOREIGN KEY (r) REFERENCES s.t (new);";
+    let db = "CREATE TABLE s.t (\n  id int,\n  old int,\n  other int,\n  CONSTRAINT t_k UNIQUE (old),\n  CONSTRAINT t_c CHECK (old > 0)\n);\nCREATE INDEX t_i ON s.t (old);\n\
+              ALTER TABLE s.t ADD CONSTRAINT t_f FOREIGN KEY (old) REFERENCES s.t (old);\nCREATE TABLE s.u (r int);\nALTER TABLE s.u ADD CONSTRAINT u_f FOREIGN KEY (r) REFERENCES s.t (old);";
+    let c = run(p, db, None, &o);
+    assert_eq!(c.changes.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["column:s.t.new"], "{:?}", c.changes);
+    let ch = &c.changes[0];
+    assert!(ch.project.as_deref().unwrap().starts_with("new int") && ch.db.as_deref().unwrap().starts_with("old int"));
+    assert_eq!(ch.rename.as_ref().unwrap().from, "old");
+}
+
+#[test]
+fn declared_column_rename_needs_old_in_db_and_not_in_project() {
+    let d = ds("");
+    let o = opts(&d);
+    // The database does not have the old name: an added column, no rename.
+    let c = run("CREATE TABLE s.t (id int,\n  -- @prior gone\n  new int);", "CREATE TABLE s.t (id int);", None, &o);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+    // The Project still has the old name too: not a rename.
+    let c = run("CREATE TABLE s.t (id int, old int,\n  -- @prior old\n  new int);", "CREATE TABLE s.t (id int, old int);", None, &o);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+}
+
+#[test]
+fn guessed_renames_need_a_new_name_absent_from_the_project() {
+    let d = ds("");
+    let o = opts(&d);
+    // `old` is gone from the database, but `common` (same shape) exists on both sides: not a rename.
+    let c = run("CREATE TABLE s.old (id int);\nCREATE TABLE s.common (id int);", "CREATE TABLE s.common (id int);", None, &o);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+    // With a baseline: a column gone from the database since then and a new one with the same type.
+    let (bp, bd) = ("CREATE TABLE s.t (id int, a text);", "CREATE TABLE s.t (id int, a text);");
+    let c = run("CREATE TABLE s.t (id int, a text);", "CREATE TABLE s.t (id int, b text);", Some((bp, bd)), &o);
+    let r = c.changes.iter().find(|c| c.id == "column:s.t.b").unwrap();
+    assert_eq!((r.side, r.rename.as_ref().map(|r| (r.from.as_str(), r.proposed))), (Side::Db, Some(("a", true))));
+    // A column the baseline already had on the database side is not new: no guess.
+    let c = run("CREATE TABLE s.t (id int, a text);", "CREATE TABLE s.t (id int, b text);", Some(("CREATE TABLE s.t (id int, a text);", "CREATE TABLE s.t (id int, a text, b text);")), &o);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+}
+
+#[test]
+fn ignore_owner_ignores_owners_of_objects_too() {
+    let d = ds("  ignore_owner: true\n");
+    let c = run("CREATE VIEW public.v AS SELECT 1 AS x;\nALTER TABLE public.v OWNER TO a;", "CREATE VIEW public.v AS SELECT 1 AS x;\nALTER TABLE public.v OWNER TO b;", None, &opts(&d));
+    assert!(c.changes.is_empty(), "{:?}", c.changes);
+    let d = ds("");
+    let c = run("CREATE VIEW public.v AS SELECT 1 AS x;\nALTER TABLE public.v OWNER TO a;", "CREATE VIEW public.v AS SELECT 1 AS x;\nALTER TABLE public.v OWNER TO b;", None, &opts(&d));
+    assert_eq!(c.changes.len(), 1);
+}
+
+#[test]
+fn imported_parts_keep_the_project_annotations_and_managed_owner() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.r (id int, CONSTRAINT r_pkey PRIMARY KEY (id));\n\
+             CREATE TABLE s.t (\n  id int,\n  -- @note vincolo\n  CONSTRAINT t_c CHECK (id > 0)\n);\n\
+             -- @note fk\nALTER TABLE s.t ADD CONSTRAINT t_f FOREIGN KEY (id) REFERENCES s.r (id);\n-- @note indice\nCREATE INDEX t_i ON s.t (id);\nALTER TABLE s.t OWNER TO a;";
+    let db = "CREATE TABLE s.r (id int, CONSTRAINT r_pkey PRIMARY KEY (id));\n\
+              CREATE TABLE s.t (\n  id int,\n  CONSTRAINT t_c CHECK (id > 1)\n);\n\
+              ALTER TABLE s.t ADD CONSTRAINT t_f FOREIGN KEY (id) REFERENCES s.r (id) ON DELETE CASCADE;\nCREATE INDEX t_i ON s.t (id DESC);\nALTER TABLE s.t OWNER TO b;";
+    let cmp = run(p, db, None, &o);
+    let all: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(all, ["constraint:s.t:t_c", "fk:s.t:t_f", "index:s.t:t_i", "props:s.t"]);
+    let ops = sync_ops(&sch(p), &prepare_db(&sch(db), &o), &cmp, &SyncChoice { import: all, ..Default::default() }).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Project::create(dir.path(), "t").unwrap());
+    for t in sch(p).tables.into_values() {
+        s.apply(vec![Op::Model(open_schema_core::ops::ModelOp::CreateTable { table: t })], None).unwrap();
+    }
+    s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    let t = &s.project.schema.tables[&q("s", "t")];
+    let has = |anns: &[Annotation], v: &str| anns.iter().any(|a| a.raw.contains(v));
+    assert!(has(&t.constraints[0].annotations, "vincolo") && has(&t.foreign_keys[0].annotations, "fk") && has(&t.indexes[0].annotations, "indice"));
+    assert_eq!(t.owner.as_deref(), Some("b"), "an owner the Project manages takes the database's");
+}
+
+#[test]
+fn a_table_on_both_sides_is_never_a_rename_source() {
+    let d = ds("");
+    let c = run("CREATE TABLE s.common (id int);", "CREATE TABLE s.common (id int);\nCREATE TABLE s.new (id int);", None, &opts(&d));
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+}
+
+#[test]
+fn grants_not_understood_lose_annotations_and_origin() {
+    let mut o = sch("CREATE TABLE s.t (id int);\n-- @flag red\nGRANT SELECT (id) ON s.t TO a;").opaque.remove(0);
+    o.source = Some("x.sql".into());
+    let out = grants::normalize_all(&[&o], &|r| r.to_string());
+    assert!(out[0].annotations.is_empty() && out[0].source.is_none(), "{out:?}");
+}
+
+#[test]
+fn a_table_the_baseline_had_in_the_database_is_not_new() {
+    let d = ds("");
+    let o = opts(&d);
+    let c = run("CREATE TABLE s.a (id int);", "CREATE TABLE s.b (id int);", Some(("CREATE TABLE s.a (id int);", "CREATE TABLE s.a (id int);\nCREATE TABLE s.b (id int);")), &o);
+    assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
+}

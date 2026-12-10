@@ -1,0 +1,143 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<project name="shop" database="PostgreSQL" id="00000000-0000-0000-0000-000000000001" >
+	<comment><![CDATA[Synthetic model covering every .dbs element the importer reads]]></comment>
+	<schema name="store" catalogname="shop" >
+		<comment><![CDATA[Products and orders]]></comment>
+		<table name="product" prior="item" spec="" >
+			<comment><![CDATA[What we sell]]></comment>
+			<column name="id" type="bigint" length="64" mandatory="y" >
+				<identity><![CDATA[GENERATED  ALWAYS AS IDENTITY]]></identity>
+			</column>
+			<column name="code" prior="sku" type="varchar" length="20" mandatory="y" >
+				<column_options><![CDATA[COLLATE C]]></column_options>
+				<comment><![CDATA[Public code, it's unique]]></comment>
+			</column>
+			<column name="price" type="numeric" length="10" decimal="2" mandatory="y" >
+				<defo><![CDATA[0]]></defo>
+			</column>
+			<column name="weight" type="decimal" length="8" />
+			<column name="kind" type="kind" type_schema="store" todo="Red" />
+			<column name="tags" type="text[]" />
+			<column name="active" type="boolean" mandatory="y" >
+				<defo><![CDATA[true]]></defo>
+			</column>
+			<column name="attributes" type="jsonb" >
+				<comment><![CDATA[Free attributes]]></comment>
+				<column name="color" type="_string" virtual="y" />
+				<column name="fragile" type="_boolean" virtual="y" />
+			</column>
+			<column name="lower(code)" type="text" type_schema="pg_catalog" spec="functional" />
+			<index name="product_pkey" unique="PRIMARY_KEY" >
+				<column name="id" />
+			</index>
+			<index name="product_code_key" unique="UNIQUE_KEY" spec="NULLS NOT DISTINCT" >
+				<column name="code" />
+			</index>
+			<index name="product_code_lower_idx" unique="NORMAL" spec="USING  btree" options="WHERE (active = true)" >
+				<column name="lower(code)" />
+			</index>
+			<index name="product_code_lower_idx" unique="NORMAL" spec="USING  btree" options="WHERE (active = true)" >
+				<column name="lower(code)" />
+			</index>
+			<index name="product_price_idx" unique="NORMAL" options="INCLUDE (code)" >
+				<column name="price" options=" DESC" />
+			</index>
+			<index name="product_tags_idx" unique="NORMAL" spec="USING  gin" >
+				<column name="tags" />
+			</index>
+			<index name="product_partition" unique="PARTITION" >
+				<column name="id" />
+			</index>
+			<constraint name="product_price_check" type="CHECK" options="" >
+				<string><![CDATA[price IS NULL) OR (price >= 0]]></string>
+			</constraint>
+			<constraint name="product_weight_check" type="CHECK" options=" NOT VALID" >
+				<string><![CDATA[weight > 0]]></string>
+			</constraint>
+			<pre_script><![CDATA[SET ROLE shop_owner]]></pre_script>
+		</table>
+		<table name="order" spec="" >
+			<column name="id" type="bigint" mandatory="y" >
+				<defo><![CDATA[nextval('store.order_id_seq'::regclass)]]></defo>
+			</column>
+			<column name="product_id" type="bigint" mandatory="y" />
+			<column name="valid" type="daterange" />
+			<index name="order_pkey" unique="PRIMARY_KEY" >
+				<column name="id" />
+			</index>
+			<constraint name="order_no_overlap" type="EXCLUDE USING GIST" options="" >
+				<string><![CDATA[product_id WITH =, valid WITH &&]]></string>
+			</constraint>
+			<fk name="order_product_fkey" to_schema="shop.store" to_table="product" delete_action="cascade" options="" >
+				<fk_column name="product_id" pk="id" />
+			</fk>
+			<fk name="order_product_fkey" to_schema="shop.store" to_table="product" delete_action="cascade" options="" >
+				<fk_column name="product_id" pk="id" />
+			</fk>
+			<pre_script><![CDATA[select 1]]></pre_script>
+		</table>
+		<sequence name="order_id_seq" options="AS bigint START WITH 1 INCREMENT BY 1" />
+		<udt name="kind" sync_priority="900" udt_value_type="VARCHAR" udt_precision="NONE" >
+			<udt_script><![CDATA[CREATE TYPE ${name} AS ENUM ('food','tool')]]></udt_script>
+		</udt>
+		<udt name="gtrgm" sync_priority="900" udt_value_type="VARCHAR" udt_precision="NONE" udt_extension="pg_trgm" />
+		<view name="cheap" >
+			<view_script><![CDATA[CREATE VIEW ${nameWithSchemaName} AS SELECT id, code FROM store.product WHERE price < 10]]></view_script>
+			<column name="id" type="bigint" />
+		</view>
+		<function name="touch" id="f1" isSystem="false" params_known="n" >
+			<string><![CDATA[CREATE OR REPLACE FUNCTION store.touch()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$ BEGIN RETURN NEW; END $function$
+]]></string>
+		</function>
+		<function name="similarity" id="f2" isSystem="false" params_known="n" >
+			<string><![CDATA[CREATE OR REPLACE FUNCTION store.similarity(text, text)
+ RETURNS real
+ LANGUAGE c
+ IMMUTABLE PARALLEL SAFE STRICT
+AS '$libdir/pg_trgm', $function$similarity$function$
+]]></string>
+		</function>
+		<trigger name="product_touch" table="product" id="t1" isSystem="false" >
+			<string><![CDATA[CREATE TRIGGER product_touch BEFORE UPDATE ON store.product FOR EACH ROW EXECUTE FUNCTION store.touch()]]></string>
+		</trigger>
+		<rule name="r" id="r1" >
+			<string><![CDATA[CREATE RULE r AS ON INSERT TO store.product DO NOTHING]]></string>
+		</rule>
+	</schema>
+	<schema name="pg_catalog" catalogname="shop" >
+		<table name="pg_class" >
+			<column name="oid" type="oid" />
+		</table>
+	</schema>
+	<diagram_group name="Sales &amp; stock" id="g1" >
+		<diagram name="Overview" id="d1" show_relation="columns" >
+			<entity schema="shop.store" name="product" color="BED3F4" x="40" y="60" >
+				<column name="id" />
+				<column name="code" />
+				<callout x="300" y="20" pointer="Round" >
+					<comment><![CDATA[Check the code length]]></comment>
+				</callout>
+				<callout x="300" y="80" pointer="Round" />
+			</entity>
+			<entity schema="shop.store" name="order" color="3986C1" x="400" y="60" />
+			<entity schema="shop.store" name="ghost" />
+			<shape x="10" y="400" style="Rectangle" color="FF0000" >
+				<comment><![CDATA[Orders are kept 10 years]]></comment>
+			</shape>
+			<script name="../../escape" id="s1" language="SQL" >
+				<string><![CDATA[SELECT count(*) FROM store.product;]]></string>
+			</script>
+		</diagram>
+		<diagram name="overview" id="d2" show_relation="columns" />
+	</diagram_group>
+	<layout name="Old layout" id="l1" show_relation="columns" >
+		<comment><![CDATA[Layout from an older version]]></comment>
+		<entity schema="store" name="product" color="ECF0F7" x="1" y="2" />
+		<group name="Catalog" color="4FC48D" >
+			<entity schema="store" name="product" />
+		</group>
+	</layout>
+</project>

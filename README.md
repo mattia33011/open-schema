@@ -1,0 +1,268 @@
+<p align="center"><img src="docs/logo.svg" width="96" height="96" alt="open-schema logo"></p>
+
+# open-schema
+
+A visual database modeller that keeps your schema as plain, reviewable SQL in Git.
+
+- **Schema as SQL.** Every table is a canonical PostgreSQL file (`schema/<schema>/<table>.sql`),
+  readable and diff-friendly. Views, functions and anything the editor does not model are kept
+  exactly as written.
+- **Diagrams as YAML.** Each diagram (`diagrams/*.yaml`) is a view over some of the tables:
+  positions, colours, notes.
+- **Desktop app.** Tauri 2 + React, with a Rust core that reads, edits and writes the Project.
+
+> **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
+> export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
+> planned.
+
+## Editing
+
+- **Diagrams.** "Tutte le tabelle" shows every table; other diagrams (in folders) show the tables you
+  put there. Group tables in coloured areas (shift-click, then *Crea area*), add notes, choose
+  columns / keys / names only, lay out automatically (*Disponi*), export as PNG or SVG.
+- **Keys by dragging.** Drag a column's dot onto a primary-key or unique column of another table, or
+  onto its header, and pick the relationship: **N:1** (the foreign key on the dragged table), **1:1**
+  (also a `UNIQUE` on it) or **1:N** (the foreign key on the other table; on its header a new column
+  is created). The cardinality is not stored: a foreign key whose columns are already unique is 1:1.
+  Arcs show it (crow's foot) and whether the key is optional (nullable); switch 1:1 / N:1 from the
+  arc's right-click menu or the inspector.
+- **Right click** on the canvas, a table, an arc, an area or a note for its actions.
+- **Look.** The *Aspetto* menu switches dark / light theme and the style of menus, dialogs and
+  tooltips: opaque, or glass (Frosted, Liquid, Smoke).
+- **Lint.** Unknown types (with a suggested PostgreSQL type), missing references, FK type
+  mismatches, duplicate names, tables without a key or comment, FKs without an index, redundant
+  indexes, views left on a renamed table, and more. Levels go in `open-schema.yaml`:
+
+  ```yaml
+  lint:
+    no-comment: off
+    naming: warning          # off by default
+    fk-without-index: { level: error }
+  ```
+
+  `-- @lint-ignore <rule> [reason]` above a table or column silences one rule there.
+- **Find usages.** The inspector lists what uses a table: foreign keys, indexes, checks, triggers,
+  views and possible uses in functions. Renaming or dropping a table used by views or functions
+  lists them first, as they are kept as written and must be updated by hand.
+- **Documentation.** A *Documentazione* view with an index, coverage of commented tables and
+  columns, and pages whose comments you edit in place; also as a tab in the inspector.
+- **Ctrl+K** jumps to any table or column.
+
+## Import
+
+- **DbSchema models.** "Importa da DbSchema" turns a PostgreSQL `.dbs` model into a new Project:
+  tables, keys, indexes, views, functions, triggers and types become Schema SQL; diagrams keep their
+  folders, groups (areas), notes, visible columns and saved scripts. A report lists what has no
+  PostgreSQL equivalent. Cassandra models are not supported.
+- **DDL from other databases.** MySQL, MariaDB, SQL Server and SQLite DDL is converted to PostgreSQL:
+  paste it or drop a `.sql` file on the diagram, or use the **Importa** button to see source and
+  result side by side. Each statement is marked exact, approximated or not converted, with the
+  reason; names become lowercase (as PostgreSQL expects unquoted names); some gaps come with an alternative you can accept (a GIN index for `FULLTEXT`, a trigger
+  for `ON UPDATE CURRENT_TIMESTAMP`). Tables whose name is already in the Project are imported under
+  another name, or replace, extend or skip the existing one. Triggers and procedures are not
+  converted. The import is one step you can undo.
+
+## Databases (PostgreSQL)
+
+- **Datasources** are personal: `datasources.yaml` in your config folder (`~/.config/open-schema/`
+  on Linux, `~/Library/Application Support/open-schema/` on macOS, `%APPDATA%\open-schema\` on
+  Windows), never in the Project. Each one has host, port, database, user, SSL mode
+  (`disable` … `verify-full`, default `prefer`), an optional SSH tunnel through your system `ssh`
+  (known host keys only), `read_only`, `ai_access`, `role_map`, `ignore_owner`, `ignore_grants`
+  and `include`/`exclude` globs on `schema.table`.
+- **Passwords** come from the OS keyring (saved from the app), `~/.pgpass`, or
+  `OPEN_SCHEMA_PASSWORD_<ID>`. They are never written to a file, shown, logged or given to agents.
+- **Environments** (`dev`, `test`, `prod` unless `open-schema.yaml` lists others) belong to the
+  Project; each of you links your own datasources to them (`.open-schema/targets.yaml`, local).
+  A protected environment (and a datasource with no environment) asks you to type the database
+  name before applying.
+- **Sincronizza** reads the database (always in a `READ ONLY` transaction) and imports what changed
+  there since the last alignment; **Applica** shows what changed in the Project as a migration
+  script, with the statements that lose data highlighted and counted, and runs it in one
+  transaction, with the result of every statement. Something changed on both sides is a conflict,
+  shown in both: keep the Project, take the database, or leave it for now. `@prior` renames become
+  `RENAME`, never drop and add. The last alignment is kept in `.open-schema/baseline/`.
+- GRANTs are managed only with `manage_grants: true`, and only on tables that have `GRANT` lines:
+  a removed one becomes a `REVOKE`, confirmed like any destructive step.
+
+## Coding agents
+
+- **Collega coding agent** adds an `open-schema` MCP server entry to the Project's own config for
+  Claude Code, Codex, Gemini CLI, Cursor, opencode and GitHub Copilot (`.mcp.json`,
+  `.codex/config.toml`, `.gemini/settings.json`, `.cursor/mcp.json`, `opencode.json`) and a section
+  in `AGENTS.md`. You see every file before it is written; malformed files and your user-level
+  configs are never touched. **Scollega** removes what was added.
+- The **MCP server** (`open-schema mcp`) reads and changes the model with the app's own operations:
+  `overview`, `describe`, `search`, `usages`, `validate`, `ddl`, `compatibility`, `review_status`,
+  `edit`, `diagram_edit`, and on datasources with `ai_access: true` the read-only `compare`, `plan`
+  and `stats` (table activity, unused indexes, `pg_stat_statements`). It cannot apply changes to a
+  database, accept reviews, see credentials or run Git.
+- **Review.** Every change not made in the app (by an agent through MCP, or by editing the files)
+  is marked `-- @ai <origin> <time>` on the smallest object it touched (`ai:` in diagrams) and
+  listed in **Attività dell'agente**, with its diff, until you accept or reject it. Changes that
+  arrive with a Git pull or checkout are not marked.
+- The **terminal** panel (bottom or right) runs your shell in the Project folder and starts the
+  agents it finds on the PATH.
+- **Analizza** (with a linked agent) opens the agent in a new terminal tab, asking it how to improve
+  performance of the diagram on screen, the whole Project or one table (right click): indexes, keys,
+  types. It reports first and changes the model only when you agree, through `edit`, so the changes
+  land in the review. The same request is the MCP prompt `analyze`.
+
+## Documentation export
+
+In the Documentazione view, **Esporta HTML** (or `open-schema docs --out <file>` in CI) writes one
+offline HTML file: the documentation pages plus every diagram, read-only, with the saved positions.
+Only structure, comments and layout leave the Project: annotations (`@flag`, `@note`, `@ai`), table
+owners, AI marks, environments and `.open-schema/` are left out, and model text is always shown as
+text, never as markup. A 500-table model is about 2 MB and opens in about a second.
+
+## Git
+
+The **Git** menu uses the `git` of your system and never handles credentials: whatever your Git is
+set up to do (credential helper, ssh agent) is what happens. It needs Git on the PATH, a repository,
+and `user.name`/`user.email`; otherwise it only tells you what is missing (and can run `git init`).
+Choose **Clona da Git…** on the start screen to open a repository.
+
+- The app fetches in the background when a Project opens; a banner offers **Pull** when the remote
+  has news. A pull never overwrites silently: with local changes it asks you to commit or to set
+  them aside (stash, applied again after the pull).
+- Conflicts are resolved per file: your version, theirs, or your Git merge tool. Concluding or
+  cancelling the merge is always your choice.
+- **Commit e push** proposes an English message from the model's semantic diff (editable). If there
+  are changes still to review, it warns, and adds an `AI-Assisted: <agents>` trailer when an MCP
+  agent made them. A rejected push offers a pull and a new attempt.
+- **Confronta con…** shows the model differences with a branch or a commit, read-only.
+
+Merging the model object by object, GitHub pull requests and credential management are not part of
+the app.
+
+## Command line
+
+The app binary is also the `open-schema` command (the app can install it on the PATH):
+
+```sh
+open-schema lint [--strict]          # exit 1 on errors (or warnings with --strict)
+open-schema ddl --dialect postgres   # the whole schema, dependency-ordered
+open-schema diff --env dev           # differences with the environment's database (exit 1 if any)
+open-schema sync --env dev           # import the database's changes into the Project
+open-schema plan --env test          # the migration script Applica would run
+open-schema apply --env prod --confirm shop   # run it (protected: database name required)
+open-schema migrate --from-env dev   # Flyway migration files (see "Flyway migrations")
+open-schema docs --out docs.html     # the documentation as one offline HTML file
+open-schema mcp                      # MCP server on stdio
+open-schema agent-setup              # how to connect any other agent
+open-schema version
+```
+
+`--json` prints machine-readable output, `--project <dir>` picks the Project (default: the nearest
+folder upwards with `open-schema.yaml`). Exit codes: 0 ok, 1 something found, 2 wrong usage,
+3 runtime or connection error. `apply` refuses `read_only` datasources and, without
+`--allow-destructive`, any plan that drops data.
+
+## Flyway migrations
+
+`open-schema migrate` writes Flyway migration files from the Project. It only writes files, except
+that `--from-env` reads the database of that environment.
+
+- **Files.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` for each change. Views, functions and triggers
+  are repeatable files, `R__<NN>_<schema>.<name>.sql`, with a rank `NN` that keeps dependency order
+  (functions 00, views 10 and up by depth, triggers 90). Flyway runs repeatable files after the
+  versioned ones.
+- **Outside a transaction.** Steps that cannot run in one (such as `CREATE INDEX CONCURRENTLY`) go to
+  their own `V…__<desc>_outside_tx.sql`, with a `.conf` file containing `executeInTransaction=false`.
+- **Folder.** `migrations/` by default, or `flyway: { dir: db/migration }` in `open-schema.yaml`. It
+  must be a relative folder inside the Project, without `..` and without symbolic links (exit 2).
+- **First run: `--baseline`.** Writes `V…__baseline.sql` (the whole schema) and the repeatable files.
+  If the folder already has `V` migrations, it is refused: add `--force` for a new baseline.
+- **Next runs.** Only the difference is written. The starting point is the `-- open-schema: from
+  <commit>` header of the last `V` migration, or `--from <ref>` (a Git ref), or `--from-env <env>`
+  (the live database of that environment, read as `plan --env` reads it).
+- **Committed first.** In a Git repository the Project files must be committed (exit 1).
+- **Renames** are declared with `-- @prior <old name>` above the object. An undeclared rename is not
+  guessed: the command stops (exit 1).
+- **Destructive changes** (drops, data loss) stop the command (exit 1) unless you pass
+  `--allow-destructive`; the step is then marked `-- DESTRUCTIVE: …` in the file.
+- **Stale files.** `R__` files of removed objects, or whose rank changed, are deleted by `migrate`.
+  Do not delete generated `R__` files by hand.
+- **Options.** `--desc <text>` names the file (default `schema_changes`). `--json` prints
+  `{"written", "deleted", "from", "to"}`. Without `--json`, each file is printed as `scritto <file>`
+  or `eliminato <file>`; no change prints `Nessuna modifica.`
+- **Exit codes.** 0 written or nothing to do · 1 blocked (uncommitted Project, undeclared rename,
+  destructive change, `--baseline` over existing migrations) · 2 wrong usage, no starting point, unknown
+  ref or unsafe folder · 3 runtime or connection error.
+- **Not supported.** Liquibase and Flyway undo migrations (`U__`).
+- **Known limits.** A changed view is dropped in the versioned file and recreated from its `R__` file;
+  views that read it are rebuilt too. Functions used by table defaults or checks are not repeatable:
+  they go in the versioned files, before the tables.
+
+Running it with Flyway (the image used in the project's tests):
+
+```sh
+open-schema migrate --desc add_orders
+git add migrations && git commit -m "Add orders"
+docker run --rm --network host -v "$PWD/migrations:/flyway/sql:ro" flyway/flyway:11.20.3 \
+  -url=jdbc:postgresql://localhost:5432/shop -user=shop -password=… \
+  -postgresql.transactional.lock=false migrate
+```
+
+Keep `-postgresql.transactional.lock=false` whenever a `.conf` file is present: otherwise Flyway's own
+connection holds a lock and `CREATE INDEX CONCURRENTLY` waits forever. Flyway applies the versioned
+files first, then the repeatable ones.
+
+## A Project
+
+```
+open-schema.yaml                       # name, dialects, …
+schema/_extensions.sql                 # CREATE EXTENSION
+schema/<schema>/_schema.sql            # CREATE SCHEMA, comment, free sequences
+schema/<schema>/<table>.sql            # one table: columns, constraints, FKs, indexes, comments
+schema/<schema>/views/<view>.sql       # kept verbatim
+schema/<schema>/functions/<fn>.sql     # kept verbatim
+schema/<schema>/types/<type>.sql       # enums, domains, composites
+diagrams/<diagram>.yaml
+.open-schema/                          # local, ignored by Git: Accepted state, baselines, targets
+```
+
+You can write SQL by hand or paste a `pg_dump` into any file under `schema/`: when the app saves,
+each object moves to its canonical file. Metadata that SQL cannot express goes in annotations on
+the line above an object:
+
+```sql
+-- @prior vendor          (previous name: a pending rename)
+-- @flag red Check type   (a coloured flag)
+CREATE TABLE store.supplier (
+  -- @note natural key?
+  code text NOT NULL,
+  …
+```
+
+The app never rewrites a file it cannot parse: it reports the error and leaves the file alone.
+
+## Build and run
+
+Requirements: Rust 1.90+, Node 22+, a C compiler and libclang (for `pg_query`), and the
+[Tauri prerequisites](https://tauri.app/start/prerequisites/) for your OS.
+
+```sh
+cd app
+npm ci
+npm run build:export    # the documentation template (embedded by `cargo build`; without it `docs` says so)
+npm run tauri dev        # desktop app
+```
+
+## Tests
+
+```sh
+cargo test --workspace                                   # core + app (Postgres tests need Docker)
+OPEN_SCHEMA_SKIP_DOCKER=1 cargo test --workspace         # without Docker
+cargo test -p open-schema-core --features ts --test bindings   # regenerate app/src/api/bindings.ts
+cd app && npx vitest run --coverage && npm run e2e       # UI unit and end-to-end tests
+```
+
+The fixtures in `fixtures/` (a synthetic `shop` schema, Pagila, AdventureWorks) are opened,
+checked to be canonical, and applied to an empty PostgreSQL 18 in Docker.
+
+## License
+
+[Apache-2.0](LICENSE). Test fixtures keep their own licenses: Pagila (PostgreSQL License,
+`fixtures/pagila/LICENSE.txt`) and AdventureWorks for Postgres (MIT, `fixtures/adventureworks/LICENSE`).

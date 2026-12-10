@@ -1,0 +1,14 @@
+CREATE SCHEMA store;
+
+COMMENT ON SCHEMA store IS 'Catalg NULL,
+  quantity cnteger DEFAULT 1 NOT NULL,
+  unit_price numeric(10,2) NOT NULL,
+  CONSMRAINTntity > 0),
+  CONSTRAINT eodrr_item_pkey PRIMARY KEY (order_id, product_id)
+);
+
+ALTER TABLE store.order_item ADD CONSTRAINT order_item_order_id_fkey
+  FOREIGN KEY (order_id) REFERENCES store."order" (id) ON DELETE CASCADE;
+
+ALTER TABLE store.order_item ADD CONSTRAINT order_item_product_id_fkey
+  FOREIGN KEY (product_io e ordini';

@@ -1,0 +1,167 @@
+//! The steps every front end (app, CLI, MCP) runs the same way: find the datasource of an
+//! environment, read the database, compare, plan, apply and keep the baseline (SPEC §5).
+
+use crate::apply::{self, Outcome};
+use crate::connect::{connect, ssl_warning, Conn};
+use crate::introspect::{introspect, schema_names};
+use crate::secret::Secrets;
+use open_schema_core::compare::baseline::{self, Meta};
+use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
+use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
+use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, Targets};
+use open_schema_core::model::{QName, Schema, Severity};
+use open_schema_core::plan::{plan, Plan, PlanOptions};
+use open_schema_core::project::Project;
+use open_schema_core::review::iso_utc;
+use open_schema_core::session::Session;
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Instant, SystemTime};
+
+/// A datasource with the Project environment it serves.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub ds: Datasource,
+    pub env: Option<String>,
+    /// Applica needs the database name typed (protected environment, or no environment).
+    pub protected: bool,
+}
+
+/// The datasource linked to environment `env` in `.open-schema/targets.yaml`.
+pub fn by_env(project: &Project, all: &Datasources, env: &str) -> Result<Target, String> {
+    let targets = Targets::load(&project.root)?;
+    if !project.config.environments().iter().any(|e| e.name == env) {
+        let names: Vec<String> = project.config.environments().into_iter().map(|e| e.name).collect();
+        return Err(format!("Ambiente {env} non definito nel Progetto (ambienti: {})", names.join(", ")));
+    }
+    let id = targets.0.get(env).ok_or_else(|| format!("Nessun datasource collegato all'ambiente {env}: collegalo dall'app o in .open-schema/targets.yaml"))?;
+    by_id(project, all, id)
+}
+
+pub fn by_id(project: &Project, all: &Datasources, id: &str) -> Result<Target, String> {
+    let ds = all.get(id).cloned().ok_or_else(|| format!("Datasource {id} non trovato in datasources.yaml"))?;
+    let targets = Targets::load(&project.root)?;
+    Ok(Target { env: targets.env_of(id).map(String::from), protected: protected(&project.config, &targets, id), ds })
+}
+
+/// Tables with lint errors: never applied.
+fn lint_errors(project: &Project) -> BTreeSet<QName> {
+    let by_file = |f: &str| project.schema.table_sources.iter().find(|(_, s)| s.as_str() == f).map(|(q, _)| q.clone());
+    Session::new(project.clone())
+        .issues()
+        .into_iter()
+        .filter(|i| i.severity == Severity::Error)
+        .filter_map(|i| {
+            let from_object = i.object.as_deref().and_then(|o| {
+                let mut it = o.splitn(3, '.');
+                Some(QName::new(it.next()?, it.next()?))
+            });
+            from_object.or_else(|| i.file.as_deref().and_then(by_file))
+        })
+        .collect()
+}
+
+pub fn options<'a>(project: &Project, t: &'a Target) -> Result<CompareOptions<'a>, String> {
+    let mut ignore = project.config.ignore.clone();
+    ignore.extend(load_ignore(&project.root, &t.ds.id)?);
+    Ok(CompareOptions { ds: &t.ds, manage_grants: project.config.manage_grants, ignore, lint_errors: lint_errors(project) })
+}
+
+/// Uncommitted changes to the Schema SQL, diagrams or settings (`git status`); empty outside Git.
+pub fn uncommitted(root: &Path) -> Vec<String> {
+    let mut cmd = std::process::Command::new("git");
+    for v in crate::secret::secret_vars() {
+        cmd.env_remove(v);
+    }
+    let out = cmd.arg("-C").arg(root).args(["status", "--porcelain", "--", "schema", "diagrams", "open-schema.yaml"]).output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|l| l.get(3..).unwrap_or(l).to_string()).collect(),
+        _ => vec![],
+    }
+}
+
+/// One compare: the database read, the comparison and what the screens need around it.
+pub struct Compared {
+    pub target: Target,
+    pub version: String,
+    pub database: String,
+    /// The database as read (not prepared).
+    pub db: Schema,
+    pub base: Option<Baseline>,
+    pub meta: Option<Meta>,
+    pub cmp: Comparison,
+    /// SSL on a protected environment, objects that could not be read, uncommitted changes.
+    pub warnings: Vec<String>,
+    pub ms: u32,
+}
+
+/// A schema Sync can read: tables in the database and in the Project (a schema only in the Project is a removal).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaInfo {
+    pub name: String,
+    pub db_tables: u32,
+    pub project_tables: u32,
+}
+
+/// Connects and lists only the schemas (READ ONLY): the first step of Sync, before the real read.
+pub async fn list_schemas(project: &Project, target: &Target, secrets: &Secrets<'_>) -> Result<Vec<SchemaInfo>, String> {
+    let mut conn = connect(&target.ds, secrets).await?;
+    let mut out: std::collections::BTreeMap<String, SchemaInfo> = schema_names(&mut conn).await?.into_iter().map(|(name, n)| (name.clone(), SchemaInfo { name, db_tables: n, project_tables: 0 })).collect();
+    for q in project.schema.tables.keys() {
+        out.entry(q.schema.clone()).or_insert_with(|| SchemaInfo { name: q.schema.clone(), db_tables: 0, project_tables: 0 }).project_tables += 1;
+    }
+    Ok(out.into_values().collect())
+}
+
+/// Connects, reads the database (READ ONLY) and compares it with the Project.
+pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
+    let start = Instant::now();
+    let mut conn = connect(&target.ds, secrets).await?;
+    let (db, mut warnings) = introspect(&mut conn, &target.ds, project.config.manage_grants && !target.ds.ignore_grants).await?;
+    warnings.extend(ssl_warning(&target.ds, target.protected));
+    let stored = baseline::load(&project.root, &target.ds.id)?;
+    let (base, meta) = match stored {
+        Some((b, m)) => (Some(b), Some(m)),
+        None => (None, None),
+    };
+    let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?);
+    let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
+    let c = Compared { version: conn.version.clone(), database: conn.database.clone(), target, db, base, meta, cmp, warnings, ms };
+    Ok((conn, c))
+}
+
+/// After the Sync operations were applied to the Project: stores the new baseline.
+pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Result<(), String> {
+    let prepared = prepare_db(&c.db, &options(project, &c.target)?);
+    let b = base_after_sync(c.base.clone(), &prepared, &c.cmp, choice);
+    baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone() })
+}
+
+/// The plan for the chosen items, with impact checks run (READ ONLY).
+pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
+    let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?);
+    apply::impacts(conn, &mut p).await?;
+    Ok(p)
+}
+
+/// Runs a plan after checking the database did not change since the compare, then reads the
+/// database back and updates the baseline for the items fully applied.
+pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
+    let grants = project.config.manage_grants && !c.target.ds.ignore_grants;
+    // The guard runs first, before anything touches the database.
+    open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.database, confirm)?;
+    let (now, _) = introspect(conn, &c.target.ds, grants).await?;
+    if now != c.db {
+        return Err("Il database è cambiato dopo il confronto: ricalcola il piano".into());
+    }
+    let out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
+    let ids = apply::applied_items(&out);
+    if !ids.is_empty() {
+        let (after, _) = introspect(conn, &c.target.ds, grants).await?;
+        let co = options(project, &c.target)?;
+        let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
+        let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
+        baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone() })?;
+    }
+    Ok(out)
+}

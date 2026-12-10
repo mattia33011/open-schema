@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90"
+          components: clippy
+      - name: Linux system libraries (Tauri, libclang for pg_query)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libclang-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests (Postgres in Docker only on Linux)
+        run: cargo test --workspace
+        env:
+          OPEN_SCHEMA_SKIP_DOCKER: ${{ runner.os != 'Linux' && '1' || '' }}
+      - name: TypeScript bindings are up to date
+        run: cargo test -p open-schema-core --features ts --test bindings
+        env:
+          CI: "true"
+
+  coverage:
+    name: Core coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90"
+          components: llvm-tools-preview
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # The floor only goes up. Target (SPEC §10): 100% lines and branches on the core.
+      - run: cargo llvm-cov -p open-schema-core -p open-schema-cli --fail-under-lines 97 --summary-only
+
+  web:
+    name: UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npx tsc -b
+      - run: npx eslint src e2e
+      - name: Unit tests, 100% coverage on src/lib
+        run: npx vitest run --coverage
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+        env:
+          CI: "true"
+
+  hygiene:
+    name: No private references
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the whole history: old commits and messages must be clean too
+      - name: Grep files, history and commit messages
+        # The patterns are a repository secret (an extended regex), so they are not published here.
+        env:
+          PATTERNS: ${{ secrets.HYGIENE_PATTERNS }}
+          FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+        run: |
+          if [ -z "$PATTERNS" ]; then
+            # GitHub gives no secrets to pull requests from forks: the check runs again on merge.
+            if [ "$FORK_PR" = "true" ]; then echo "Pull request from a fork: check runs after merge"; exit 0; fi
+            echo "The HYGIENE_PATTERNS secret is not set"; exit 1
+          fi
+          found=0
+          git grep -nIiE "$PATTERNS" -- . && found=1
+          git log --all --format='%H %an <%ae> %cn <%ce>%n%B' | grep -niE "$PATTERNS" && found=1
+          git log --all -p --format= | grep -iE "$PATTERNS" | head -5 | grep -q . && { echo "Found in the history of some file"; found=1; }
+          if [ "$found" = 1 ]; then echo "Found a reference that must not be in this repository"; exit 1; fi

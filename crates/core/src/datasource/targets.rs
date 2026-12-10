@@ -1,0 +1,113 @@
+//! Local, per-user files under `.open-schema/` (ignored by Git): which datasource each Project
+//! environment uses (`targets.yaml`) and the items ignored for one datasource (`ignore/<id>.yaml`).
+
+use super::{valid_id, write_private};
+use crate::project::Config;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const TARGETS: &str = ".open-schema/targets.yaml";
+
+/// Environment name → datasource id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Targets(pub BTreeMap<String, String>);
+
+fn ensure_gitignore(root: &Path) -> Result<(), String> {
+    let p = root.join(".open-schema/.gitignore");
+    if !p.exists() {
+        std::fs::create_dir_all(root.join(".open-schema")).map_err(|e| format!(".open-schema: {e}"))?;
+        std::fs::write(&p, "*\n").map_err(|e| format!(".open-schema/.gitignore: {e}"))?;
+    }
+    Ok(())
+}
+
+impl Targets {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let map: BTreeMap<String, String> = serde_norway::from_str(text).map_err(|e| format!("{TARGETS}: {e}"))?;
+        if let Some(id) = map.values().find(|id| !valid_id(id)) {
+            return Err(format!("{TARGETS}: id di datasource non valido: {id:?}"));
+        }
+        // One environment per datasource: otherwise which protection applies would be ambiguous.
+        let mut seen = std::collections::BTreeSet::new();
+        if let Some(id) = map.values().find(|id| !seen.insert(*id)) {
+            return Err(format!("{TARGETS}: il datasource {id} è collegato a più ambienti"));
+        }
+        Ok(Self(map))
+    }
+
+    pub fn to_yaml(&self) -> String {
+        serde_norway::to_string(&self.0).expect("targets are always serializable")
+    }
+
+    /// A missing file means no environment is linked.
+    pub fn load(root: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(root.join(TARGETS)) {
+            Ok(t) => Self::parse(&t),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{TARGETS}: {e}")),
+        }
+    }
+
+    pub fn save(&self, root: &Path) -> Result<(), String> {
+        ensure_gitignore(root)?;
+        write_private(&root.join(TARGETS), &self.to_yaml())
+    }
+
+    /// The environment a datasource is linked to.
+    pub fn env_of(&self, id: &str) -> Option<&str> {
+        self.0.iter().find(|(_, v)| *v == id).map(|(k, _)| k.as_str())
+    }
+
+    /// Links (or unlinks) an environment; a datasource serves one environment at a time.
+    pub fn set(&mut self, env: &str, id: Option<&str>) {
+        match id {
+            Some(id) => {
+                self.0.retain(|_, v| v != id);
+                self.0.insert(env.to_string(), id.to_string());
+            }
+            None => {
+                self.0.remove(env);
+            }
+        }
+    }
+}
+
+/// Whether Applica on this datasource needs the strong confirmation: its environment is protected,
+/// or it is linked to no environment of the Project (SPEC §5.1).
+pub fn protected(config: &Config, targets: &Targets, id: &str) -> bool {
+    match targets.env_of(id) {
+        Some(env) => config.environments().iter().find(|e| e.name == env).is_none_or(|e| e.protected),
+        None => true,
+    }
+}
+
+fn ignore_path(root: &Path, id: &str) -> Result<PathBuf, String> {
+    if !valid_id(id) {
+        return Err(format!("Id di datasource non valido: {id:?}"));
+    }
+    Ok(root.join(".open-schema/ignore").join(format!("{id}.yaml")))
+}
+
+/// Patterns ignored for one datasource only.
+pub fn load_ignore(root: &Path, id: &str) -> Result<Vec<String>, String> {
+    let p = ignore_path(root, id)?;
+    match std::fs::read_to_string(&p) {
+        Ok(t) => serde_norway::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+pub fn add_ignore(root: &Path, id: &str, patterns: &[String]) -> Result<(), String> {
+    let mut all = load_ignore(root, id)?;
+    for p in patterns {
+        if !all.contains(p) {
+            all.push(p.clone());
+        }
+    }
+    ensure_gitignore(root)?;
+    write_private(&ignore_path(root, id)?, &serde_norway::to_string(&all).expect("strings serialize"))
+}

@@ -1,0 +1,56 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [parse_sql, diagram_yaml, dbs_xml, foreign_ddl, lint_sql, review_states]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      # 30 minutes per target without a crash (SPEC §10).
+      - run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=1800
+        working-directory: fuzz
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: fuzz/artifacts
+
+  mutants:
+    name: Mutation testing (core)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90"
+      - run: sudo apt-get update && sudo apt-get install -y libclang-dev
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      # Target: at least 90% of mutants caught (SPEC §10).
+      - run: cargo mutants -p open-schema-core -p open-schema-cli --no-shuffle --timeout 300 -- --tests
+        env:
+          OPEN_SCHEMA_SKIP_DOCKER: "1"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants
+          path: mutants.out

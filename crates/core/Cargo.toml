@@ -1,0 +1,30 @@
+[package]
+name = "open-schema-core"
+version = "0.1.0"
+description = "open-schema core: Schema SQL model, canonical I/O, diff"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+pg_query = "18.1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2"
+serde_norway = "0.9.42"
+ts-rs = { version = "12.0.1", optional = true }
+schemars = { version = "1", optional = true }
+roxmltree = "0.21.2"
+sqlparser = "0.64.0"
+tempfile = "3"
+
+[features]
+# TypeScript declarations for the app (app/src/api/bindings.ts).
+ts = ["dep:ts-rs"]
+# JSON Schemas for the MCP tools (crates/cli).
+schema = ["dep:schemars"]
+
+[dev-dependencies]
+proptest = "1"
+tempfile = "3"
+serde_norway = "0.9.42"

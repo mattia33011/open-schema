@@ -1,0 +1,357 @@
+import { expect, test, type Page } from '@playwright/test';
+import type { CompareChange, Datasource, ProjectView, Step } from '../src/api/bindings';
+import type { CompareView, DatasourcesView } from '../src/api/core';
+
+const VIEW: ProjectView = { root: '/tmp/progetto', name: 'progetto', tables: [], objects: [], diagrams: {}, issues: [], can_undo: false, can_redo: false };
+const shop = (id: string, extra: Partial<Datasource> = {}): Datasource => ({ id, name: `Shop ${id}`, dialect: 'postgres', host: 'localhost', port: 5432, database: 'shop_dev', user: 'dev', ssl: 'prefer', ...extra });
+const DS: DatasourcesView = {
+  datasources: [shop('shop-dev'), shop('shop-ro', { read_only: true })],
+  environments: [{ name: 'dev', color: '#4FC48D', protected: false, datasource: 'shop-dev' }, { name: 'prod', color: null, protected: true, datasource: 'shop-ro' }, { name: 'staging', color: null, protected: false, datasource: null }],
+  protected: {}, baselines: {}, path: '/home/u/.config/open-schema/datasources.yaml',
+};
+const q = (name: string, schema = 'shop') => ({ schema, name });
+const change = (id: string, part: CompareChange['key']['part'], side: CompareChange['side'], project: string | null, db: string | null, name = 'orders', extra: Partial<CompareChange> = {}): CompareChange =>
+  ({ id, key: { name: q(name), part }, side, project, db, rename: null, blocked: null, ...extra });
+const CHANGES: CompareChange[] = [
+  change('table:shop.coupons', { kind: 'Table' }, 'Db', null, 'CREATE TABLE shop.coupons (id bigint);', 'coupons'),
+  change('table:shop.legacy_carts', { kind: 'Table' }, 'Db', 'CREATE TABLE shop.legacy_carts (id bigint);', null, 'legacy_carts'),
+  change('table:shop.customers_v2', { kind: 'Table' }, 'Db', 'CREATE TABLE shop.customers_old (id bigint);', 'CREATE TABLE shop.customers_v2 (id bigint);', 'customers_v2', { rename: { from: 'shop.customers_old', proposed: true } }),
+  change('column:shop.orders.total', { kind: 'Column', name: 'total' }, 'Db', 'total numeric(10,2)', 'total numeric(12,2)'),
+  change('column:shop.orders.status', { kind: 'Column', name: 'status' }, 'Conflict', 'status text', 'status varchar(8)'),
+  change('table:shop.gift_cards', { kind: 'Table' }, 'Project', 'CREATE TABLE shop.gift_cards (id bigint);', null, 'gift_cards'),
+  change('constraint:shop.orders:chk', { kind: 'Constraint', name: 'chk' }, 'Project', 'CHECK (total >= 0)', null),
+  change('column:shop.customers.legacy_points', { kind: 'Column', name: 'legacy_points' }, 'Project', null, 'legacy_points integer', 'customers'),
+  change('table:shop.blocked', { kind: 'Table' }, 'Project', 'CREATE TABLE shop.blocked ();', null, 'blocked', { blocked: 'Errori di lint: esclusa da Applica' }),
+  change('index:shop.orders:i1', { kind: 'Index', name: 'i1' }, 'TwoWay', 'CREATE INDEX i1', 'CREATE INDEX i1 ON shop.orders (id)'),
+];
+const CMP: CompareView = {
+  id: 'shop-dev', name: 'Shop shop-dev', env: 'dev', protected: false, read_only: false, database: 'shop_dev', version: '16.4', ms: 600, first: true, synced_at: null,
+  changes: CHANGES, ignored: 0, unnamed: 0, warnings: [], uncommitted: [],
+};
+const step = (item: string, sql: string, extra: Partial<Step> = {}): Step => ({ sql, item, destructive: false, note: null, transactional: true, impact: null, ...extra });
+const STEPS: Step[] = [
+  step('table:shop.gift_cards', 'CREATE TABLE shop.gift_cards (id bigint);'),
+  step('constraint:shop.orders:chk', 'ALTER TABLE shop.orders ADD CONSTRAINT chk CHECK (total >= 0);'),
+  step('column:shop.orders.status', 'ALTER TABLE shop.orders ALTER COLUMN status TYPE text;'),
+  step('column:shop.customers.legacy_points', 'ALTER TABLE shop.customers DROP COLUMN legacy_points;', { destructive: true, note: 'elimina i dati di 48212 righe' }),
+];
+
+type Call = { cmd: string; args: Record<string, unknown> };
+async function boot(page: Page, extra: Record<string, unknown> = {}) {
+  await page.addInitScript((state) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = state; }, { view: VIEW, calls: [], ds: DS, compare: CMP, steps: STEPS, test: { version: '16.4', latency_ms: 12, database: 'shop_dev', user: 'dev', superuser: false, can_create: true, read_only: false, ssl: true }, ...extra });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Apri Progetto/ }).click();
+  await expect(page.getByRole('button', { name: 'Ambiente', exact: true })).toBeVisible();
+}
+const calls = (page: Page) => page.evaluate(() => (window as unknown as { __OPEN_SCHEMA_E2E__: { calls: Call[] } }).__OPEN_SCHEMA_E2E__.calls);
+const last = async (page: Page, cmd: string) => (await calls(page)).filter((c) => c.cmd === cmd).at(-1)?.args;
+const dialog = (page: Page, name: string) => page.getByRole('dialog', { name });
+/** The single "Sincronizza" button asks which way first. */
+async function openWay(page: Page, way: string, schemas = ['shop']) {
+  await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+  await dialog(page, 'Sincronizza').getByRole('button', { name: way }).click();
+  const pick = dialog(page, way);
+  for (const s of schemas) await pick.getByLabel(`Leggi lo schema ${s}`).check();
+  await pick.getByRole('button', { name: `Leggi ${schemas.length} schema` }).click();
+}
+const pre = (d: ReturnType<typeof dialog>, name: string) => d.locator(`pre[aria-label="${name}"]`);
+async function choose(page: Page, list: ReturnType<Page['getByRole']>, option: string) {
+  await list.click();
+  await page.getByRole('listbox').getByRole('option', { name: option, exact: true }).click();
+}
+
+test('configures a datasource, tests the connection and links an environment', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: 'Datasource', exact: true }).click();
+  const d = dialog(page, 'Datasource');
+  await expect(d.getByText('/home/u/.config/open-schema/datasources.yaml')).toBeVisible();
+  await d.getByRole('button', { name: 'Aggiungi' }).click();
+  await d.getByLabel('Id', { exact: true }).fill('shop-new');
+  await d.getByLabel('Database', { exact: true }).fill('shop_new');
+  await d.getByLabel('Utente', { exact: true }).fill('dev');
+  await d.getByLabel('Host', { exact: true }).fill('');
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d.getByRole('alert')).toContainText('host mancante');
+  await d.getByLabel('Host', { exact: true }).fill('localhost');
+  await choose(page, d.getByRole('combobox', { name: 'SSL', exact: true }), 'verify-full');
+  await d.getByLabel('Mappa dei ruoli (logico = reale)').fill('app = shop_app');
+  await d.getByLabel('Escludi (un glob per riga)').fill('shop.tmp_*\nshop.old_*');
+  await d.getByLabel('Password', { exact: true }).fill('segreta');
+  await d.getByRole('button', { name: 'Test connessione' }).click();
+  await expect(d.getByRole('status', { name: 'Esito del test' })).toContainText('Connessione riuscita');
+  await expect(d.getByRole('status', { name: 'Esito del test' })).toContainText('PostgreSQL 16.4 · 12 ms');
+  expect(await last(page, 'ds_test')).toMatchObject({ password: 'segreta', ds: { id: 'shop-new', ssl: 'verify-full', role_map: { app: 'shop_app' }, exclude: ['shop.tmp_*', 'shop.old_*'] } });
+  await d.getByLabel('Salva password').check();
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d.getByRole('list', { name: 'Datasource' }).getByRole('listitem')).toHaveCount(3);
+  expect(await last(page, 'ds_save')).toMatchObject({ previous: null, ds: { id: 'shop-new', port: 5432, host: 'localhost' } });
+  // "Salva password": the password goes to the keyring, never into the form's save.
+  expect(await last(page, 'ds_password')).toEqual({ id: 'shop-new', password: 'segreta' });
+  await expect(d.getByLabel('Password', { exact: true })).toHaveValue('');
+  await expect(d.getByLabel('Salva password')).toBeChecked();
+  await d.getByLabel('Salva password').uncheck();
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect.poll(async () => (await last(page, 'ds_password'))?.password).toBeNull();
+  await choose(page, d.getByRole('combobox', { name: 'Datasource per staging' }), 'Shop shop-dev');
+  expect(await last(page, 'target_set')).toEqual({ env: 'staging', id: 'shop-dev' });
+  await d.getByRole('button', { name: 'Elimina…' }).click();
+  await page.getByRole('button', { name: 'Elimina', exact: true }).click();
+  expect(await last(page, 'ds_delete')).toEqual({ id: 'shop-new' });
+});
+
+test('a failed test shows the server error and bad input stays in the form', async ({ page }) => {
+  await boot(page, { test: 'password authentication failed for user "dev"' });
+  await page.getByRole('button', { name: 'Datasource', exact: true }).click();
+  const d = dialog(page, 'Datasource');
+  await d.getByRole('button', { name: 'Test connessione' }).click();
+  await expect(d.getByRole('status', { name: 'Esito del test' })).toContainText('password authentication failed');
+  await d.getByLabel('Porta', { exact: true }).fill('abc');
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d.getByRole('alert')).toContainText('porta');
+  await d.getByLabel('Porta', { exact: true }).fill('5432');
+  await d.getByLabel('Mappa dei ruoli (logico = reale)').fill('sbagliato');
+  await d.getByRole('button', { name: 'Test connessione' }).click();
+  await expect(d.getByRole('status', { name: 'Esito del test' })).toContainText('Ruolo non valido');
+});
+
+test('the environment is remembered and without a datasource the buttons are disabled', async ({ page }) => {
+  await boot(page);
+  await expect(page.getByRole('button', { name: 'Ambiente', exact: true })).toContainText('Shop shop-dev');
+  await page.getByRole('button', { name: 'Ambiente', exact: true }).click();
+  await page.getByRole('menuitemradio', { name: 'staging' }).click();
+  const sync = page.getByRole('button', { name: 'Sincronizza' });
+  await expect(page.getByRole('button', { name: 'Ambiente', exact: true })).toContainText('Collega un datasource');
+  await expect(sync).toBeDisabled();
+  await expect(sync).toHaveAttribute('title', /Collega un datasource/);
+    await expect(page.getByRole('button', { name: 'Confronta' })).toBeDisabled();
+  await page.reload();
+  await page.getByRole('button', { name: /Apri Progetto/ }).click();
+  await expect(page.getByRole('button', { name: 'Ambiente', exact: true })).toContainText('staging');
+});
+
+test('Sync: groups, a conflict, a guessed rename and "Ignora sempre"', async ({ page }) => {
+  await boot(page);
+  await openWay(page, 'Importa nel Progetto dal database');
+  const d = dialog(page, 'Sincronizza dal datasource');
+  await expect(d).toContainText('shop_dev');
+  await expect(d).toContainText('PostgreSQL 16.4');
+  await expect(d).toContainText('Letto alle');
+  await expect(d).toContainText('0,6 s');
+  await expect(d.getByText('+ 1 aggiunte')).toBeVisible();
+  await expect(d.getByText('− 1 rimosse')).toBeVisible();
+  await expect(d.getByText('! 1 conflitti')).toBeVisible();
+  await expect(d.getByText('Prima sincronizzazione')).toBeVisible();
+  for (const g of ['Tabelle aggiunte nel database', 'Tabelle rimosse dal database', 'shop.orders', 'Conflitti']) await expect(d.getByRole('region', { name: g })).toBeVisible();
+  // First Sync: the removal is not preselected.
+  await expect(d.getByLabel('Seleziona shop.legacy_carts')).not.toBeChecked();
+  await expect(d.getByLabel('Seleziona shop.coupons')).toBeChecked();
+  await expect(d.getByText('4 di 6 selezionate')).toBeVisible();
+  // Both texts of an item.
+  await d.getByRole('button', { name: 'Dettaglio shop.coupons' }).click();
+  await expect(pre(d, 'Database')).toContainText('CREATE TABLE shop.coupons');
+  await expect(pre(d, 'Progetto')).toContainText('assente');
+  // A guessed rename: "No, sono due oggetti" splits it.
+  const rename = d.getByRole('group', { name: /È un rename\?/ });
+  await expect(rename.getByRole('button', { name: /Rename da shop.customers_old/ })).toHaveAttribute('aria-pressed', 'true');
+  await rename.getByRole('button', { name: 'No, sono due oggetti' }).click();
+  // The conflict: three choices, nothing taken until one is chosen.
+  const choice = d.getByRole('group', { name: /Scelta per/ });
+  await expect(choice.getByRole('button', { name: 'Ignora per ora' })).toHaveAttribute('aria-pressed', 'true');
+  await choice.getByRole('button', { name: 'Prendi il DB' }).click();
+  await expect(d.getByText('5 di 6 selezionate')).toBeVisible();
+  await d.getByRole('button', { name: 'Ignora sempre shop.orders · colonna total' }).click();
+  await expect(d.getByText('4 di 6 selezionate')).toBeVisible();
+  await d.getByRole('button', { name: 'Importa 4 modifiche' }).click();
+  await expect(d).toHaveCount(0);
+  const args = await last(page, 'sync_import');
+  expect(args).toEqual({
+    choice: { import: ['table:shop.coupons', 'table:shop.customers_v2', 'index:shop.orders:i1', 'column:shop.orders.status'], keep_project: [], split: ['table:shop.customers_v2'] },
+    ignore: ['shop.orders.total'],
+  });
+});
+
+test('Sync: the conflict can stay with the Project and select-all works', async ({ page }) => {
+  await boot(page, { compare: { ...CMP, first: false } });
+  await openWay(page, 'Importa nel Progetto dal database');
+  const d = dialog(page, 'Sincronizza dal datasource');
+  await expect(d.getByLabel('Seleziona shop.legacy_carts')).toBeChecked();
+  await d.getByRole('button', { name: 'Deseleziona tutto' }).click();
+  await expect(d.getByText('0 di 6 selezionate')).toBeVisible();
+  await expect(d.getByRole('button', { name: 'Importa 0 modifiche' })).toBeDisabled();
+  await d.getByRole('group', { name: /Scelta per/ }).getByRole('button', { name: 'Tieni il Progetto' }).click();
+  await d.getByRole('button', { name: 'Importa 0 modifiche' }).click();
+  expect((await last(page, 'sync_import'))?.choice).toEqual({ import: [], keep_project: ['column:shop.orders.status'], split: [] });
+});
+
+test('Sync shows a connection error and the identical case', async ({ page }) => {
+  await boot(page, { compare: 'Connessione: nessuna risposta entro 15 s' });
+  await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+  await dialog(page, 'Sincronizza').getByRole('button', { name: 'Importa nel Progetto dal database' }).click();
+  await expect(dialog(page, 'Importa nel Progetto dal database').getByRole('alert')).toContainText('nessuna risposta');
+});
+
+test('Apply: destructive step, protected confirmation, outcome and log', async ({ page }) => {
+  await boot(page, { compare: { ...CMP, protected: true, env: 'prod', uncommitted: ['schema/shop/orders.sql'], warnings: ['Connessione senza SSL su un ambiente protetto'] } });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al datasource');
+  await expect(d).toContainText('shop_dev');
+  await expect(d.getByText('Connessione senza SSL')).toBeVisible();
+  await expect(d.getByText('modifiche non committate: schema/shop/orders.sql')).toBeVisible();
+  // The plan is first built with everything, then the destructive item is unchecked and the plan rebuilt.
+  await expect(d.getByLabel('Seleziona colonna legacy_points')).not.toBeChecked();
+  await expect(d.getByLabel('Script DDL')).toContainText('CREATE TABLE shop.gift_cards');
+  await expect(d.getByLabel('Script DDL')).not.toContainText('DROP COLUMN');
+  await expect(d.getByRole('alert').filter({ hasText: 'operazion' })).toHaveCount(0);
+  const plans = (await calls(page)).filter((c) => c.cmd === 'plan_build').map((c) => c.args.selected as string[]);
+  expect(plans[0]).toContain('column:shop.customers.legacy_points');
+  expect(plans.at(-1)).not.toContain('column:shop.customers.legacy_points');
+  // Blocked items are listed, disabled, with the reason.
+  await expect(d.getByLabel('Seleziona shop.blocked')).toBeDisabled();
+  await expect(d.getByText('Errori di lint: esclusa da Applica')).toBeVisible();
+  // Items with a possible failure keep the destructive one apart; the options are there.
+  await expect(d.getByLabel('Esegui in un’unica transazione')).toBeChecked();
+  await d.getByLabel('CREATE INDEX CONCURRENTLY').check();
+  await expect.poll(async () => (await last(page, 'plan_build'))?.options).toMatchObject({ concurrently: true, single_transaction: true, not_valid: false });
+  // Choosing the destructive item raises the banner; Esegui needs the confirmation and the typed name.
+  await d.getByLabel('Seleziona colonna legacy_points').check();
+  await expect(d.getByRole('alert').filter({ hasText: '1 operazione distruttiva' })).toContainText('elimina i dati di 48212 righe');
+  await expect(d.getByLabel('Script DDL')).toContainText('DISTRUTTIVA');
+  const run = d.getByRole('button', { name: 'Esegui', exact: true });
+  await expect(run).toBeDisabled();
+  await d.getByLabel('Digita shop_dev per confermare').fill('shop_de');
+  await d.getByLabel('Confermo le operazioni distruttive').check();
+  await expect(run).toBeDisabled();
+  await d.getByLabel('Digita shop_dev per confermare').fill('shop_dev');
+  await expect(run).toBeEnabled();
+  // Export and copy.
+  await d.getByRole('button', { name: 'Esporta .sql' }).click();
+  expect(await last(page, 'save_text')).toMatchObject({ name: 'shop_dev.sql', content: expect.stringContaining('DROP COLUMN legacy_points') });
+  await run.click();
+  expect((await last(page, 'apply_run'))).toMatchObject({ confirm: 'shop_dev', destructive: true, token: expect.any(Number) });
+  const out = dialog(page, 'Script applicato a shop_dev');
+  await expect(out).toContainText('3 istruzioni eseguite in 1,84 s · 1 avviso · transazione confermata');
+  await expect(out.locator('[data-status=Ok]')).toHaveCount(3);
+  await expect(out).toContainText('12.408 righe');
+  await expect(out).toContainText('NOTICE: tabella riscritta');
+  await out.getByRole('button', { name: 'Scarica log' }).click();
+  expect(await last(page, 'save_text')).toMatchObject({ name: 'shop_dev.log', content: 'log dell’esecuzione' });
+  await out.getByRole('button', { name: 'Chiudi', exact: true }).first().click();
+  await expect(out).toHaveCount(0);
+});
+
+test('Apply: a failure is shown per statement', async ({ page }) => {
+  await boot(page, { failAt: 'constraint:shop.orders:chk' });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al datasource');
+  await d.getByRole('group', { name: /Scelta per/ }).getByRole('button', { name: 'Tieni il Progetto' }).click();
+  await expect(d.getByLabel('Script DDL')).toContainText('ALTER COLUMN status');
+  await d.getByRole('button', { name: 'Esegui', exact: true }).click();
+  const out = dialog(page, 'Esecuzione non riuscita su shop_dev');
+  await expect(out).toContainText('Esecuzione interrotta');
+  await expect(out.locator('[data-status=RolledBack]')).toHaveCount(1);
+  await expect(out.locator('[data-status=Failed]')).toContainText('valore troppo lungo');
+  await expect(out.locator('[data-status=Skipped]')).toHaveCount(1);
+});
+
+test('Apply: a read-only datasource cannot run', async ({ page }) => {
+  await boot(page, { compare: { ...CMP, read_only: true } });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al datasource');
+  await expect(d.getByText('Datasource in sola lettura')).toBeVisible();
+  await expect(d.getByLabel('Script DDL')).toContainText('CREATE TABLE shop.gift_cards');
+  await expect(d.getByRole('button', { name: 'Esegui', exact: true })).toBeDisabled();
+  await expect(d.getByRole('button', { name: 'Esporta .sql' })).toBeEnabled();
+});
+
+test('the conflict is in Sync and in Apply: keep the Project or take the database', async ({ page }) => {
+  await boot(page);
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al datasource');
+  const choice = d.getByRole('group', { name: /Scelta per/ });
+  await expect(d.getByLabel('Script DDL')).not.toContainText('ALTER COLUMN status');
+  await choice.getByRole('button', { name: 'Tieni il Progetto' }).click();
+  await expect(d.getByLabel('Script DDL')).toContainText('ALTER COLUMN status');
+  expect(((await last(page, 'plan_build'))?.selected as string[])).toContain('column:shop.orders.status');
+  const before = (await calls(page)).filter((c) => c.cmd === 'compare_run').length;
+  await choice.getByRole('button', { name: 'Prendi il DB' }).click();
+  expect(await last(page, 'sync_import')).toEqual({ choice: { import: ['column:shop.orders.status'], keep_project: [], split: [] }, ignore: [] });
+  await expect.poll(async () => (await calls(page)).filter((c) => c.cmd === 'compare_run').length).toBe(before + 1);
+});
+
+test('Diff lists every change by side, read-only', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: 'Confronta' }).click();
+  const d = dialog(page, 'Confronta con il database');
+  for (const g of ['Solo nel Progetto (da applicare al database)', 'Solo nel database (da importare)', 'Conflitti', 'Da allineare (senza una base di confronto)']) await expect(d.getByRole('region', { name: g })).toBeVisible();
+  await expect(d.getByRole('checkbox')).toHaveCount(0);
+  await d.getByRole('button', { name: 'Dettaglio shop.orders · colonna status' }).click();
+  await expect(pre(d, 'Progetto')).toContainText('status text');
+  await expect(pre(d, 'Database')).toContainText('status varchar(8)');
+  await page.keyboard.press('Escape');
+  await expect(d).toHaveCount(0);
+});
+
+test('Sync and Diff by schema: one checkbox takes or leaves a whole schema', async ({ page }) => {
+  const hr = (id: string, name: string) => change(id, { kind: 'Table' }, 'Db', null, `CREATE TABLE hr.${name} (id bigint);`, name, { key: { name: q(name, 'hr'), part: { kind: 'Table' } } });
+  await boot(page, { compare: { ...CMP, first: false, changes: [CHANGES[0], hr('table:hr.staff', 'staff'), hr('table:hr.shifts', 'shifts')] } });
+  await openWay(page, 'Importa nel Progetto dal database', ['hr', 'shop']);
+  const d = dialog(page, 'Sincronizza dal datasource');
+  const hrs = d.getByRole('region', { name: 'Schema hr' });
+  await expect(d.getByRole('region', { name: 'Schema shop' })).toBeVisible();
+  await expect(hrs.getByLabel('Seleziona tutto lo schema hr')).toBeChecked();
+  await hrs.getByLabel('Seleziona tutto lo schema hr').uncheck();
+  await expect(hrs.getByLabel('Seleziona hr.staff')).not.toBeChecked();
+  await expect(hrs.getByLabel('Seleziona hr.shifts')).not.toBeChecked();
+  await expect(d.getByLabel('Seleziona shop.coupons')).toBeChecked();
+  await hrs.getByLabel('Seleziona hr.staff').check();
+  await expect(hrs.getByLabel('Seleziona tutto lo schema hr')).not.toBeChecked();
+  await hrs.getByLabel('Seleziona hr.staff').uncheck();
+  // Collapsing hides the rows but keeps the selection.
+  await d.getByRole('button', { name: 'Comprimi lo schema hr' }).click();
+  await expect(hrs.getByLabel('Seleziona hr.staff')).toBeHidden();
+  await expect(hrs.getByText('0/2 selezionate')).toBeVisible();
+  await d.getByRole('button', { name: 'Espandi lo schema hr' }).click();
+  await expect(hrs.getByLabel('Seleziona hr.staff')).toBeVisible();
+  await d.getByRole('button', { name: 'Importa 1 modifica' }).click();
+  expect((await last(page, 'sync_import'))?.choice).toEqual({ import: ['table:shop.coupons'], keep_project: [], split: [] });
+});
+
+test('Diff groups by schema', async ({ page }) => {
+  const staff = change('table:hr.staff', { kind: 'Table' }, 'Db', null, 'CREATE TABLE hr.staff (id bigint);', 'staff', { key: { name: q('staff', 'hr'), part: { kind: 'Table' } } });
+  await boot(page, { compare: { ...CMP, changes: [CHANGES[0], staff] } });
+  await page.getByRole('button', { name: 'Confronta' }).click();
+  const diff = dialog(page, 'Confronta con il database');
+  await expect(diff.getByRole('region', { name: 'Schema hr' })).toContainText('hr.staff');
+  await expect(diff.getByRole('region', { name: 'Schema shop' })).not.toContainText('hr.staff');
+});
+
+test('Apply by schema: one checkbox per schema, blocked items excluded', async ({ page }) => {
+  await boot(page);
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al datasource');
+  const shop = d.getByRole('region', { name: 'Schema shop' });
+  const all = shop.getByLabel('Seleziona tutto lo schema shop');
+  await all.check();
+  await expect(shop.getByLabel('Seleziona shop.gift_cards')).toBeChecked();
+  await all.uncheck();
+  await expect(shop.getByLabel('Seleziona shop.gift_cards')).not.toBeChecked();
+  await expect(shop.getByLabel('Seleziona shop.blocked')).toBeDisabled();
+});
+
+test('Sync reads the schema names first and only the picked schemas after', async ({ page }) => {
+  const hr = change('table:hr.staff', { kind: 'Table' }, 'Db', null, 'CREATE TABLE hr.staff (id bigint);', 'staff', { key: { name: q('staff', 'hr'), part: { kind: 'Table' } } });
+  await boot(page, { compare: { ...CMP, first: false, changes: [CHANGES[0], hr] }, schemas: [{ name: 'hr', db_tables: 1, project_tables: 0 }, { name: 'shop', db_tables: 1, project_tables: 1 }, { name: 'old', db_tables: 0, project_tables: 2 }] });
+  await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+  await dialog(page, 'Sincronizza').getByRole('button', { name: 'Importa nel Progetto dal database' }).click();
+  const pick = dialog(page, 'Importa nel Progetto dal database');
+  // Names only: nothing was compared yet, nothing is preselected.
+  expect((await calls(page)).filter((c) => c.cmd === 'compare_run')).toHaveLength(0);
+  await expect(pick.getByRole('button', { name: 'Leggi 0 schema' })).toBeDisabled();
+  await expect(pick.getByText('solo nel Progetto')).toBeVisible();
+  await pick.getByLabel('Leggi lo schema hr').check();
+  await pick.getByRole('button', { name: 'Leggi 1 schema' }).click();
+  expect(await last(page, 'compare_run')).toEqual({ id: 'shop-dev', schemas: ['hr'] });
+  const d = dialog(page, 'Sincronizza dal datasource');
+  await expect(d.getByRole('region', { name: 'Schema hr' })).toBeVisible();
+  await expect(d.getByRole('region', { name: 'Schema shop' })).toHaveCount(0);
+});

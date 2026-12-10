@@ -1,0 +1,277 @@
+//! The MCP server end to end: the real binary on stdio, spoken to as an agent would.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+const SQL: &str = "CREATE TABLE public.customer (id bigint PRIMARY KEY, email text);\n\
+CREATE TABLE public.orders (id bigint PRIMARY KEY, customer_id bigint REFERENCES public.customer (id));\n\
+CREATE VIEW public.big_orders AS SELECT id FROM public.orders;\n";
+
+struct Agent {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    id: u64,
+}
+
+impl Agent {
+    fn start(root: &Path, name: &str) -> Agent {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_open-schema-cli"))
+            .args(["--project", root.to_str().unwrap(), "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut a = Agent { child, stdin: Some(stdin), stdout, id: 0 };
+        let init = a.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": name, "version": "1" } }));
+        assert_eq!(init["result"]["serverInfo"]["name"], "open-schema");
+        a.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+        a
+    }
+
+    fn send(&mut self, v: Value) {
+        let w = self.stdin.as_mut().unwrap();
+        writeln!(w, "{v}").unwrap();
+        w.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        let id = self.id;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        loop {
+            let mut line = String::new();
+            assert!(self.stdout.read_line(&mut line).unwrap() > 0, "server closed");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    }
+
+    /// `Ok(structuredContent)` or `Err(error text)`.
+    fn call(&mut self, tool: &str, args: Value) -> Result<Value, String> {
+        let r = self.request("tools/call", json!({ "name": tool, "arguments": args }));
+        let res = &r["result"];
+        if res["isError"] == true {
+            Err(res["content"][0]["text"].as_str().unwrap_or_default().to_string())
+        } else {
+            Ok(res["structuredContent"].clone())
+        }
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        // Closing stdin ends the session: the server exits by itself (and writes its coverage).
+        self.stdin.take();
+        for _ in 0..100 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        panic!("the MCP server did not exit when its client went away");
+    }
+}
+
+fn project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("open-schema.yaml"), "name: shop\n").unwrap();
+    fs::create_dir_all(dir.path().join("schema")).unwrap();
+    fs::create_dir_all(dir.path().join("diagrams")).unwrap();
+    fs::write(dir.path().join("schema/all.sql"), SQL).unwrap();
+    fs::write(dir.path().join("diagrams/main.yaml"), "diagram: Main\nentities:\n  - { ref: public.customer, x: 0, y: 0 }\n").unwrap();
+    dir
+}
+
+#[test]
+fn lists_tools_with_schemas_and_the_guide_prompt() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "test");
+    let tools = a.request("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    for n in ["overview", "describe", "search", "usages", "validate", "ddl", "compatibility", "review_status", "edit", "diagram_edit"] {
+        assert!(names.contains(&n), "{n} missing in {names:?}");
+    }
+    assert!(!tools.to_string().contains("\"format\":\"uint"), "integer formats unknown to clients");
+    let edit = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "edit").unwrap();
+    assert!(edit["inputSchema"].to_string().contains("RenameColumn"));
+    assert!(edit["outputSchema"]["properties"]["to_review"].is_object());
+    let overview = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "overview").unwrap();
+    assert_eq!(overview["annotations"]["readOnlyHint"], true);
+    for forbidden in ["apply", "accept", "reject", "credentials", "git"] {
+        assert!(!names.iter().any(|n| n.contains(forbidden)), "{forbidden} must not be exposed");
+    }
+    let p = a.request("prompts/get", json!({ "name": "open-schema-guide" }));
+    assert!(p["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("@ai"));
+    // "Analizza": whole Project, or the listed tables (blank entries ignored).
+    let prompts = a.request("prompts/list", json!({}));
+    let analyze = prompts["result"]["prompts"].as_array().unwrap().iter().find(|p| p["name"] == "analyze").unwrap();
+    assert_eq!(analyze["arguments"][0]["name"], "tables");
+    let all = a.request("prompts/get", json!({ "name": "analyze" }));
+    let text = all["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+    assert!(text.contains("the whole Project") && text.contains("Do not change anything until the user agrees"), "{text}");
+    let some = a.request("prompts/get", json!({ "name": "analyze", "arguments": { "tables": " public.a , ,public.b" } }));
+    assert!(some["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("only these tables: public.a, public.b"));
+    let blank = a.request("prompts/get", json!({ "name": "analyze", "arguments": { "tables": " , " } }));
+    assert!(blank["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("the whole Project"));
+}
+
+#[test]
+fn reads_the_project() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "test");
+    let o = a.call("overview", json!({ "limit": 1 })).unwrap();
+    assert_eq!((o["project"].as_str(), o["total_tables"].as_u64(), o["tables"].as_array().unwrap().len()), (Some("shop"), Some(2), 1));
+    assert_eq!(o["next_cursor"], "1");
+    assert_eq!(o["objects"][0]["name"], "public.big_orders");
+    assert_eq!(o["to_review"], 0);
+    let o2 = a.call("overview", json!({ "cursor": "1" })).unwrap();
+    assert_eq!((o2["tables"][0]["name"].as_str(), &o2["next_cursor"]), (Some("public.orders"), &Value::Null));
+    assert!(a.call("overview", json!({ "cursor": "x" })).unwrap_err().contains("cursor"));
+
+    let d = a.call("describe", json!({ "names": ["customer", "public.big_orders", "nope"] })).unwrap();
+    assert_eq!(d["items"][0]["table"]["columns"][1]["name"], "email");
+    assert!(d["items"][0]["sql"].as_str().unwrap().starts_with("CREATE TABLE public.customer"));
+    assert_eq!(d["items"][1]["kind"], "view");
+    assert_eq!(d["missing"], json!(["nope"]));
+
+    let s = a.call("search", json!({ "query": "CUSTOMER" })).unwrap();
+    let names: Vec<&str> = s["hits"].as_array().unwrap().iter().map(|h| h["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["public.customer", "public.orders.customer_id"]);
+    assert!(a.call("search", json!({ "query": " " })).is_err());
+
+    let u = a.call("usages", json!({ "table": "public.customer", "column": "id" })).unwrap();
+    assert!(u["usages"].as_array().unwrap().iter().any(|x| x["kind"] == "fk-in"));
+    assert!(a.call("usages", json!({ "table": "nope" })).is_err());
+
+    let v = a.call("validate", json!({ "table": "public.orders" })).unwrap();
+    assert!(v["issues"].as_array().unwrap().iter().all(|i| i["object"].as_str().unwrap().starts_with("public.orders")));
+    assert!(v["total"].as_u64().unwrap() >= 1, "orders has an FK without index");
+
+    let ddl = a.call("ddl", json!({})).unwrap();
+    assert!(ddl["sql"].as_str().unwrap().find("public.customer").unwrap() < ddl["sql"].as_str().unwrap().find("CREATE TABLE public.orders").unwrap());
+    assert!(a.call("ddl", json!({ "tables": ["orders"] })).unwrap()["sql"].as_str().unwrap().starts_with("CREATE TABLE public.orders"));
+    assert!(a.call("ddl", json!({ "tables": ["nope"] })).is_err());
+    assert!(a.call("ddl", json!({ "dialect": "mysql" })).is_err());
+    assert_eq!(a.call("compatibility", json!({ "dialect": "postgres" })).unwrap()["compatible"], true);
+    assert!(a.call("compatibility", json!({ "dialect": "mysql" })).is_err());
+}
+
+#[test]
+fn edits_are_atomic_canonical_and_marked() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "Claude Code");
+    let r = a
+        .call(
+            "edit",
+            json!({ "ops": [
+                { "op": "Sql", "sql": "CREATE TABLE public.coupon (code text PRIMARY KEY, discount numeric NOT NULL);" },
+                { "op": "AddColumn", "table": { "schema": "public", "name": "orders" }, "column": { "name": "coupon_code", "data_type": "TEXT", "not_null": false, "default": null, "identity": null, "generated": null, "collation": null, "comment": null, "annotations": [] }, "position": null },
+                { "op": "RenameColumn", "table": { "schema": "public", "name": "customer" }, "column": "email", "new_name": "mail" }
+            ] }),
+        )
+        .unwrap();
+    assert_eq!(r["changed"], json!(["public.coupon", "public.customer", "public.orders"]));
+    assert_eq!(r["conflicts"], json!([]));
+    let coupon = fs::read_to_string(dir.path().join("schema/public/coupon.sql")).unwrap();
+    assert!(coupon.starts_with("-- @ai mcp:claude-code "), "{coupon}");
+    let orders = fs::read_to_string(dir.path().join("schema/public/orders.sql")).unwrap();
+    assert!(orders.contains("-- @ai mcp:claude-code") && orders.contains("  coupon_code text"), "canonical type: {orders}");
+    let customer = fs::read_to_string(dir.path().join("schema/public/customer.sql")).unwrap();
+    assert!(customer.contains("@prior email") && customer.contains("mail text"), "{customer}");
+    assert!(!dir.path().join("schema/all.sql").exists(), "objects moved to their canonical files");
+
+    let st = a.call("review_status", json!({})).unwrap();
+    let objects: Vec<&str> = st["items"].as_array().unwrap().iter().map(|i| i["object"].as_str().unwrap()).collect();
+    assert_eq!(objects, ["public.coupon", "public.customer.mail", "public.orders.coupon_code"]);
+    assert!(st["items"].as_array().unwrap().iter().all(|i| i["from"] == "mcp:claude-code"));
+
+    // All or nothing: the second operation fails, the first is not written.
+    let before = fs::read_to_string(dir.path().join("schema/public/orders.sql")).unwrap();
+    let e = a.call("edit", json!({ "ops": [
+        { "op": "DropColumn", "table": { "schema": "public", "name": "orders" }, "column": "coupon_code" },
+        { "op": "DropColumn", "table": { "schema": "public", "name": "orders" }, "column": "nope" }
+    ] })).unwrap_err();
+    assert!(e.contains("nope"), "{e}");
+    assert_eq!(fs::read_to_string(dir.path().join("schema/public/orders.sql")).unwrap(), before);
+
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.coupon (x int);" }] })).unwrap_err().contains("esiste già"));
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE VIEW public.big_orders AS SELECT 1;" }] })).unwrap_err().contains("già presenti"));
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE (" }] })).is_err());
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql" }] })).unwrap_err().contains("operazione 0"));
+    for refused in ["Review", "Accept", "Apply", "Commit"] {
+        assert!(a.call("edit", json!({ "ops": [{ "op": refused, "targets": [] }] })).is_err(), "{refused}");
+    }
+    assert!(a.call("edit", json!({ "ops": [{ "kind": "Review", "op": "Accept", "targets": [] }] })).is_err());
+}
+
+#[test]
+fn diagram_edits_are_marked() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "codex");
+    let r = a
+        .call("diagram_edit", json!({ "ops": [
+            { "op": "AddEntities", "path": "diagrams/main.yaml", "entities": [{ "ref": "public.orders", "x": 300, "y": 0 }] },
+            { "op": "CreateDiagram", "path": "diagrams/sales.yaml", "name": "Sales" }
+        ] }))
+        .unwrap();
+    assert_eq!(r["changed"], json!(["diagrams/main.yaml", "diagrams/sales.yaml"]));
+    let main = fs::read_to_string(dir.path().join("diagrams/main.yaml")).unwrap();
+    assert!(main.contains(r#"ref: public.orders, x: 300, y: 0, ai: { from: "mcp:codex""#), "{main}");
+    assert!(fs::read_to_string(dir.path().join("diagrams/sales.yaml")).unwrap().contains("ai: { from: \"mcp:codex\""));
+    a.call("diagram_edit", json!({ "ops": [{ "op": "AutoLayout", "path": "diagrams/main.yaml" }] })).unwrap();
+    let main = fs::read_to_string(dir.path().join("diagrams/main.yaml")).unwrap();
+    assert!(main.contains("ref: public.orders, x: 320, y: 0"), "orders points at customer: {main}");
+    assert!(a.call("diagram_edit", json!({ "ops": [{ "op": "CreateDiagram", "path": "../evil.yaml", "name": "x" }] })).is_err());
+    assert!(!dir.path().join("evil.yaml").exists());
+}
+
+#[test]
+fn concurrent_agents_both_land() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "a");
+    let mut b = Agent::start(dir.path(), "b");
+    a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.ta (x int);" }] })).unwrap();
+    b.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.tb (x int);" }] })).unwrap();
+    let st = a.call("review_status", json!({})).unwrap();
+    let from: Vec<&str> = st["items"].as_array().unwrap().iter().map(|i| i["from"].as_str().unwrap()).collect();
+    assert_eq!(from, ["mcp:a", "mcp:b"]);
+}
+
+#[test]
+fn review_status_lists_deletions_and_works_before_any_edit() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "test");
+    assert_eq!(a.call("review_status", json!({})).unwrap()["items"], json!([]), "no Accepted state yet");
+    a.call("edit", json!({ "ops": [{ "op": "DropColumn", "table": { "schema": "public", "name": "customer" }, "column": "email" }] })).unwrap();
+    let st = a.call("review_status", json!({})).unwrap();
+    assert_eq!(st["items"][0]["change"], "removed");
+    assert_eq!(st["items"][0]["from"], Value::Null);
+    let hits = a.call("search", json!({ "query": "big_" })).unwrap();
+    assert_eq!(hits["hits"][0]["kind"], "view");
+    // Lint errors do not block the edit: they come back with it.
+    let r = a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.d (x int, x int);" }] })).unwrap();
+    assert!(r["issues"].as_array().unwrap().iter().any(|i| i["code"] == "duplicate-name" && i["severity"] == "Error"), "{r}");
+}
+
+#[test]
+fn edit_reports_only_its_own_problems_and_overview_counts() {
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "test");
+    let r = a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.tag (x int);" }] })).unwrap();
+    let objects: Vec<&str> = r["issues"].as_array().unwrap().iter().map(|i| i["object"].as_str().unwrap()).collect();
+    assert!(!objects.is_empty() && objects.iter().all(|o| *o == "public.tag" || o.starts_with("public.tag.")), "{objects:?}");
+    let o = a.call("overview", json!({})).unwrap();
+    assert_eq!((o["to_review"].as_u64(), o["errors"].as_u64()), (Some(1), Some(0)));
+    assert!(o["warnings"].as_u64().unwrap() > 0);
+}

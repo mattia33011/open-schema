@@ -1,0 +1,225 @@
+// Pure logic of the datasource screens (Sync, Applica, Diff, configuration). No React, no IPC.
+import type { CompareChange, Datasource, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
+import type { EnvView, Outcome, Status } from '../api/core';
+
+/** Which way the arrows point: `db` = Sync (database → Project), `project` = Applica (Project → database). */
+export type Source = 'db' | 'project';
+/** What to do with a conflict: take the database version, keep the Project's, or leave it for now. */
+export type Pick = 'db' | 'project' | 'skip';
+export type Sign = '+' | '−' | '~';
+
+const qname = (c: CompareChange) => (c.key.name.schema && c.key.name.schema !== c.key.name.name ? `${c.key.name.schema}.${c.key.name.name}` : c.key.name.name);
+const table = (c: CompareChange) => `${c.key.name.schema}.${c.key.name.name}`;
+
+/** Items the dialog can select: those that exist on its source side (conflicts are handled apart). */
+export const items = (changes: CompareChange[], s: Source): CompareChange[] =>
+  changes.filter((c) => c.side === 'TwoWay' || c.side === (s === 'db' ? 'Db' : 'Project'));
+export const conflicts = (changes: CompareChange[]) => changes.filter((c) => c.side === 'Conflict');
+
+const textOf = (c: CompareChange, s: Source) => (s === 'db' ? c.db : c.project);
+
+/** `+` new on the target, `−` removed from it, `~` changed (a rename is always a change). */
+export function sign(c: CompareChange, s: Source): Sign {
+  if (c.rename) return '~';
+  if (textOf(c, s) === null) return '−';
+  return textOf(c, s === 'db' ? 'project' : 'db') === null ? '+' : '~';
+}
+
+export const SIGN_CLASS: Record<Sign, string> = { '+': 'add', '−': 'del', '~': 'mod' };
+
+/** Counters of the header: `+ n aggiunte`, `− n rimosse`, `~ n modificate`. */
+export function counters(changes: CompareChange[], s: Source) {
+  const all = items(changes, s).map((c) => sign(c, s));
+  return { added: all.filter((g) => g === '+').length, removed: all.filter((g) => g === '−').length, changed: all.filter((g) => g === '~').length, conflicts: conflicts(changes).length };
+}
+
+/** `full`: with the table name (lists that are not grouped by table). */
+export function label(c: CompareChange, full = true): string {
+  const p = c.key.part, t = table(c);
+  const prefix = full ? `${t} · ` : '';
+  switch (p.kind) {
+    case 'Table': return c.rename ? `${c.rename.from} → ${t}` : t;
+    case 'Column': return `${prefix}colonna ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`;
+    case 'Constraint': return `${prefix}vincolo ${p.name}`;
+    case 'ForeignKey': return `${prefix}chiave esterna ${p.name}`;
+    case 'Index': return `${prefix}indice ${p.name}`;
+    case 'Props': return `${prefix}commento e proprietario`;
+    case 'Grants': return `${prefix}permessi`;
+    case 'Object': return `${p.object} ${qname(c)}`;
+  }
+}
+
+export interface Group { key: string; title: string; hint?: string; changes: CompareChange[] }
+
+/** The list of a Sync or Applica dialog: added tables, removed tables, per-table changes, other objects. */
+export function groups(changes: CompareChange[], s: Source): Group[] {
+  const list = items(changes, s);
+  const tables = list.filter((c) => c.key.part.kind === 'Table');
+  const out: Group[] = [
+    s === 'db'
+      ? { key: 'added', title: 'Tabelle aggiunte nel database', changes: tables.filter((c) => c.db !== null) }
+      : { key: 'added', title: 'Tabelle da creare nel database', changes: tables.filter((c) => c.project !== null) },
+    s === 'db'
+      ? { key: 'removed', title: 'Tabelle rimosse dal database', hint: 'Presenti nel Progetto, non trovate nel database: se importate, vengono rimosse dal Progetto.', changes: tables.filter((c) => c.db === null) }
+      : { key: 'removed', title: 'Tabelle da eliminare dal database', hint: 'Presenti nel database, non nel Progetto: eliminarle perde i dati.', changes: tables.filter((c) => c.project === null) },
+  ];
+  const perTable = new Map<string, CompareChange[]>();
+  for (const c of list) if (!['Table', 'Object'].includes(c.key.part.kind)) perTable.set(table(c), [...(perTable.get(table(c)) ?? []), c]);
+  for (const [t, cs] of perTable) out.push({ key: `table:${t}`, title: t, changes: cs });
+  out.push({ key: 'objects', title: 'Altri oggetti', changes: list.filter((c) => c.key.part.kind === 'Object') });
+  return out.filter((g) => g.changes.length);
+}
+
+/** The changes of each DB schema (alphabetical), for the dialogs that group by schema. */
+export function bySchema(changes: CompareChange[]): { schema: string; changes: CompareChange[] }[] {
+  const m = new Map<string, CompareChange[]>();
+  for (const c of changes) m.set(c.key.name.schema, [...(m.get(c.key.name.schema) ?? []), c]);
+  return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([schema, cs]) => ({ schema, changes: cs }));
+}
+
+/** Diff (read-only): everything, by side. */
+export function bySide(changes: CompareChange[]): { side: Side; title: string; changes: CompareChange[] }[] {
+  const titles: [Side, string][] = [['Project', 'Solo nel Progetto (da applicare al database)'], ['Db', 'Solo nel database (da importare)'], ['Conflict', 'Conflitti'], ['TwoWay', 'Da allineare (senza una base di confronto)']];
+  return titles.map(([side, title]) => ({ side, title, changes: changes.filter((c) => c.side === side) })).filter((g) => g.changes.length);
+}
+
+/** Default selection: everything, except (first Sync, no baseline) removals and blocked items. */
+export function defaultSelection(changes: CompareChange[], s: Source, first: boolean): Set<string> {
+  // First contact: what only one side has is never preselected to be removed (Sync: from the Project; Applica: from the database).
+  const removal = (c: CompareChange) => (s === 'db' ? first && c.db === null : c.side === 'TwoWay' && c.project === null);
+  return new Set(items(changes, s).filter((c) => !c.blocked && !removal(c)).map((c) => c.id));
+}
+
+/** Path matched by the `ignore` globs (same as `ItemKey::path` in the core). */
+export function ignorePath(c: CompareChange): string {
+  const p = c.key.part, q = c.key.name;
+  switch (p.kind) {
+    case 'Column': return `${table(c)}.${p.name}`;
+    case 'Constraint': case 'ForeignKey': case 'Index': return `${table(c)}:${p.name}`;
+    case 'Object': return qname(c);
+    default: return `${q.schema}.${q.name}`;
+  }
+}
+
+/** The core's argument for `sync_import`. Ignored items are left out; `split` only counts for imported items. */
+export function syncChoice(changes: CompareChange[], selected: Set<string>, picks: Record<string, Pick>, split: Set<string>, ignored: Set<string>): SyncChoice {
+  const imp = [...items(changes, 'db').filter((c) => selected.has(c.id)), ...conflicts(changes).filter((c) => picks[c.id] === 'db')].map((c) => c.id).filter((id) => !ignored.has(id));
+  return {
+    import: imp,
+    keep_project: conflicts(changes).filter((c) => picks[c.id] === 'project' && !ignored.has(c.id)).map((c) => c.id),
+    split: imp.filter((id) => split.has(id)),
+  };
+}
+
+/** Ids for `plan_build`: the chosen items, and the conflicts where the Project wins. Blocked ones never. */
+export function planSelection(changes: CompareChange[], selected: Set<string>, picks: Record<string, Pick>): string[] {
+  return [...items(changes, 'project').filter((c) => selected.has(c.id)), ...conflicts(changes).filter((c) => picks[c.id] === 'project')].filter((c) => !c.blocked).map((c) => c.id);
+}
+
+export const destructiveSteps = (plan: Plan): Step[] => plan.steps.filter((s) => s.destructive);
+/** Items that own a destructive step. */
+export const destructiveItems = (plan: Plan): string[] => [...new Set(destructiveSteps(plan).flatMap((s) => (s.item ? [s.item] : [])))];
+
+export interface ScriptLine { n: number; text: string; mark?: 'destructive' }
+
+/** Numbers the script and marks the statements that follow a `-- DISTRUTTIVA:` comment. */
+export function scriptLines(script: string): ScriptLine[] {
+  let marked = false;
+  return script.split('\n').map((text, i) => {
+    if (text.startsWith('-- DISTRUTTIVA')) marked = true;
+    const line: ScriptLine = { n: i + 1, text, mark: marked ? 'destructive' : undefined };
+    if (marked && text.endsWith(';')) marked = false;
+    return line;
+  });
+}
+
+/** Whether a protected environment may be run: the typed text must be the database name. */
+export const confirmOk = (typed: string, database: string) => typed === database;
+
+/** "Esegui" gate: read-only, protected confirmation and destructive confirmation. */
+/** Identity of what a plan is built from: the plan on screen is current only while this is unchanged. */
+export function inputsKey(selected: Set<string>, picks: Record<string, Pick>, options: PlanOptions): string {
+  return JSON.stringify([[...selected].sort(), Object.entries(picks).sort(), options]);
+}
+
+export function canRun(p: { steps: number; readOnly: boolean; protected: boolean; typed: string; database: string; destructive: boolean; confirmed: boolean }): boolean {
+  return p.steps > 0 && !p.readOnly && (!p.protected || confirmOk(p.typed, p.database)) && (!p.destructive || p.confirmed);
+}
+
+export const STATUS_IT: Record<Status, string> = { Ok: 'Eseguita', Failed: 'Fallita', Skipped: 'Non eseguita', RolledBack: 'Annullata (rollback)' };
+
+/** `1,84 s` / `412 ms`. */
+export const duration = (ms: number) => (ms >= 1000 ? `${String(+(ms / 1000).toFixed(2)).replace('.', ',')} s` : `${ms} ms`);
+/** `0,6 s` for the header of Sync: one decimal. */
+export const seconds = (ms: number) => `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
+export const clock = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The line under the title of the outcome screen. */
+export function outcomeSummary(o: Outcome, singleTransaction: boolean): string {
+  const count = (s: Status) => o.steps.filter((x) => x.status === s).length;
+  const notices = o.steps.reduce((n, x) => n + x.notices.length, 0);
+  if (o.ok) {
+    return [`${plural(count('Ok'), 'istruzione eseguita', 'istruzioni eseguite')} in ${duration(o.ms)}`, notices ? plural(notices, 'avviso', 'avvisi') : '', singleTransaction ? 'transazione confermata' : ''].filter(Boolean).join(' · ');
+  }
+  return [`Esecuzione interrotta: ${count('Ok')} eseguite, ${count('Failed')} fallita, ${count('Skipped')} non eseguite`, count('RolledBack') ? 'modifiche annullate (rollback)' : ''].filter(Boolean).join(' · ');
+}
+
+export const ruleLines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+
+/** `logico = reale` lines. Returns the map, or the first malformed line. */
+export function parseRoles(text: string): { map: Record<string, string> } | { error: string } {
+  const map: Record<string, string> = {};
+  for (const l of ruleLines(text)) {
+    const [k, ...rest] = l.split('=');
+    const a = k.trim(), b = rest.join('=').trim();
+    if (!rest.length || !a || !b) return { error: `Ruolo non valido: «${l}» (scrivi logico = reale)` };
+    map[a] = b;
+  }
+  return { map };
+}
+export const formatRoles = (m: Record<string, string> | undefined) => Object.entries(m ?? {}).map(([k, v]) => `${k} = ${v}`).join('\n');
+
+/** The datasource form: every field as typed. */
+export interface Form {
+  id: string; name: string; host: string; port: string; database: string; user: string; ssl: SslMode; ssl_root_cert: string;
+  ssh: boolean; ssh_host: string; ssh_user: string; ssh_port: string;
+  read_only: boolean; ai_access: boolean; roles: string; ignore_owner: boolean; ignore_grants: boolean; include: string; exclude: string;
+}
+
+export const SSL_MODES: SslMode[] = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'];
+
+export function formOf(d?: Datasource): Form {
+  return {
+    id: d?.id ?? '', name: d?.name ?? '', host: d?.host ?? 'localhost', port: String(d?.port ?? 5432), database: d?.database ?? '', user: d?.user ?? '',
+    ssl: d?.ssl ?? 'prefer', ssl_root_cert: d?.ssl_root_cert ?? '',
+    ssh: !!d?.ssh, ssh_host: d?.ssh?.host ?? '', ssh_user: d?.ssh?.user ?? '', ssh_port: d?.ssh?.port ? String(d.ssh.port) : '',
+    read_only: !!d?.read_only, ai_access: !!d?.ai_access, roles: formatRoles(d?.role_map), ignore_owner: !!d?.ignore_owner, ignore_grants: !!d?.ignore_grants,
+    include: (d?.include ?? []).join('\n'), exclude: (d?.exclude ?? []).join('\n'),
+  };
+}
+
+const port = (v: string) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 65535 ? +v : undefined);
+
+/** The `Datasource` the core expects, or a message (the core validates the rest). */
+export function datasourceOf(f: Form, base?: Datasource): Datasource | string {
+  const p = port(f.port);
+  if (p === undefined) return 'La porta deve essere un numero da 1 a 65535.';
+  const roles = parseRoles(f.roles);
+  if ('error' in roles) return roles.error;
+  let ssh: Datasource['ssh'] = null;
+  if (f.ssh) {
+    const sp = f.ssh_port.trim() ? port(f.ssh_port) : null;
+    if (sp === undefined) return 'La porta SSH deve essere un numero da 1 a 65535.';
+    ssh = { host: f.ssh_host.trim(), user: f.ssh_user.trim() || null, port: sp };
+  }
+  return {
+    ...base, id: f.id.trim(), name: f.name.trim(), dialect: 'postgres', host: f.host.trim(), port: p, database: f.database.trim(), user: f.user.trim(),
+    ssl: f.ssl, ssl_root_cert: f.ssl_root_cert.trim() || null, ssh, read_only: f.read_only, ai_access: f.ai_access,
+    role_map: roles.map, ignore_owner: f.ignore_owner, ignore_grants: f.ignore_grants, include: ruleLines(f.include), exclude: ruleLines(f.exclude),
+  };
+}
+
+/** The environment to show: the remembered one if it still exists, else the first with a datasource, else the first. */
+export const pickEnv = (envs: EnvView[], saved?: string): EnvView | undefined => envs.find((e) => e.name === saved) ?? envs.find((e) => e.datasource) ?? envs[0];
+export const envDot = (e: EnvView) => e.color ?? (e.protected ? 'var(--red)' : 'var(--faint)');

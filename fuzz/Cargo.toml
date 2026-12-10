@@ -1,0 +1,89 @@
+[package]
+name = "open-schema-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+open-schema-core = { path = "../crates/core" }
+pg_query = "18.1.0"
+
+[[bin]]
+name = "parse_sql"
+path = "fuzz_targets/parse_sql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "diagram_yaml"
+path = "fuzz_targets/diagram_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dbs_xml"
+path = "fuzz_targets/dbs_xml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "foreign_ddl"
+path = "fuzz_targets/foreign_ddl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lint_sql"
+path = "fuzz_targets/lint_sql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "review_states"
+path = "fuzz_targets/review_states.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "datasources_yaml"
+path = "fuzz_targets/datasources_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "targets_yaml"
+path = "fuzz_targets/targets_yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compare_sql"
+path = "fuzz_targets/compare_sql.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "git_status"
+path = "fuzz_targets/git_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "flyway_header"
+path = "fuzz_targets/flyway_header.rs"
+test = false
+doc = false

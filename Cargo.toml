@@ -1,0 +1,17 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/pg", "crates/cli", "app/src-tauri"]
+# Built with cargo-fuzz on nightly (see .github/workflows/nightly.yml).
+exclude = ["fuzz"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+
+# Keep debug builds small: line tables for our code, no debug info for dependencies.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

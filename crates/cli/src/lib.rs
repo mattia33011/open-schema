@@ -1,0 +1,213 @@
+//! The `open-schema` command (SPEC §8.2): `mcp`, `agent-setup`, `lint`, `ddl`, `docs`, `sync`,
+//! `diff`, `plan`, `apply`, `migrate`, `version`.
+//!
+//! Exit codes: 0 ok · 1 something found · 2 wrong usage · 3 runtime error. `--json` prints machine
+//! readable output; `--project <dir>` picks the Project (default: the nearest folder upwards with
+//! `open-schema.yaml`).
+
+pub mod db;
+pub mod docs;
+pub mod guide;
+pub mod mcp;
+pub mod migrate;
+pub mod setup;
+
+use open_schema_core::model::Severity;
+use open_schema_core::project::{Project, CONFIG_FILE};
+use open_schema_core::session::Session;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const USAGE: &str = "\
+Usage: open-schema [--project <dir>] [--json] <command>
+
+Commands:
+  mcp                      MCP server on stdio, for coding agents
+  agent-setup              how to connect a coding agent (Markdown)
+  lint [--strict]          problems of the Project (exit 1 if errors, or warnings with --strict)
+  ddl [--dialect postgres] the whole schema as a SQL script
+  diff --env <env>         differences with the environment's database (exit 1 if any)
+  sync --env <env>         import the database's changes into the Project (exit 1 if conflicts remain)
+  plan --env <env>         the migration script Applica would run [--concurrently] [--not-valid]
+  apply --env <env>        run it [--confirm <database>] [--allow-destructive] [--concurrently] [--not-valid]
+  migrate                  Flyway migrations [--baseline] [--force] [--from <ref>] [--from-env <env>] [--allow-destructive] [--desc <text>]
+  docs --out <file.html>   the documentation as one offline HTML file
+  version                  the version
+";
+
+/// True when the arguments ask for the command line instead of the app window (macOS may pass a
+/// `-psn_…` process serial number to an app started from Finder).
+pub fn is_cli(args: &[String]) -> bool {
+    args.first().is_some_and(|a| !a.starts_with("-psn_"))
+}
+
+struct Args {
+    project: Option<PathBuf>,
+    json: bool,
+    strict: bool,
+    dialect: Option<String>,
+    out: Option<PathBuf>,
+    command: Option<String>,
+    env: Option<String>,
+    confirm: Option<String>,
+    allow_destructive: bool,
+    concurrently: bool,
+    not_valid: bool,
+    baseline: bool,
+    force: bool,
+    from: Option<String>,
+    from_env: Option<String>,
+    desc: Option<String>,
+}
+
+fn parse(args: &[String]) -> Result<Args, String> {
+    let mut a = Args { project: None, json: false, strict: false, dialect: None, out: None, command: None, env: None, confirm: None, allow_destructive: false, concurrently: false, not_valid: false, baseline: false, force: false, from: None, from_env: None, desc: None };
+    let mut it = args.iter();
+    while let Some(x) = it.next() {
+        match x.as_str() {
+            "--json" => a.json = true,
+            "--strict" => a.strict = true,
+            "--project" => a.project = Some(it.next().ok_or("--project vuole una cartella")?.into()),
+            "--dialect" => a.dialect = Some(it.next().ok_or("--dialect vuole un dialetto")?.clone()),
+            "--env" => a.env = Some(it.next().ok_or("--env vuole un ambiente")?.clone()),
+            "--confirm" => a.confirm = Some(it.next().ok_or("--confirm vuole il nome del database")?.clone()),
+            "--allow-destructive" => a.allow_destructive = true,
+            "--concurrently" => a.concurrently = true,
+            "--not-valid" => a.not_valid = true,
+            "--baseline" => a.baseline = true,
+            "--force" => a.force = true,
+            "--from" => a.from = Some(it.next().ok_or("--from vuole un riferimento Git")?.clone()),
+            "--from-env" => a.from_env = Some(it.next().ok_or("--from-env vuole un ambiente")?.clone()),
+            "--desc" => a.desc = Some(it.next().ok_or("--desc vuole un testo")?.clone()),
+            "--out" => a.out = Some(it.next().ok_or("--out vuole un file")?.into()),
+            "--help" | "-h" => a.command = Some("help".into()),
+            "--version" => a.command = Some("version".into()),
+            c if !c.starts_with('-') && a.command.is_none() => a.command = Some(c.to_string()),
+            other => return Err(format!("argomento sconosciuto: {other}")),
+        }
+    }
+    Ok(a)
+}
+
+/// The Project folder: `dir` if given, else the nearest one upwards from `from`.
+pub fn find_project(dir: Option<&Path>, from: &Path) -> Result<PathBuf, String> {
+    if let Some(d) = dir {
+        return if d.join(CONFIG_FILE).is_file() { Ok(d.to_path_buf()) } else { Err(format!("{}: {CONFIG_FILE} non trovato", d.display())) };
+    }
+    from.ancestors().find(|p| p.join(CONFIG_FILE).is_file()).map(Path::to_path_buf).ok_or_else(|| format!("Nessun Progetto open-schema in {} o nelle cartelle sopra", from.display()))
+}
+
+/// Runs a command with explicit output streams; returns the exit code.
+pub fn run(args: &[String], cwd: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    run_with(args, cwd, &|k| std::env::var(k).ok(), out, err)
+}
+
+/// [`run`] with the environment variables given (`HOME`, `PGPASSFILE`, `OPEN_SCHEMA_PASSWORD_<ID>`…).
+pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<String> + Sync), out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let a = match parse(args) {
+        Ok(a) => a,
+        Err(e) => {
+            let _ = writeln!(err, "{e}\n\n{USAGE}");
+            return 2;
+        }
+    };
+    let project = || find_project(a.project.as_deref(), cwd);
+    let result: Result<i32, (i32, String)> = match a.command.as_deref() {
+        None => {
+            let _ = write!(err, "{USAGE}");
+            return 2;
+        }
+        Some("help") => {
+            let _ = write!(out, "{USAGE}");
+            Ok(0)
+        }
+        Some("version") => {
+            let _ = if a.json { writeln!(out, "{}", serde_json::json!({ "version": VERSION })) } else { writeln!(out, "open-schema {VERSION}") };
+            Ok(0)
+        }
+        Some("agent-setup") => {
+            let md = setup::agent_setup_markdown();
+            let _ = if a.json { writeln!(out, "{}", serde_json::json!({ "markdown": md, "command": "open-schema mcp", "transport": "stdio" })) } else { write!(out, "{md}") };
+            Ok(0)
+        }
+        Some("lint") => project().map_err(|e| (3, e)).and_then(|root| lint(&root, a.json, a.strict, out).map_err(|e| (3, e))),
+        Some("ddl") => match a.dialect.as_deref() {
+            None | Some("postgres") => project().map_err(|e| (3, e)).and_then(|root| ddl(&root, a.json, out).map_err(|e| (3, e))),
+            Some(d) => Err((2, format!("dialetto {d} non ancora supportato: per ora solo postgres"))),
+        },
+        Some("docs") => match a.out.as_deref() {
+            None => Err((2, "docs vuole --out <file.html>".into())),
+            Some(o) => project().map_err(|e| (3, e)).and_then(|root| docs(&root, o, a.json, out).map_err(|e| (3, e))),
+        },
+        Some("mcp") => project().map_err(|e| (3, e)).and_then(|root| mcp::serve_stdio(root).map(|_| 0).map_err(|e| (3, e))),
+        Some("migrate") => project().map_err(|e| (3, e)).and_then(|root| {
+            let m = migrate::MigrateArgs { baseline: a.baseline, force: a.force, from: a.from.as_deref(), from_env: a.from_env.as_deref(), allow_destructive: a.allow_destructive, desc: a.desc.as_deref(), json: a.json };
+            migrate::run(&root, &m, env, out)
+        }),
+        Some(cmd @ ("sync" | "diff" | "plan" | "apply")) => project().map_err(|e| (3, e)).and_then(|root| {
+            let options = open_schema_core::plan::PlanOptions { concurrently: a.concurrently, not_valid: a.not_valid, single_transaction: true };
+            let d = db::DbArgs { env: a.env.as_deref(), json: a.json, confirm: a.confirm.as_deref(), allow_destructive: a.allow_destructive, options };
+            db::run(cmd, &root, &d, env, out)
+        }),
+        Some(other) => Err((2, format!("comando sconosciuto: {other}\n\n{USAGE}"))),
+    };
+    match result {
+        Ok(code) => code,
+        Err((code, e)) => {
+            let _ = writeln!(err, "{e}");
+            code
+        }
+    }
+}
+
+/// `main` of the binary: real streams and current folder.
+pub fn main_with(args: Vec<String>) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    run(&args, &cwd, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn lint(root: &Path, json: bool, strict: bool, out: &mut dyn Write) -> Result<i32, String> {
+    let issues = Session::new(Project::open(root)?).issues();
+    if json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&issues).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    } else {
+        for i in &issues {
+            let sev = match i.severity {
+                Severity::Error => "errore",
+                Severity::Warning => "avviso",
+                Severity::Info => "info",
+            };
+            let place = match (&i.file, i.line, &i.object) {
+                (Some(f), Some(l), _) => format!("{f}:{l}"),
+                (Some(f), None, _) => f.clone(),
+                (None, _, Some(o)) => o.clone(),
+                _ => "-".into(),
+            };
+            writeln!(out, "{sev} {place} [{}] {}", i.code, i.message).map_err(|e| e.to_string())?;
+        }
+    }
+    let found = issues.iter().any(|i| i.severity == Severity::Error || (strict && i.severity == Severity::Warning));
+    Ok(i32::from(found))
+}
+
+fn ddl(root: &Path, json: bool, out: &mut dyn Write) -> Result<i32, String> {
+    let p = Project::open(root)?;
+    let script = open_schema_core::ddl::full_script(&p.schema).join("\n\n") + "\n";
+    let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": "postgres", "sql": script })) } else { write!(out, "{script}") };
+    r.map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
+fn docs(root: &Path, to: &Path, json: bool, out: &mut dyn Write) -> Result<i32, String> {
+    let p = Project::open(root)?;
+    let bytes = docs::write(&p, to)?;
+    let r = if json {
+        writeln!(out, "{}", serde_json::json!({ "out": to, "bytes": bytes, "tables": p.schema.tables.len() }))
+    } else {
+        writeln!(out, "{}: {} tabelle, {} KB", to.display(), p.schema.tables.len(), bytes.div_ceil(1024))
+    };
+    r.map_err(|e| e.to_string())?;
+    Ok(0)
+}

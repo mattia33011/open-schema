@@ -1,0 +1,585 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import type { ApplyResult, DbsImport, NameStyle, Op, ProjectView, QName, SourceDialect, Usage } from './api/bindings';
+import { core, errorText, onBackgroundError, onNotice, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
+import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
+import { applyPatch, autoLayout, createOps, diagramList, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
+import { TopBar } from './components/TopBar';
+import { POP_STYLES, type PopStyle } from './lib/appearance';
+import { Sidebar } from './components/Sidebar';
+import { Canvas } from './components/Canvas';
+import { Inspector } from './components/Inspector';
+import { EmptyState } from './components/EmptyState';
+import { DdlDialog } from './components/DdlDialog';
+import { ImportReportDialog } from './components/ImportReportDialog';
+import { DbsPickDialog } from './components/DbsPickDialog';
+import { dbsProjects } from './lib/importing';
+import { QuickSearch } from './components/QuickSearch';
+import { DocsView } from './components/Docs';
+import { ImportPanel } from './components/ImportPanel';
+import { ImportDialog } from './components/ImportDialog';
+import type { ReviewState } from './components/ImportReview';
+import { acceptedSql, conflicts as conflictsOf, freeSpot as spotRightOf, ghostLayout, resolutionsFor, sameStatements } from './lib/importing';
+import { ConfirmDialog, Loading, Menu, PromptDialog, Resizer } from './components/ui';
+import { ChevronDown, Sparkles } from 'lucide-react';
+import { ReviewFeed } from './components/ReviewFeed';
+import { useGit } from './components/useGit';
+import { TerminalPanel, type Dock, type Launch } from './components/TerminalPanel';
+import { AgentsDialog } from './components/AgentsDialog';
+import { tablesToReview } from './lib/review';
+import { pickEnv } from './lib/datasource';
+import { DatasourceDialog } from './components/DatasourceDialog';
+import { SyncDialog } from './components/SyncDialog';
+import { ApplyDialog } from './components/ApplyDialog';
+import { DiffDialog } from './components/DiffDialog';
+import { SchemaPickDialog } from './components/SchemaPickDialog';
+import { SyncChoiceDialog } from './components/SyncChoiceDialog';
+
+/** DDL from another dialect waiting to be imported: pasted on the canvas, or in the Importa dialog. */
+type Pending = { mode: 'canvas' | 'dialog'; source: string; at: Pos | null; dialect: SourceDialect | null; review: ReviewState | null };
+
+type Confirm = { title: string; body: ReactNode; confirmLabel: string; danger?: boolean; onConfirm: () => void; onCancel?: () => void };
+
+// Keys typed in a field, a drop-down list or a menu are theirs, not canvas shortcuts (N, Delete, Ctrl+Z…).
+const isTyping = (e: KeyboardEvent) => e.target instanceof HTMLElement && (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable
+  || !!e.target.closest('[role=combobox], [role=listbox], [role=menu]'));
+const store = {
+  get: (k: string) => { try { return localStorage.getItem(k) ?? undefined; } catch { return undefined; } },
+  set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* storage unavailable */ } },
+};
+const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+
+export default function App() {
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => (store.get('theme') === 'light' ? 'light' : 'dark'));
+  const [popStyle, setPopStyle] = useState<PopStyle>(() => POP_STYLES.find(([v]) => v === store.get('popStyle'))?.[0] ?? 'plain');
+  const [view, setView] = useState<ProjectView | null>(null);
+  const [selected, setSelected] = useState<string>();
+  const [justAdded, setJustAdded] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const [ddl, setDdl] = useState<string | null>(null);
+  const [imported, setImported] = useState<DbsImport | null>(null);
+  // After a clone without a Project: the `.dbs` models found, waiting for the user's pick.
+  const [cloned, setCloned] = useState<{ root: string; files: string[] } | null>(null);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [prompt, setPrompt] = useState<Parameters<typeof PromptDialog>[0] | null>(null);
+  const [current, setCurrent] = useState(MAIN_DIAGRAM);
+  const [mode, setMode] = useState<'diagram' | 'docs'>('diagram');
+  const [searching, setSearching] = useState(false);
+  const [focus, setFocus] = useState<{ key: string; n: number }>();
+  const [usages, setUsages] = useState<{ key: string; list: Usage[] }>();
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [notice, setNotice] = useState<string>();
+  const convertTimer = useRef<number>(undefined);
+  const convertSeq = useRef(0);
+  const [nameStyle, setNameStyle] = useState<NameStyle>(() => {
+    const saved = store.get('importNameStyle');
+    try { return saved ? (JSON.parse(saved) as NameStyle) : { lowercase: true, snake_case: true }; } catch { return { lowercase: true, snake_case: true }; }
+  });
+  const savingTimer = useRef<number>(undefined);
+  // Terminal: closed by default; once opened it stays mounted (its shells keep running) while hidden.
+  const [term, setTerm] = useState<{ shown: boolean } | null>(null);
+  const [dock, setDock] = useState<Dock>(() => (store.get('termDock') === 'right' ? 'right' : 'bottom'));
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const [agents, setAgents] = useState<AgentRow[]>([]);
+  const [launch, setLaunch] = useState<Launch>();
+  // Datasources (SPEC §5): the environments of the Project, the chosen one, and the open dialog.
+  const [dsState, setDsState] = useState<{ root: string; view: DatasourcesView }>();
+  const [envName, setEnvName] = useState(() => store.get('environment'));
+  const [way, setWay] = useState<'sync' | 'apply'>('sync');
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [dsDialog, setDsDialog] = useState<'config' | 'choose' | 'pick' | 'sync' | 'apply' | 'diff'>();
+  const [lastAgent, setLastAgent] = useState(() => store.get('lastAgent'));
+  // Panel sizes, dragged with the mouse and kept for the next start.
+  const [sizes, setSizes] = useState(() => {
+    const def = { sidebar: 240, inspector: 420, side: 440, term: 280, feed: 320, diagrams: 180 };
+    try { return { ...def, ...JSON.parse(store.get('panelSizes') ?? '{}') } as typeof def; } catch { return def; }
+  });
+  const resize = (k: keyof typeof sizes) => (v: number) => setSizes((s) => { const n = { ...s, [k]: v }; store.set('panelSizes', JSON.stringify(n)); return n; });
+  const big = () => Math.max(400, Math.round(window.innerWidth * 0.7));
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    store.set('theme', theme);
+  }, [theme]);
+  useEffect(() => {
+    if (popStyle === 'plain') delete document.documentElement.dataset.pop;
+    else document.documentElement.dataset.pop = popStyle;
+    store.set('popStyle', popStyle);
+  }, [popStyle]);
+
+  // External changes (an editor, git, an agent) arrive as a full reload of the view.
+  useEffect(() => {
+    const subs = [onReloaded((v) => setView(v)), onBackgroundError((m) => setError(m)), onNotice((m) => setNotice(m))];
+    return () => { subs.forEach((p) => p.then((u) => (Array.isArray(u) ? u.forEach((f) => f()) : u()))); };
+  }, []);
+
+  const opened = (v: ProjectView) => {
+    setView(v);
+    setCurrent(MAIN_DIAGRAM);
+    setSelected(undefined);
+    setError(undefined);
+    store.set('lastProject', v.root);
+  };
+  // Opening a big Project takes a while: say so (cleared together with the new view, in one render).
+  const [loading, setLoading] = useState<string>();
+  const tryOpen = async (f: () => Promise<ProjectView>, label = 'Apertura del Progetto…') => {
+    setLoading(label);
+    try { opened(await f()); } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
+  };
+  const openProject = async () => { const p = await pickFolder('Apri Progetto'); if (p) await tryOpen(() => core.open(p)); };
+  const importDbs = async () => {
+    const file = await pickFile('Modello DbSchema da importare', 'DbSchema', ['dbs']);
+    if (!file) return;
+    const dir = await pickFolder('Cartella vuota per il nuovo Progetto');
+    if (!dir) return;
+    setLoading('Importazione del modello…');
+    try {
+      const r = await core.importDbs(file, dir);
+      opened(await core.open(dir));
+      setImported(r);
+    } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
+  };
+  // A fresh clone: open its Project; without one, offer the `.dbs` models it holds.
+  const afterClone = async (root: string) => {
+    setLoading('Lettura del repository…');
+    try {
+      const scan = await core.cloneScan(root);
+      if (scan.project) {
+        opened(await core.open(scan.project));
+        if (scan.projects.length > 1) setNotice(`Il repository contiene ${scan.projects.length} Progetti: aperto ${basename(scan.project)}`);
+      } else if (scan.dbs.length) setCloned({ root, files: scan.dbs });
+      else setError('Il repository non contiene né un Progetto open-schema né file .dbs');
+    } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
+  };
+  const importCloned = async (files: string[]) => {
+    const { root } = cloned!;
+    setCloned(null);
+    setLoading('Importazione dei modelli…');
+    const failed: string[] = [];
+    let first: { dir: string; report: DbsImport } | undefined;
+    for (const { file, dir } of dbsProjects(root, files)) {
+      try {
+        const report = await core.importDbs(file, dir);
+        first ??= { dir, report };
+      } catch (e) { failed.push(`${basename(file)}: ${errorText(e)}`); }
+    }
+    try {
+      if (first) { opened(await core.open(first.dir)); setImported(first.report); }
+      if (failed.length) setError(`Non importati: ${failed.join(' · ')}`);
+    } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
+  };
+  const createProject = async () => { const p = await pickFolder('Cartella del nuovo Progetto'); if (p) await tryOpen(() => core.create(p, basename(p)), 'Creazione del Progetto…'); };
+
+  const done = (r: ApplyResult) => {
+    setView((v) => (v ? applyPatch(v, r.patch, r) : v));
+    // Autosave runs ~1 s after the last edit in the core; mirror it in the UI.
+    setSaving(true);
+    window.clearTimeout(savingTimer.current);
+    savingTimer.current = window.setTimeout(() => setSaving(false), 1300);
+  };
+
+  /** Sends ops to the core; resolves to an error message (also shown), or undefined. */
+  const apply = useCallback(async (ops: Op[], key?: string): Promise<string | undefined> => {
+    try {
+      done(await core.apply(ops, key));
+      setError(undefined);
+      return undefined;
+    } catch (e) {
+      const msg = errorText(e);
+      setError(msg);
+      return msg;
+    }
+  }, []);
+
+  const travel = async (dir: 'undo' | 'redo') => {
+    try { done(await (dir === 'undo' ? core.undo() : core.redo())); setError(undefined); } catch (e) { setError(errorText(e)); }
+  };
+
+  const tables = useMemo(() => view?.tables ?? [], [view]);
+  const review = useMemo(() => view?.review ?? [], [view]);
+  const git = useGit({ root: view?.root, reviewCount: review.length, onError: setError, onNotice: setNotice, onOpen: (p) => void afterClone(p) });
+  const exportDocs = async () => {
+    try { const p = await core.exportDocs(); if (p) setNotice(`Documentazione esportata in ${p}`); } catch (e) { setError(errorText(e)); }
+  };
+  const toReview = useMemo(() => tablesToReview(review), [review]);
+  const toggleTerminal = () => {
+    if (!term) void core.agentsStatus().then((s) => setAgents(s.agents), () => {});
+    setTerm({ shown: !term?.shown });
+  };
+  const moveDock = (d: Dock) => { setDock(d); store.set('termDock', d); };
+  // Linked agents are read when a Project opens: the "Analizza" button depends on them.
+  const root = view?.root;
+  useEffect(() => { if (root) void core.agentsStatus().then((s) => setAgents(s.agents), () => {}); }, [root]);
+  // Kept with the Project it was read for: after opening another one the old list is not shown.
+  const ds = dsState && dsState.root === root ? dsState.view : undefined;
+  const setDs = useCallback((v: DatasourcesView) => root && setDsState({ root, view: v }), [root]);
+  useEffect(() => { if (root) void core.dsList().then(setDs, (e) => setNotice(errorText(e))); }, [root, setDs]);
+  const env = ds && pickEnv(ds.environments, envName);
+  const chooseEnv = (name: string) => { setEnvName(name); store.set('environment', name); };
+  const dsLabels = useMemo(() => Object.fromEntries((ds?.datasources ?? []).map((d) => [d.id, d.name || d.id])), [ds]);
+  // The diagram on screen; back to "Tutte le tabelle" when it disappears (deleted, undone, reloaded).
+  const diagramPath = view && (current === MAIN_DIAGRAM || view.diagrams[current]) ? current : MAIN_DIAGRAM;
+  const diagram = view?.diagrams[diagramPath];
+  const shown = useMemo(() => (view ? tablesOf(view, diagramPath) : []), [view, diagramPath]);
+  const layout = useMemo(() => layoutOf(shown, diagram?.entities ?? []), [shown, diagram]);
+  const bad = useMemo(() => {
+    const files = new Set((view?.issues ?? []).filter((i) => i.severity === 'Error' && i.file).map((i) => i.file));
+    return new Set(tables.filter((t) => [...files].some((f) => f?.endsWith(`/${t.name.name}.sql`))).map(tkey));
+  }, [view, tables]);
+
+  const addTable = async (schema: string, at?: Pos) => {
+    if (!view) return;
+    const t = newTable(view, schema);
+    const placed = shown.map((x) => ({ ...(layout.get(tkey(x)) ?? { x: 0, y: 0 }), ...nodeSize(x) }));
+    const pos = freeSpot(placed, nodeSize(t), at ?? { x: 40, y: 40 });
+    const err = await apply([{ kind: 'Model', op: 'CreateTable', table: t }, ...placeOps(view, tkey(t), pos, diagramPath, layout)]);
+    if (!err) { setSelected(tkey(t)); setJustAdded(tkey(t)); setFocus((f) => ({ key: tkey(t), n: (f?.n ?? 0) + 1 })); }
+  };
+
+  // What uses the selected table, for the Inspector and the drop/rename impact.
+  useEffect(() => {
+    if (!selected || !view?.tables.some((t) => tkey(t) === selected)) return;
+    let live = true;
+    core.usages(parseKey(selected), null).then((list) => live && setUsages({ key: selected, list }), () => live && setUsages({ key: selected, list: [] }));
+    return () => { live = false; };
+  }, [selected, view]);
+  const usagesOf = (key: string) => (usages?.key === key ? usages.list : undefined);
+  /** Views, functions and triggers keep their text: after a rename or drop they must be fixed by hand. */
+  const byHand = (key: string) => (usagesOf(key) ?? []).filter((u) => ['view', 'function', 'trigger'].includes(u.kind));
+  const handList = (list: Usage[]) => (list.length ? <><br /><br />Da aggiornare a mano: <span className="mono">{list.map((u) => u.object).join(', ')}</span>.</> : null);
+
+  /** Renames (or moves to another schema). When views, functions or triggers use the table, the user
+   * confirms first; the promise resolves once the answer is in (an error text when cancelled). */
+  const renameTable = async (key: string, to: QName): Promise<string | undefined> => {
+    const q = parseKey(key), dest = `${to.schema}.${to.name}`;
+    const go = async () => {
+      const err = await apply([{ kind: 'Model', op: 'RenameTable', table: q, new_name: to }]);
+      if (!err) setSelected(dest);
+      return err;
+    };
+    const known = usagesOf(key) ?? (await core.usages(q, null).catch(() => [] as Usage[]));
+    const hand = known.filter((u) => ['view', 'function', 'trigger'].includes(u.kind));
+    if (!hand.length) return go();
+    return new Promise((resolve) => {
+      let answered = false;
+      setConfirm({
+        title: `Rinominare ${key} in ${dest}?`, confirmLabel: 'Rinomina',
+        body: <>Chiavi esterne, indici e diagrammi si aggiornano da soli; il nome precedente resta come <span className="mono">@prior</span>.{handList(hand)} Saranno segnalati come riferimenti da aggiornare.</>,
+        onConfirm: () => { answered = true; void go().then(resolve); },
+        onCancel: () => { if (!answered) resolve('Rinomina annullata'); },
+      });
+    });
+  };
+
+  const askDeleteTable = (key: string) => {
+    const refs = tables.filter((t) => tkey(t) !== key && t.foreign_keys.some((f) => `${f.ref_table.schema}.${f.ref_table.name}` === key)).map(tkey);
+    setConfirm({
+      title: `Eliminare ${key}?`, confirmLabel: 'Elimina tabella', danger: true,
+      body: <>Il file della tabella viene rimosso dal Progetto{refs.length ? <>, insieme alle chiavi esterne di <span className="mono">{refs.join(', ')}</span></> : ''}. Puoi annullare con Ctrl+Z.{handList(byHand(key))}</>,
+      onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key) }]))) setSelected(undefined); },
+    });
+  };
+
+  // Diagrams: create, rename (display name), delete; "Tutte le tabelle" is always there.
+  const diagramNames = (except?: string) => diagramList(view!).filter((d) => d.path !== except).map((d) => d.name.toLowerCase());
+  const newDiagram = () => setPrompt({
+    title: 'Nuovo diagramma', label: 'Nome', confirmLabel: 'Crea', onClose: () => setPrompt(null),
+    check: (v) => (diagramNames().includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
+    onConfirm: async (name) => {
+      const path = newDiagramPath(view!, name);
+      if (!(await apply([{ kind: 'Diagram', op: 'CreateDiagram', path, name }]))) setCurrent(path);
+    },
+  });
+  const renameDiagram = (path: string) => setPrompt({
+    title: 'Rinomina diagramma', label: 'Nome', initial: view!.diagrams[path]?.diagram ?? '', confirmLabel: 'Rinomina', onClose: () => setPrompt(null),
+    check: (v) => (diagramNames(path).includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
+    onConfirm: (name) => apply([{ kind: 'Diagram', op: 'RenameDiagram', path, name, new_path: null }]),
+  });
+  const deleteDiagram = (path: string) => setConfirm({
+    title: `Eliminare il diagramma ${view!.diagrams[path]?.diagram ?? path}?`, confirmLabel: 'Elimina diagramma', danger: true,
+    body: <>Le tabelle restano nello Schema SQL: si perde solo la loro disposizione in questo diagramma. Puoi annullare con Ctrl+Z.</>,
+    onConfirm: () => apply([{ kind: 'Diagram', op: 'DeleteDiagram', path }]),
+  });
+
+  // Canvas actions.
+  const arrange = () => {
+    if (!view) return;
+    const entities = new Map((diagram?.entities ?? []).map((e) => [e.ref, e]));
+    void apply(layoutOps(view, diagramPath, autoLayout(shown, (t) => visibleColumns(t, entities.get(tkey(t)), diagram?.show ?? 'columns'))));
+  };
+  const link = (from: string, fromCol: string, to: string, toCol: string | undefined, kind: LinkKind) => {
+    const r = linkOps(view!, from, fromCol, to, toCol, kind);
+    if ('error' in r) setError(r.error);
+    else void apply(r.ops);
+  };
+  const setCardinality = (table: string, fk: string, want: Cardinality) => {
+    const t = tables.find((x) => tkey(x) === table)!;
+    const r = cardinalityOps(tables, t, t.foreign_keys.find((f) => f.name === fk)!, want);
+    if ('error' in r) setError(r.error);
+    else if (r.ops.length) void apply(r.ops);
+  };
+  const exportDiagram = async (image: { png: string } | { svg: string }) => {
+    const name = diagramPath === MAIN_DIAGRAM ? 'tutte-le-tabelle' : diagramPath.split('/').pop()!.replace(/\.yaml$/, '');
+    try {
+      const path = await core.exportDiagram(name, image);
+      if (path) setNotice(`Esportato in ${path}`);
+    } catch (e) { setError(errorText(e)); }
+  };
+  const goTo = (h: Hit) => {
+    if (diagramPath !== MAIN_DIAGRAM && !shown.some((t) => tkey(t) === h.table)) setCurrent(MAIN_DIAGRAM);
+    setSelected(h.table);
+    setFocus((f) => ({ key: h.table, n: (f?.n ?? 0) + 1 }));
+  };
+
+  // "Analizza" (SPEC §7.2): a new agent tab with the analyze prompt, on the diagram, the Project or one table.
+  const analyzers = agents.filter((a) => a.linked && a.found && a.prompt_arg !== null);
+  const analyzer = analyzers.find((a) => a.id === lastAgent) ?? analyzers[0];
+  const analyze = (table?: string, id = analyzer?.id) => {
+    const a = analyzers.find((x) => x.id === id);
+    if (!a) return setError('Nessun coding agent collegato e installato può avviare l’analisi: usa "Collega coding agent".');
+    setLastAgent(a.id);
+    store.set('lastAgent', a.id);
+    const scope = table ? [table] : diagramPath === MAIN_DIAGRAM ? [] : shown.map(tkey);
+    // An empty list means the whole Project: an empty diagram has nothing to analyze.
+    if (!table && diagramPath !== MAIN_DIAGRAM && !scope.length) return setError('Il diagramma è vuoto: aggiungi delle tabelle o analizza da "Tutte le tabelle".');
+    setTerm({ shown: true });
+    setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: [{ title: `Analisi · ${a.name}`, launch: a.launch, analyze: scope }] }));
+  };
+  const analyzeButton = agents.some((a) => a.linked) ? (
+    <div className="split" role="group" aria-label="Analizza">
+      <button className="btn" disabled={!analyzer} onClick={() => analyze()}
+        title={analyzer ? `Chiedi a ${analyzer.name} come migliorare le prestazioni ${diagramPath === MAIN_DIAGRAM ? 'del Progetto' : 'di questo diagramma'}` : 'Nessun agent collegato è installato o accetta un prompt iniziale'}>
+        <Sparkles size={14} />Analizza
+      </button>
+      <Menu align="right" label="Agent per l'analisi" trigger={(open) => (
+        <button className="btn split-more" aria-label="Scegli l'agent per l'analisi" aria-haspopup="menu" disabled={analyzers.length < 2} onClick={open}><ChevronDown size={13} /></button>
+      )} items={analyzers.map((a) => ({ label: a.name, checked: a.id === analyzer?.id, onClick: () => analyze(undefined, a.id) }))} />
+    </div>
+  ) : undefined;
+
+  const closeProject = async () => {
+    await core.close().catch((e) => setError(errorText(e)));
+    setTerm(null); // its shells were in the closed Project
+    setView(null);
+    setSelected(undefined);
+  };
+
+  // Import from other dialects (SPEC §3.5): convert in the core, review, then one undoable apply.
+  const convertNow = async (p: Pending, style = nameStyle) => {
+    if (!p.source.trim()) { convertSeq.current++; setConverting(false); return setPending({ ...p, review: null }); }
+    try {
+      const seq = ++convertSeq.current;
+      setConverting(true);
+      const conversion = await core.convert(p.source, p.dialect, 'public', style);
+      if (seq !== convertSeq.current) return; // a newer request (text, dialect or style) is under way
+      setConverting(false);
+      // Accepted alternatives are kept only while the statements are the same ones.
+      setPending((cur) => cur && { ...cur, review: { conversion, accepted: sameStatements(conversion, cur.review?.conversion) ? cur.review!.accepted : new Set(), chosen: cur.review?.chosen ?? {} } });
+    } catch (e) { setConverting(false); setError(errorText(e)); }
+  };
+  const startImport = (p: Pending) => { setPending(p); setSelected(undefined); void convertNow(p); };
+  const editSource = (source: string) => {
+    if (!pending) return;
+    const p = { ...pending, source };
+    setPending(p);
+    setConverting(true); // the shown result is for the old text until the new one arrives
+    window.clearTimeout(convertTimer.current);
+    convertTimer.current = window.setTimeout(() => void convertNow(p), 300);
+  };
+  const changeStyle = (style: NameStyle) => {
+    setNameStyle(style);
+    store.set('importNameStyle', JSON.stringify(style));
+    if (pending) void convertNow(pending, style);
+  };
+  const setDialect = (dialect: SourceDialect) => { if (pending) { const p = { ...pending, dialect }; setPending(p); void convertNow(p); } };
+  const importConflicts = useMemo(() => (pending?.review ? conflictsOf(pending.review.conversion.tables, tables) : []), [pending, tables]);
+  const ghosts = useMemo(() => {
+    if (pending?.mode !== 'canvas' || !pending.review || !pending.at) return undefined;
+    const kept = new Set(importConflicts.filter((k) => (pending.review!.chosen[k] ?? 'rename') !== 'rename'));
+    return { tables: pending.review.conversion.tables, layout: ghostLayout(pending.review.conversion.tables, pending.at, kept), conflicts: new Set(importConflicts) };
+  }, [pending, importConflicts]);
+  const doImport = async () => {
+    if (!pending?.review || converting) return;
+    const { conversion, accepted, chosen } = pending.review;
+    setImporting(true);
+    try {
+      if (!diagram && shown.length && (await apply(createOps(diagramPath, layout)))) return;
+      const at = pending.at ?? spotRightOf(layout, shown);
+      const r = await core.importApply(acceptedSql(conversion.statements, accepted), resolutionsFor(importConflicts, chosen), { diagram: diagramPath, x: at.x, y: at.y });
+      done(r.result);
+      setPending(null);
+      setError(undefined);
+      setNotice(r.skipped.length ? `Già nel Progetto, non importati: ${r.skipped.join(', ')}` : undefined);
+    } catch (e) { setError(errorText(e)); } finally { setImporting(false); }
+  };
+
+  const showDdl = async () => { try { setDdl(await core.ddl()); } catch (e) { setError(errorText(e)); } };
+
+  // Keyboard: Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y, Canc elimina la tabella selezionata, N nuova tabella, Esc deseleziona.
+  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    keyRef.current = (e: KeyboardEvent) => {
+      if (pending && e.key === 'Escape' && !confirm) { setPending(null); return; }
+      if (confirm || prompt || searching || ddl !== null || dsDialog || pending?.mode === 'dialog' || !view || isTyping(e)) return;
+      const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+      if (mod && k === 'k') { e.preventDefault(); setSearching(true); return; }
+      if (mode === 'docs') return; // the canvas shortcuts act on the diagram, which is not on screen
+      if (mod && k === 'z') { e.preventDefault(); travel(e.shiftKey ? 'redo' : 'undo'); }
+      else if (mod && k === 'y') { e.preventDefault(); travel('redo'); }
+      else if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); askDeleteTable(selected); }
+      else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); addTable(selected ? parseKey(selected).schema : 'public'); }
+      else if (e.key === 'Escape') setSelected(undefined);
+    };
+  });
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => keyRef.current(e);
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+
+  const selTable = tables.find((t) => tkey(t) === selected);
+  const recent = store.get('lastProject');
+  const errors = view?.issues.filter((i) => i.severity === 'Error').length ?? 0;
+  const warnings = view?.issues.filter((i) => i.severity === 'Warning').length ?? 0;
+  const relations = tables.reduce((n, t) => n + t.foreign_keys.length, 0);
+
+  return (
+    <ReactFlowProvider>
+      <div className="app" aria-busy={!!loading} style={{ '--sidebar-w': `${sizes.sidebar}px`, '--inspector-w': `${sizes.inspector}px`, '--side-w': `${sizes.side}px`, '--term-h': `${sizes.term}px`, '--feed-h': `${sizes.feed}px` } as React.CSSProperties}>
+        {loading && <Loading label={loading} />}
+        <TopBar
+          projectName={view?.name} saving={saving} canUndo={!!view?.can_undo} canRedo={!!view?.can_redo}
+          onUndo={() => travel('undo')} onRedo={() => travel('redo')} onDdl={showDdl}
+          onImport={() => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
+          mode={mode} onMode={setMode}
+          onOpenOther={openProject} onCloseProject={view ? closeProject : undefined}
+          theme={theme} onTheme={setTheme} popStyle={popStyle} onPopStyle={setPopStyle}
+          onTerminal={toggleTerminal} terminalOn={!!term?.shown} onAgents={() => setAgentsOpen(true)}
+          envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
+          onDatasources={() => setDsDialog('config')} onSync={() => setDsDialog('choose')} onDiff={() => setDsDialog('diff')}
+          git={git.menu} onExportDocs={exportDocs}
+        />
+        {view && git.banner}
+        <div className={`workspace dock-${dock}${term?.shown ? ' term-on' : ''}${review.length ? ' feed-on' : ''}`}>
+        <div className="body">
+          {view && mode === 'docs' ? (
+            <DocsView view={view} selected={selected} usages={selected ? usagesOf(selected) : undefined} onSelect={setSelected}
+              onComment={(t, column, comment) => apply([{ kind: 'Model', op: 'SetComment', table: t.name, column, comment: comment || null }], `${tkey(t)}.doc.${column ?? ''}`)}
+              onShowInDiagram={(k) => { setMode('diagram'); goTo({ table: k, label: k }); }} />
+          ) : view ? (
+            <>
+              <Sidebar view={view} selected={selected} bad={bad} onSelect={setSelected} onAddTable={(s) => addTable(s)}
+                diagram={diagramPath} onDiagram={(p) => { setCurrent(p); setSelected(undefined); }} onNewDiagram={newDiagram} onRenameDiagram={renameDiagram} onDeleteDiagram={deleteDiagram}
+                diagramsHeight={sizes.diagrams} onDiagramsHeight={resize('diagrams')} />
+              <Resizer edge="right" label="Larghezza della barra laterale" value={sizes.sidebar} min={170} max={600} onChange={resize('sidebar')} />
+              <Canvas tables={shown} layout={layout} bad={bad} review={toReview} selected={selected} onSelect={setSelected}
+                onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected).schema : 'public', at)}
+                ghosts={ghosts} onDdl={pending?.mode === 'dialog' ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
+                diagram={diagram} path={diagramPath}
+                onDiagramOps={(ops, key) => apply([...(diagram ? [] : createOps(diagramPath, layout)), ...ops], key)}
+                onAskName={(title, initial, done) => setPrompt({ title, label: 'Nome', initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
+                onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable}
+                onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table), name }])}
+                onAnalyze={analyzeButton && analyzer ? analyze : undefined} analyzeButton={analyzeButton}
+                onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} focus={focus} onFocused={() => setFocus(undefined)} />
+              {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending)) && (
+                <Resizer edge="left" label="Larghezza del pannello proprietà" value={sizes.inspector} min={340} max={big()} onChange={resize('inspector')} />
+              )}
+              {pending?.mode === 'canvas' && pending.review && (
+                <ImportPanel state={pending.review} conflicts={importConflicts} busy={importing || converting}
+                  onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onCancel={() => setPending(null)} />
+              )}
+              {selTable && !pending && (
+                <Inspector key={selected} table={selTable} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
+                  onOps={async (ops, key) => {
+                    const err = await apply(ops, key);
+                    // A rename changes the key: follow the table.
+                    const ren = ops.find((o) => o.kind === 'Model' && o.op === 'RenameTable');
+                    if (!err && ren && ren.kind === 'Model' && ren.op === 'RenameTable') setSelected(`${ren.new_name.schema}.${ren.new_name.name}`);
+                    setJustAdded(undefined);
+                    return err;
+                  }}
+                  onDelete={() => selected && askDeleteTable(selected)}
+                  onRename={(to) => renameTable(selected!, to)}
+                  onGo={(k) => goTo({ table: k, label: k })}
+                  issues={view.issues.filter((i) => i.object === selected || i.object?.startsWith(`${selected}.`))}
+                  usages={usagesOf(selected!)}
+                  diagram={diagramPath === MAIN_DIAGRAM ? undefined : {
+                    name: diagram?.diagram ?? '',
+                    entity: diagram?.entities.find((e) => e.ref === selected),
+                    onAdd: () => void apply(placeOps(view, selected!, freeSpot(shown.map((x) => ({ ...(layout.get(tkey(x)) ?? { x: 0, y: 0 }), ...nodeSize(x) })), nodeSize(selTable), { x: 40, y: 40 }), diagramPath)),
+                    onRemove: () => void apply([{ kind: 'Diagram', op: 'RemoveEntities', path: diagramPath, tables: [selected!] }]),
+                    onColumns: (columns) => void apply([{ kind: 'Diagram', op: 'SetEntityColumns', path: diagramPath, table: selected!, columns }]),
+                  }} />
+              )}
+            </>
+          ) : (
+            <EmptyState onCreate={createProject} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
+              recent={recent ? basename(recent) : undefined} onReopen={recent ? () => tryOpen(() => core.open(recent)) : undefined} />
+          )}
+        </div>
+        {view && review.length > 0 && (
+          <ReviewFeed items={review}
+            onAccept={(targets) => void apply([{ kind: 'Review', op: 'Accept', targets }])}
+            onReject={(targets) => void apply([{ kind: 'Review', op: 'Reject', targets }])} />
+        )}
+        {view && term && <TerminalPanel visible={term.shown} dock={dock} onDock={moveDock} onHide={() => setTerm({ shown: false })} onError={setError} agents={agents} request={launch} />}
+        {view && (review.length > 0 || (term?.shown && dock === 'right')) && (
+          <Resizer edge="left" className="side" label="Larghezza della colonna destra" value={sizes.side} min={340} max={big()} onChange={resize('side')} />
+        )}
+        {view && term?.shown && dock === 'right' && review.length > 0 && (
+          <Resizer edge="bottom" className="feed-split" label="Altezza dell'attività dell'agente" value={sizes.feed} min={100} max={Math.round(window.innerHeight * 0.8)} onChange={resize('feed')} />
+        )}
+        {view && term?.shown && dock === 'bottom' && (
+          <Resizer edge="top" className="term" label="Altezza del terminale" value={sizes.term} min={120} max={Math.round(window.innerHeight * 0.7)} onChange={resize('term')} />
+        )}
+        </div>
+        <footer className="statusbar">
+          {view ? (
+            <>
+              {error && <span role="alert" style={{ color: 'var(--red)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '50%' }} title={error}>{error}</span>}
+              {notice && !error && <span role="status" className="muted" title={notice} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '50%' }}>{notice}</span>}
+              {errors > 0 && <span style={{ color: 'var(--red)' }}>{errors} error{errors === 1 ? 'e' : 'i'}</span>}
+              {warnings > 0 && <span style={{ color: 'var(--yellow)' }}>{warnings} avvis{warnings === 1 ? 'o' : 'i'}</span>}
+              <span className="spacer" />
+              <span className="mono">{tables.length} tabelle · {relations} relazioni · {view.objects.length} altri oggetti</span>
+              <span className="mono faint sb-path" title={view.root}>{view.root}</span>
+            </>
+          ) : <><span className="faint">Nessun Progetto aperto</span><span className="spacer" /></>}
+        </footer>
+
+        {ddl !== null && <DdlDialog script={ddl} onClose={() => setDdl(null)} />}
+        {pending?.mode === 'dialog' && (
+          <ImportDialog source={pending.source} state={pending.review} conflicts={importConflicts} busy={importing || converting}
+            onSource={editSource} onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onClose={() => setPending(null)} />
+        )}
+        {cloned && <DbsPickDialog root={cloned.root} files={cloned.files} busy={!!loading} onImport={(f) => void importCloned(f)} onClose={() => setCloned(null)} />}
+        {imported && <ImportReportDialog result={imported} onClose={() => setImported(null)} />}
+        {git.dialogs}
+        {confirm && <ConfirmDialog {...confirm} onClose={() => { confirm.onCancel?.(); setConfirm(null); }} />}
+        {prompt && <PromptDialog {...prompt} />}
+        {agentsOpen && view && <AgentsDialog onClose={() => setAgentsOpen(false)} onChanged={(s) => setAgents(s.agents)}
+          onLinked={(list) => {
+            if (!list.length) return;
+            // The connected agent starts on the right, in the Project folder.
+            moveDock('right');
+            setTerm({ shown: true });
+            setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: list.map((a) => ({ title: a.name, launch: a.launch })) }));
+          }} />}
+        {dsDialog === 'config' && ds && <DatasourceDialog view={ds} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
+        {dsDialog && dsDialog !== 'config' && view && env?.datasource && (() => {
+          const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
+          if (dsDialog === 'choose') return <SyncChoiceDialog onChoose={(w) => { setWay(w); setDsDialog('pick'); }} onClose={() => setDsDialog(undefined)} />;
+          if (dsDialog === 'pick') return <SchemaPickDialog id={env.datasource} title={way === 'sync' ? 'Importa nel Progetto dal database' : 'Importa nel database dal Progetto'} onPick={(s) => { setSchemas(s); setDsDialog(way); }} onClose={() => setDsDialog(undefined)} />;
+          if (dsDialog === 'sync') return <SyncDialog id={env.datasource} schemas={schemas} project={view.name} onClose={close} onImported={done} />;
+          if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;
+          return <DiffDialog id={env.datasource} onClose={close} />;
+        })()}
+        {searching && view && <QuickSearch tables={view.tables} onPick={goTo} onClose={() => setSearching(false)} />}
+      </div>
+    </ReactFlowProvider>
+  );
+}

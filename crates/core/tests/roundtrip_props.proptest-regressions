@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5b9ecb2e0074fa5fc81f861c0c7f1fbf21afa155f6b3df28280d81ceee913799 # shrinks to t = Table { name: QName { schema: "public", name: "id" }, columns: [], constraints: [], foreign_keys: [], indexes: [], comment: Some(""), owner: None, annotations: [] }
+cc 44c820c77b0315f29317c943a7475df74c64963759eb87184c3596092253438c # shrinks to t = Table { name: QName { schema: "public", name: "id" }, columns: [], constraints: [], foreign_keys: [], indexes: [], comment: Some(""), owner: None, annotations: [] }

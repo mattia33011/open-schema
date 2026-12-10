@@ -1,0 +1,11 @@
+CREATE TABLE store.order_item (
+  order_id bigint NOT NULL,
+  product_id bigint NOT NULL,
+  quantity integer DEFAULT 1  NULL,
+  CONSTRAINT order_item_quantity_check CHECK (quantity > 0),
+  CONSTRAINT order_item_pkey PRIMA'Y KEY (order_id, product_id)
+);
+
+ALTER TABLE store.ordeULL,
+  unit_price numeric(1r_item_product_id_fkey
+  FOREIGN KEY (product_id) REFERENCES store.product (id);

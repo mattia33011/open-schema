@@ -1,0 +1,157 @@
+//! Statements from all files → one [`Schema`]. The content wins over the path (SPEC §2.2): an index
+//! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
+
+use super::read::{ColumnChange, Item, Stmt};
+use crate::model::*;
+
+pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
+    let mut schema = Schema::default();
+    let mut issues = vec![];
+    let mut rest = vec![];
+
+    for (file, stmts) in files {
+        for stmt in stmts {
+            match stmt.item {
+                Item::Table(mut t) if !schema.tables.contains_key(&t.name) => {
+                    let mut anns = stmt.annotations;
+                    anns.append(&mut t.annotations);
+                    t.annotations = anns;
+                    schema.table_sources.insert(t.name.clone(), file.clone());
+                    schema.tables.insert(t.name.clone(), t);
+                }
+                Item::Table(t) => {
+                    issues.push(err(&file, stmt.line, "duplicate-name", format!("Tabella {} definita più volte", t.name)));
+                    schema.opaque.push(Opaque { kind: "table".into(), name: Some(t.name), sql: stmt.sql, annotations: stmt.annotations, source: Some(file.clone()) });
+                }
+                item => rest.push((file.clone(), Stmt { item, ..stmt })),
+            }
+        }
+    }
+
+    // Named opaque objects (unmodeled tables, views, sequences…): statements that target them, such
+    // as pg_dump's `ALTER TABLE <view or sequence> OWNER TO`, stay opaque next to them instead of
+    // being reported as missing references.
+    let opaque_kinds: std::collections::BTreeMap<QName, String> = schema
+        .opaque
+        .iter()
+        .filter(|o| o.kind != "grant")
+        .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
+        .chain(rest.iter().filter_map(|(_, s)| match &s.item {
+            // A GRANT names its object but is not one.
+            Item::Opaque { kind, name: Some(n) } if kind != "grant" => Some((n.clone(), kind.clone())),
+            _ => None,
+        }))
+        .collect();
+
+    for (file, stmt) in rest {
+        let Stmt { item, sql, annotations, line } = stmt;
+        let target = match &item {
+            Item::Constraint { table, .. }
+            | Item::ForeignKey { table, .. }
+            | Item::Index { table, .. }
+            | Item::TableComment { table, .. }
+            | Item::ColumnComment { table, .. }
+            | Item::Owner { table, .. }
+            | Item::Column { table, .. } => Some(table.clone()),
+            Item::Opaque { .. } | Item::Table(_) => None,
+        };
+        let table = target.as_ref().and_then(|q| schema.tables.get_mut(q));
+        let attached = match (item, table) {
+            (Item::Constraint { mut constraint, .. }, Some(t)) => {
+                constraint.annotations = annotations.clone();
+                t.constraints.push(constraint);
+                true
+            }
+            (Item::ForeignKey { mut fk, .. }, Some(t)) => {
+                fk.annotations = annotations.clone();
+                t.foreign_keys.push(fk);
+                true
+            }
+            (Item::Index { mut index, implicit, .. }, Some(t)) => {
+                let taken = |t: &Table, n: &str| t.indexes.iter().any(|i| i.name == n) || t.constraints.iter().any(|c| c.name == n) || t.foreign_keys.iter().any(|f| f.name == n);
+                if taken(t, &index.name) && implicit {
+                    // Postgres numbers clashing implicit names: t_a_idx, t_a_idx1, …
+                    let base = if index.columns.is_empty() { "expr".to_string() } else { index.columns.join("_") };
+                    let name = (1..).map(|n| super::read::object_name(&t.name.name, &base, &format!("idx{n}"))).find(|n| !taken(t, n)).unwrap();
+                    if let Ok(def) = super::rewrite::rename_index(&index.definition, &name) {
+                        index.name = name;
+                        index.definition = def;
+                    }
+                }
+                if taken(t, &index.name) {
+                    issues.push(err(&file, line, "duplicate-name", format!("Nome {} già usato in {}", index.name, t.name)));
+                    false
+                } else {
+                    index.annotations = annotations.clone();
+                    t.indexes.push(index);
+                    true
+                }
+            }
+            (Item::TableComment { comment, .. }, Some(t)) => {
+                t.comment = comment;
+                t.annotations.extend(annotations.clone());
+                true
+            }
+            (Item::ColumnComment { column, comment, .. }, Some(t)) => match t.columns.iter_mut().find(|c| c.name == column) {
+                Some(c) => {
+                    c.comment = comment;
+                    c.annotations.extend(annotations.clone());
+                    true
+                }
+                None => false,
+            },
+            (Item::Column { change, .. }, Some(t)) => apply_column_change(t, change, &annotations),
+            (Item::Owner { owner, .. }, Some(t)) => {
+                t.owner = Some(owner);
+                t.annotations.extend(annotations.clone());
+                true
+            }
+            (Item::Opaque { kind, name }, _) => {
+                schema.opaque.push(Opaque { kind, name, sql: sql.clone(), annotations: annotations.clone(), source: Some(file.clone()) });
+                true
+            }
+            _ => false,
+        };
+        if let (false, Some(kind)) = (attached, target.as_ref().and_then(|t| opaque_kinds.get(t))) {
+            let kind = if kind == "table" { "table-part".to_string() } else { kind.clone() };
+            schema.opaque.push(Opaque { kind, name: target, sql, annotations, source: Some(file.clone()) });
+        } else if !attached {
+            let who = target.map(|t| t.to_string()).unwrap_or_default();
+            issues.push(err(&file, line, "missing-reference", format!("Riferimento a un oggetto inesistente: {who}")));
+            schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
+        }
+    }
+    (schema, issues)
+}
+
+/// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
+/// already exists, for ADD), so the statement stays opaque and is reported.
+fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annotation]) -> bool {
+    let col = |t: &mut Table, name: &str| t.columns.iter().position(|c| c.name == name);
+    match change {
+        ColumnChange::Add { mut column, constraints, foreign_keys } => {
+            if col(t, &column.name).is_some() {
+                return false;
+            }
+            column.annotations.extend(annotations.iter().cloned());
+            t.columns.push(column);
+            t.constraints.extend(constraints);
+            t.foreign_keys.extend(foreign_keys);
+            true
+        }
+        ColumnChange::Drop(name) => match col(t, &name) {
+            Some(i) => {
+                t.columns.remove(i);
+                true
+            }
+            None => false,
+        },
+        ColumnChange::SetDefault(name, expr) => col(t, &name).map(|i| t.columns[i].default = expr).is_some(),
+        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| t.columns[i].not_null = nn).is_some(),
+        ColumnChange::SetType(name, ty) => col(t, &name).map(|i| t.columns[i].data_type = ty).is_some(),
+    }
+}
+
+fn err(file: &str, line: u32, code: &str, message: String) -> Issue {
+    Issue { severity: Severity::Error, code: code.into(), message, file: Some(file.into()), line: Some(line), object: None, fix: None }
+}

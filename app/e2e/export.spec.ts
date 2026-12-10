@@ -1,0 +1,57 @@
+import { expect, test } from '@playwright/test';
+import { execSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { ExportDoc, Table } from '../src/api/bindings';
+
+const HOSTILE = '</script><img src=x onerror="window.pwned=1"> {{x}} ${y}';
+const col = (name: string) => ({ name, data_type: 'bigint', not_null: false, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] });
+const users: Table = { name: { schema: 'public', name: 'users' }, columns: [{ ...col('id'), comment: HOSTILE }], constraints: [], foreign_keys: [], indexes: [], comment: HOSTILE, owner: null, annotations: [] };
+const orders: Table = {
+  name: { schema: 'public', name: 'orders' }, columns: [col('id'), col('user_id')], constraints: [], indexes: [], comment: 'Ordini', owner: null, annotations: [],
+  foreign_keys: [{ name: 'fk', columns: ['user_id'], ref_table: users.name, ref_columns: ['id'], on_delete: 'Cascade', on_update: 'NoAction', match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: [] }],
+};
+const DOC: ExportDoc = {
+  name: 'shop', tables: [users, orders], views: { 'public.users': ['public.v_users'] },
+  diagrams: { 'diagrams/main.yaml': { diagram: 'Principale', show: 'columns', areas: [], notes: [{ text: HOSTILE, x: 0, y: 300, color: null, attach: null, ai: null }], entities: [{ ref: 'public.users', x: 0, y: 0, color: null, columns: null, ai: null }, { ref: 'public.orders', x: 400, y: 0, color: null, columns: null, ai: null }] } },
+};
+
+async function load(page: import('@playwright/test').Page, doc: ExportDoc, hash = '') {
+  if (!existsSync('dist-export/export.html')) execSync('npm run build:export', { stdio: 'inherit' });
+  const json = JSON.stringify(doc).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const slot = '<script id="os-data" type="application/json"></script>';
+  mkdirSync('test-results/export', { recursive: true });
+  writeFileSync('test-results/export/other.html', readFileSync('dist-export/export.html', 'utf8').replace(slot, () => slot.replace('></script>', `>${json}</script>`)));
+  await page.goto(`file://${process.cwd()}/test-results/export/other.html${hash}`);
+}
+
+test('without a diagram file the export still offers "Tutte le tabelle"', async ({ page }) => {
+  await load(page, { ...DOC, diagrams: {} });
+  await page.getByRole('link', { name: 'Diagrammi' }).click();
+  await page.getByRole('link', { name: 'Tutte le tabelle' }).click();
+  await expect(page.locator('.tnode')).toHaveCount(2);
+});
+
+test('the exported page: read-only documentation and diagram, hostile text stays text', async ({ page }) => {
+  if (!existsSync('dist-export/export.html')) execSync('npm run build:export', { stdio: 'inherit' });
+  const json = JSON.stringify(DOC).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const slot = '<script id="os-data" type="application/json"></script>';
+  mkdirSync('test-results/export', { recursive: true });
+  writeFileSync('test-results/export/export.html', readFileSync('dist-export/export.html', 'utf8').replace(slot, () => slot.replace('></script>', `>${json}</script>`)));
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(`file://${process.cwd()}/test-results/export/export.html`);
+  await expect(page.getByRole('heading', { name: 'users' })).toBeVisible();
+  await expect(page.getByText(HOSTILE).first()).toBeVisible();
+  expect(await page.locator('img').count()).toBe(0);
+  expect(await page.evaluate(() => (window as unknown as { pwned?: number }).pwned)).toBeUndefined();
+  await expect(page.locator('textarea, input.doc-edit, [contenteditable]')).toHaveCount(0);
+  await expect(page.getByText('public.v_users')).toBeVisible();
+  await page.getByRole('link', { name: 'Diagrammi' }).click();
+  await page.getByRole('link', { name: 'Principale' }).click();
+  await expect(page.locator('.tnode')).toHaveCount(2);
+  await expect(page.locator('.note-text')).toHaveText(HOSTILE);
+  await page.locator('.tnode', { hasText: 'orders' }).click();
+  await expect(page).toHaveURL(/#\/doc\/public\.orders$/);
+  await expect(page.getByRole('heading', { name: 'orders' })).toBeVisible();
+  expect(errors).toEqual([]);
+});

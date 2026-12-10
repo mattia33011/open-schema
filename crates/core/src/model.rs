@@ -1,0 +1,238 @@
+//! In-memory model of the Schema SQL (SPEC §2, §3.1).
+//!
+//! Expressions (defaults, checks) and index definitions are kept as canonical SQL text produced by
+//! the Postgres deparser, so two semantically equal sources compare equal.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Schema-qualified object name. Unqualified names in the source resolve to `public`.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct QName {
+    pub schema: String,
+    pub name: String,
+}
+
+impl QName {
+    pub fn new(schema: impl Into<String>, name: impl Into<String>) -> Self {
+        Self { schema: schema.into(), name: name.into() }
+    }
+}
+
+impl fmt::Display for QName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.schema, self.name)
+    }
+}
+
+/// One `-- @key value` line, kept verbatim (after the leading `--`, trimmed) so unknown or malformed
+/// annotations survive a rewrite unchanged.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub raw: String,
+}
+
+impl Annotation {
+    /// `raw` is the comment text without the leading `--`, e.g. `@prior old_name`.
+    pub fn new(raw: impl Into<String>) -> Self {
+        Self { raw: raw.into().trim().to_string() }
+    }
+
+    /// The key without `@`, if the line is well formed (`@` followed by `[a-z][a-z0-9-]*`).
+    pub fn key(&self) -> Option<&str> {
+        let rest = self.raw.strip_prefix('@')?;
+        let key = rest.split_whitespace().next()?;
+        let ok = key.starts_with(|c: char| c.is_ascii_lowercase())
+            && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        ok.then_some(key)
+    }
+
+    pub fn value(&self) -> &str {
+        match self.key() {
+            Some(k) => self.raw[1 + k.len()..].trim(),
+            None => "",
+        }
+    }
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Identity {
+    Always,
+    ByDefault,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Generated {
+    pub expr: String,
+    /// `STORED`; otherwise `VIRTUAL` (Postgres 18).
+    pub stored: bool,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    /// Canonical short Postgres type, e.g. `bigint`, `varchar(35)`, `timestamptz`, `text[]`.
+    pub data_type: String,
+    pub not_null: bool,
+    pub default: Option<String>,
+    pub identity: Option<Identity>,
+    /// `GENERATED ALWAYS AS (expr) STORED | VIRTUAL`.
+    pub generated: Option<Generated>,
+    pub collation: Option<String>,
+    pub comment: Option<String>,
+    pub annotations: Vec<Annotation>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConstraintKind {
+    PrimaryKey { columns: Vec<String> },
+    Unique { columns: Vec<String>, nulls_not_distinct: bool },
+    Check { expr: String },
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Constraint {
+    pub name: String,
+    pub kind: ConstraintKind,
+    pub annotations: Vec<Annotation>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FkAction {
+    NoAction,
+    Restrict,
+    Cascade,
+    SetNull,
+    SetDefault,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForeignKey {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub ref_table: QName,
+    pub ref_columns: Vec<String>,
+    pub on_delete: FkAction,
+    pub on_update: FkAction,
+    pub match_full: bool,
+    pub deferrable: bool,
+    pub initially_deferred: bool,
+    pub not_valid: bool,
+    pub annotations: Vec<Annotation>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Index {
+    pub name: String,
+    pub unique: bool,
+    /// Plain column references among the index elements, in order (expressions are skipped).
+    pub columns: Vec<String>,
+    /// Canonical `CREATE INDEX …` statement (deparsed, without the trailing `;`).
+    pub definition: String,
+    pub annotations: Vec<Annotation>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Table {
+    pub name: QName,
+    pub columns: Vec<Column>,
+    pub constraints: Vec<Constraint>,
+    pub foreign_keys: Vec<ForeignKey>,
+    pub indexes: Vec<Index>,
+    pub comment: Option<String>,
+    pub owner: Option<String>,
+    pub annotations: Vec<Annotation>,
+}
+
+impl Table {
+    pub fn new(name: QName) -> Self {
+        Self {
+            name,
+            columns: vec![],
+            constraints: vec![],
+            foreign_keys: vec![],
+            indexes: vec![],
+            comment: None,
+            owner: None,
+            annotations: vec![],
+        }
+    }
+}
+
+/// A statement kept as verbatim SQL (views, functions, triggers, sequences, rare objects, and any
+/// table statement the model does not cover). Never rewritten (SPEC §2.2).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opaque {
+    /// Short kind used for file placement, e.g. `view`, `function`, `type`, `table`, `other`.
+    pub kind: String,
+    pub name: Option<QName>,
+    /// Statement text without the trailing `;`.
+    pub sql: String,
+    pub annotations: Vec<Annotation>,
+    /// Project-relative file it was read from; objects without a canonical place go back there.
+    pub source: Option<String>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub severity: Severity,
+    /// Stable rule id (SPEC §3.3), e.g. `invalid-file`, `bad-annotation`.
+    pub code: String,
+    pub message: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    /// What the issue is about: `schema.table`, `schema.table.column`, `schema.view`…
+    #[serde(default)]
+    pub object: Option<String>,
+    /// A suggested replacement (e.g. a Postgres type for an unknown one).
+    #[serde(default)]
+    pub fix: Option<String>,
+}
+
+/// Everything read from a Project's `schema/` folder.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schema {
+    pub tables: BTreeMap<QName, Table>,
+    pub opaque: Vec<Opaque>,
+    /// Project-relative file each table was read from (not part of the model's meaning).
+    #[serde(skip)]
+    pub table_sources: BTreeMap<QName, String>,
+}

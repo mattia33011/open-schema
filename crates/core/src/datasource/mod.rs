@@ -1,0 +1,293 @@
+//! Personal datasources (`datasources.yaml` in the OS config folder) and their link to the Project's
+//! environments (SPEC §5.1). No network here: connecting lives in `open-schema-pg`.
+//! Passwords are never stored in these files (keyring, `~/.pgpass` or `OPEN_SCHEMA_PASSWORD_<ID>`).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::ops::Not;
+
+fn postgres() -> String {
+    "postgres".into()
+}
+
+fn default_port() -> u16 {
+    5432
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    Disable,
+    #[default]
+    Prefer,
+    Require,
+    VerifyCa,
+    VerifyFull,
+}
+
+/// `ssh -L` through the system `ssh` (user keys, agent and `~/.ssh/config`); the host key must be known.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshTunnel {
+    pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Datasource {
+    /// Used in file paths (`.open-schema/baseline/<id>/`): `[a-z0-9][a-z0-9_-]{0,62}`.
+    pub id: String,
+    /// Display name; empty = the id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default = "postgres")]
+    pub dialect: String,
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    #[serde(default)]
+    pub ssl: SslMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssl_root_cert: Option<String>,
+    /// The password is saved in the OS keyring (set by the app). Never consulted otherwise.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub keyring: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshTunnel>,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub read_only: bool,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub ai_access: bool,
+    /// Logical role in the Schema SQL → real role in this database.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub role_map: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub ignore_owner: bool,
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub ignore_grants: bool,
+    /// Globs on `schema.name`; empty = everything. `exclude` wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Runtime only, never saved: the schemas this compare is limited to (the user picks them in Sync); empty = all.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts", ts(skip))]
+    pub scope: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Datasources {
+    #[serde(default)]
+    pub datasources: Vec<Datasource>,
+}
+
+pub mod pgpass;
+pub mod targets;
+
+pub use targets::{add_ignore, load_ignore, protected, Targets};
+
+use crate::model::QName;
+use std::path::{Path, PathBuf};
+
+/// Datasource ids name folders (`.open-schema/baseline/<id>/`): no separators, dots or uppercase.
+pub fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    !b.is_empty() && b.len() <= 63 && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit()) && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_' || *c == b'-')
+}
+
+fn plain(what: &str, id: &str, v: &str, option_like: bool) -> Result<(), String> {
+    if v.trim().is_empty() {
+        return Err(format!("Datasource {id}: {what} mancante"));
+    }
+    if v.chars().any(char::is_control) || (option_like && (v.starts_with('-') || v.chars().any(char::is_whitespace))) {
+        return Err(format!("Datasource {id}: {what} non valido: {v:?}"));
+    }
+    Ok(())
+}
+
+impl Datasource {
+    /// Display name: `name`, or the id.
+    pub fn label(&self) -> &str {
+        if self.name.is_empty() { &self.id } else { &self.name }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let id = &self.id;
+        if !valid_id(id) {
+            return Err(format!("Id di datasource non valido: {id:?} (minuscole, cifre, - e _, al massimo 63)"));
+        }
+        if self.dialect != "postgres" {
+            return Err(format!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", self.dialect));
+        }
+        // Host and user reach `ssh` as arguments: nothing that looks like an option.
+        plain("host", id, &self.host, true)?;
+        plain("utente", id, &self.user, true)?;
+        plain("database", id, &self.database, false)?;
+        if self.port == 0 {
+            return Err(format!("Datasource {id}: porta 0 non valida"));
+        }
+        if let Some(t) = &self.ssh {
+            plain("host SSH", id, &t.host, true)?;
+            if let Some(u) = &t.user {
+                plain("utente SSH", id, u, true)?;
+            }
+            if t.port == Some(0) {
+                return Err(format!("Datasource {id}: porta SSH 0 non valida"));
+            }
+        }
+        for (k, v) in &self.role_map {
+            plain("ruolo in role_map", id, k, false)?;
+            plain("ruolo in role_map", id, v, false)?;
+        }
+        Ok(())
+    }
+}
+
+impl Datasources {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let d: Self = if text.trim().is_empty() { Self::default() } else { serde_norway::from_str(text).map_err(|e| e.to_string())? };
+        d.validate()?;
+        Ok(d)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let mut seen = std::collections::BTreeSet::new();
+        for d in &self.datasources {
+            d.validate()?;
+            if !seen.insert(password_env_var(&d.id)) {
+                return Err(format!("Datasource {} definito più volte (o con la stessa variabile {})", d.id, password_env_var(&d.id)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn to_yaml(&self) -> String {
+        serde_norway::to_string(self).expect("datasources are always serializable")
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Datasource> {
+        self.datasources.iter().find(|d| d.id == id)
+    }
+
+    /// A missing file is an empty list.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(t) => Self::parse(&t).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    /// Atomic write, readable only by the user on Unix (it names hosts and users).
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate()?;
+        write_private(path, &self.to_yaml())
+    }
+}
+
+pub(crate) fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let err = |e: std::io::Error| format!("{}: {e}", path.display());
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(err)?;
+    }
+    let tmp = path.with_extension("yaml.open-schema-tmp");
+    std::fs::write(&tmp, text).map_err(err)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(err)?;
+    }
+    std::fs::rename(&tmp, path).map_err(err)
+}
+
+/// The OS config folder for open-schema: `$XDG_CONFIG_HOME` or `~/.config` (Linux), `~/Library/
+/// Application Support` (macOS), `%APPDATA%` (Windows).
+pub fn config_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let set = |k: &str| env(k).filter(|v| !v.is_empty());
+    let base = if cfg!(windows) {
+        set("APPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        set("HOME").map(|h| Path::new(&h).join("Library").join("Application Support"))
+    } else {
+        set("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| set("HOME").map(|h| Path::new(&h).join(".config")))
+    };
+    base.map(|b| b.join("open-schema"))
+}
+
+pub fn datasources_path(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    config_dir(env).map(|d| d.join("datasources.yaml"))
+}
+
+/// `OPEN_SCHEMA_PASSWORD_<ID>`: uppercase, `-` → `_`.
+pub fn password_env_var(id: &str) -> String {
+    format!("OPEN_SCHEMA_PASSWORD_{}", id.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// `*` matches any run of characters (dots included), `?` one character.
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), text.chars().collect());
+    // Iterative matcher with backtracking to the last `*`.
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < t.len() {
+        if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if let Some(s) = star {
+            // (`s * 1` would be equivalent: the `*` arm sets the same state on the next turn.)
+            i = s + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+/// Whether `schema` is among the schemas picked for this compare (all when none was picked).
+pub fn in_scope(ds: &Datasource, schema: &str) -> bool {
+    ds.scope.is_empty() || ds.scope.iter().any(|s| s == schema)
+}
+
+/// Filters of the datasource on `schema.name`: empty `include` = everything, `exclude` wins.
+pub fn included(ds: &Datasource, name: &QName) -> bool {
+    let n = name.to_string();
+    in_scope(ds, &name.schema) && (ds.include.is_empty() || ds.include.iter().any(|g| glob_match(g, &n))) && !ds.exclude.iter().any(|g| glob_match(g, &n))
+}
+
+/// Logical role (Schema SQL) → role in this database.
+pub fn role_to_db(ds: &Datasource, logical: &str) -> String {
+    ds.role_map.get(logical).cloned().unwrap_or_else(|| logical.to_string())
+}
+
+/// Role in this database → logical role (the first logical name mapped to it).
+pub fn role_from_db(ds: &Datasource, real: &str) -> String {
+    ds.role_map.iter().find(|(_, v)| *v == real).map(|(k, _)| k.clone()).unwrap_or_else(|| real.to_string())
+}
+
+/// Whether Applica may run (SPEC §5.1): never on `read_only`; on a protected environment only when
+/// `confirm` is the real database name.
+pub fn check_apply(ds: &Datasource, protected: bool, real_db: &str, confirm: Option<&str>) -> Result<(), String> {
+    if ds.read_only {
+        return Err(format!("Il datasource {} è in sola lettura (read_only): Applica non è permesso", ds.label()));
+    }
+    if protected && confirm != Some(real_db) {
+        return Err(format!("Ambiente protetto: per confermare scrivi il nome del database ({real_db})"));
+    }
+    Ok(())
+}

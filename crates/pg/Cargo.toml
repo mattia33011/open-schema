@@ -1,0 +1,20 @@
+[package]
+name = "open-schema-pg"
+version = "0.1.0"
+description = "open-schema PostgreSQL datasources: connection, secrets, introspection, apply, statistics"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+open-schema-core = { path = "../core" }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "process", "sync"] }
+tokio-postgres = "0.7.18"
+postgres-native-tls = "0.5.3"
+native-tls = "0.2"
+keyring = "4.2.0"
+serde = { version = "1.0", features = ["derive"] }
+tempfile = "3"
+
+[dev-dependencies]
+serde_json = "1"

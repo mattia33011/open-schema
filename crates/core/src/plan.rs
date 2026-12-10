@@ -1,0 +1,700 @@
+//! Migration script for Applica (SPEC §5.2): the statements that turn the database schema into the
+//! chosen target, ordered by dependencies, with destructive steps marked and read-only impact
+//! checks (`SELECT count(*) …`) the datasource layer runs before asking for confirmation.
+//!
+//! Every identifier goes through `quote_ident`/`quote_qname` and every string through `literal`;
+//! expressions and index definitions come from the model, i.e. already deparsed by pg_query.
+
+use crate::compare::sync::{get_part, set_part, PartValue};
+use crate::compare::{grants, rename_column_in, rename_table_in, normalize_stmt, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
+use crate::datasource::role_to_db;
+use crate::ddl::{topo, view_deps};
+use crate::model::*;
+use crate::project::layout::stmt_rank;
+use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
+use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
+use pg_query::protobuf::FunctionParameterMode;
+use pg_query::NodeEnum;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanOptions {
+    /// New indexes on existing tables with `CREATE INDEX CONCURRENTLY`, after the transaction.
+    pub concurrently: bool,
+    /// New checks and foreign keys on existing tables as `NOT VALID`, validated at the end.
+    pub not_valid: bool,
+    /// Everything in one transaction (the default).
+    pub single_transaction: bool,
+}
+
+impl Default for PlanOptions {
+    fn default() -> Self {
+        Self { concurrently: false, not_valid: false, single_transaction: true }
+    }
+}
+
+/// A read-only check: `sql` returns one `bigint`; `message` has `{n}` for it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Impact {
+    pub sql: String,
+    pub message: String,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// One statement, ending with `;`.
+    pub sql: String,
+    /// Id of the compare item it belongs to.
+    pub item: Option<String>,
+    /// Loses data (or permissions): highlighted and confirmed.
+    pub destructive: bool,
+    pub note: Option<String>,
+    /// False for statements Postgres refuses inside a transaction (`CONCURRENTLY`).
+    pub transactional: bool,
+    pub impact: Option<Impact>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Renames {
+    pub tables: Vec<(QName, QName)>,
+    /// Table (new name), old column, new column.
+    pub columns: Vec<(QName, String, String)>,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Plan {
+    pub steps: Vec<Step>,
+    /// Chosen items left out, with the reason.
+    pub excluded: Vec<(String, String)>,
+}
+
+fn st(sql: String, item: &ItemKey) -> Step {
+    Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, transactional: true, impact: None }
+}
+
+fn destructive(mut s: Step, note: &str, impact: Option<Impact>) -> Step {
+    s.destructive = true;
+    s.note = Some(note.to_string());
+    s.impact = impact;
+    s
+}
+
+fn count(sql: String, message: &str) -> Option<Impact> {
+    Some(Impact { sql, message: message.to_string() })
+}
+
+fn key(q: &QName, part: Part) -> ItemKey {
+    ItemKey::new(q.clone(), part)
+}
+
+/// `base(args)`, e.g. `varchar(10)` → (`varchar`, [10]).
+fn type_parts(t: &str) -> (&str, Vec<u32>) {
+    match t.split_once('(') {
+        Some((b, rest)) => (b, rest.trim_end_matches(')').split(',').filter_map(|x| x.trim().parse().ok()).collect()),
+        None => (t, vec![]),
+    }
+}
+
+/// A type change that keeps every value (and needs no impact check).
+pub fn widening(from: &str, to: &str) -> bool {
+    if from == to || (to == "text" && !from.ends_with(']')) {
+        return true;
+    }
+    let ((fb, fa), (tb, ta)) = (type_parts(from), type_parts(to));
+    let ints = ["smallint", "integer", "bigint"];
+    match (fb, tb) {
+        (a, b) if ints.contains(&a) && ints.contains(&b) => ints.iter().position(|x| *x == a) <= ints.iter().position(|x| *x == b),
+        ("varchar" | "char", "varchar") => ta.is_empty() || fa.first().zip(ta.first()).is_some_and(|(f, t)| t >= f),
+        ("numeric", "numeric") => ta.is_empty() || (fa.len() == ta.len() && fa.len() == 2 && ta[0] - ta[1].min(ta[0]) >= fa[0] - fa[1].min(fa[0]) && ta[1] >= fa[1]),
+        ("real", "double precision") => true,
+        _ => false,
+    }
+}
+
+/// Length limit of a character type, e.g. `varchar(16)` → 16.
+fn char_limit(t: &str) -> Option<u32> {
+    match type_parts(t) {
+        ("varchar" | "char", a) => a.first().copied(),
+        _ => None,
+    }
+}
+
+fn concurrently(def: &str) -> String {
+    for p in ["CREATE UNIQUE INDEX ", "CREATE INDEX "] {
+        if let Some(rest) = def.strip_prefix(p) {
+            return format!("{p}CONCURRENTLY {rest}");
+        }
+    }
+    def.to_string()
+}
+
+/// Statements that remove an object kept as text, or `None` when it cannot be removed automatically.
+fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {
+    let q = quote_qname(name);
+    let creates = stmts.iter().filter(|o| stmt_rank(&o.sql) == 0 || kind == "trigger");
+    let parsed: Vec<NodeEnum> = creates.filter_map(|o| pg_query::parse(&o.sql, 0).ok()).filter_map(|r| r.protobuf.stmts.first().and_then(|s| s.stmt.clone()).and_then(|n| n.node)).collect();
+    Some(match kind {
+        "view" => {
+            let mat = stmts.iter().any(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE MATERIALIZED VIEW"));
+            vec![(format!("DROP {}VIEW {q}", if mat { "MATERIALIZED " } else { "" }), false)]
+        }
+        "function" => {
+            let mut v = vec![];
+            for n in &parsed {
+                let NodeEnum::CreateFunctionStmt(f) = n else { return None };
+                let mut args = vec![];
+                for p in &f.parameters {
+                    let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return None };
+                    let mode = FunctionParameterMode::try_from(p.mode).ok()?;
+                    if matches!(mode, FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamTable) {
+                        continue;
+                    }
+                    args.push(deparse_type(p.arg_type.as_ref()?).ok()?);
+                }
+                v.push((format!("DROP {} {q}({})", if f.is_procedure { "PROCEDURE" } else { "FUNCTION" }, args.join(", ")), false));
+            }
+            if v.is_empty() {
+                return None;
+            }
+            v
+        }
+        "trigger" => {
+            let mut v = vec![];
+            for n in &parsed {
+                let NodeEnum::CreateTrigStmt(t) = n else { continue };
+                v.push((format!("DROP TRIGGER {} ON {q}", quote_ident(&t.trigname)), false));
+            }
+            v
+        }
+        "type" => {
+            let domain = parsed.iter().any(|n| matches!(n, NodeEnum::CreateDomainStmt(_)));
+            vec![(format!("DROP {} {q}", if domain { "DOMAIN" } else { "TYPE" }), true)]
+        }
+        "sequence" => vec![(format!("DROP SEQUENCE {q}"), true)],
+        "extension" => vec![(format!("DROP EXTENSION {}", quote_ident(&name.name)), false)],
+        "schema" => vec![(format!("DROP SCHEMA {}", quote_ident(&name.name)), false)],
+        "table" => vec![(format!("DROP TABLE {q}"), true)],
+        _ => return None,
+    })
+}
+
+/// Only `CREATE OR REPLACE FUNCTION` statements: they replace in place, no drop needed.
+fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
+    kind == "function" && stmts.iter().all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+}
+
+fn groups(s: &Schema) -> BTreeMap<(String, QName), Vec<&Opaque>> {
+    let mut m: BTreeMap<(String, QName), Vec<&Opaque>> = BTreeMap::new();
+    for o in &s.opaque {
+        if let Some(n) = &o.name {
+            let kind = if o.kind == "table-part" { "table" } else { o.kind.as_str() };
+            m.entry((kind.to_string(), n.clone())).or_default().push(o);
+        }
+    }
+    m
+}
+
+fn norm_set(v: &[&Opaque]) -> BTreeSet<String> {
+    v.iter().map(|o| normalize_stmt(&o.sql)).collect()
+}
+
+/// An object kept as text, with the statements that remove it (and whether each is destructive).
+type Drop = ((String, QName), Vec<(String, bool)>);
+
+const EARLY: [&str; 5] = ["extension", "schema", "type", "sequence", "function"];
+
+#[derive(Default)]
+struct Phases {
+    renames: Vec<Step>,
+    drop_fks: Vec<Step>,
+    drop_objects: Vec<Step>,
+    drop_parts: Vec<Step>,
+    early_objects: Vec<Step>,
+    create_tables: Vec<Step>,
+    alter_columns: Vec<Step>,
+    add_constraints: Vec<Step>,
+    indexes: Vec<Step>,
+    fks: Vec<Step>,
+    late_objects: Vec<Step>,
+    drop_columns: Vec<Step>,
+    drop_tables: Vec<Step>,
+    drop_early_objects: Vec<Step>,
+    props: Vec<Step>,
+    validate: Vec<Step>,
+    outside: Vec<Step>,
+}
+
+/// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
+/// to the database's. `renames` are done first, so data stays.
+pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
+    let mut ph = Phases::default();
+    let mut excluded = vec![];
+    let mut cur = from.clone();
+    for (old, new) in &renames.tables {
+        if cur.tables.contains_key(old) {
+            ph.renames.push(st(format!("ALTER TABLE {} RENAME TO {}", quote_qname(old), quote_ident(&new.name)), &key(new, Part::Table)));
+            rename_table_in(&mut cur, old, new);
+        }
+    }
+    for (q, old, new) in &renames.columns {
+        if cur.tables.get(q).is_some_and(|t| t.columns.iter().any(|c| &c.name == old)) {
+            ph.renames.push(st(format!("ALTER TABLE {} RENAME COLUMN {} TO {}", quote_qname(q), quote_ident(old), quote_ident(new)), &key(q, Part::Column { name: new.clone() })));
+            rename_column_in(&mut cur, q, old, new);
+        }
+    }
+
+    // Foreign keys that must be dropped and added again because the key they point at changes.
+    let mut rebuild: BTreeSet<(QName, String)> = BTreeSet::new();
+    for (q, a) in &cur.tables {
+        let Some(b) = to.tables.get(q) else { continue };
+        for c in &a.constraints {
+            let changed = b.constraints.iter().find(|x| x.name == c.name) != Some(c);
+            let cols = match &c.kind {
+                ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => columns,
+                ConstraintKind::Check { .. } => continue,
+            };
+            if !changed {
+                continue;
+            }
+            let pk = matches!(c.kind, ConstraintKind::PrimaryKey { .. });
+            for (fq, ft) in &cur.tables {
+                for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (&f.ref_columns == cols || (pk && f.ref_columns.is_empty()))) {
+                    rebuild.insert((fq.clone(), f.name.clone()));
+                }
+            }
+        }
+    }
+
+    // Schemas used by new tables that the database does not have yet.
+    let have: BTreeSet<&str> = cur.tables.keys().map(|q| q.schema.as_str()).chain(cur.opaque.iter().filter(|x| x.kind == "schema").filter_map(|x| x.name.as_ref().map(|n| n.name.as_str()))).collect();
+    let declared: BTreeSet<&str> = to.opaque.iter().filter(|x| x.kind == "schema").filter_map(|x| x.name.as_ref().map(|n| n.name.as_str())).collect();
+    let mut new_schemas = BTreeSet::new();
+    for q in to.tables.keys().filter(|q| !cur.tables.contains_key(*q)) {
+        if q.schema != "public" && !have.contains(q.schema.as_str()) && !declared.contains(q.schema.as_str()) && new_schemas.insert(q.schema.clone()) {
+            ph.early_objects.push(st(format!("CREATE SCHEMA IF NOT EXISTS {}", quote_ident(&q.schema)), &key(q, Part::Table)));
+        }
+    }
+
+    for (q, b) in &to.tables {
+        let qq = quote_qname(q);
+        let Some(a) = cur.tables.get(q) else {
+            // New table: created whole, its foreign keys after every table exists.
+            let k = key(q, Part::Table);
+            let mut plain = b.clone();
+            plain.foreign_keys.clear();
+            ph.create_tables.push(st(create_statement(&plain).trim_end_matches(';').to_string(), &k));
+            ph.indexes.extend(b.indexes.iter().map(|i| st(i.definition.clone(), &k)));
+            ph.fks.extend(b.foreign_keys.iter().map(|f| st(fk_statement(q, f), &k)));
+            comments(&mut ph.props, None, b, &k);
+            if let Some(ow) = &b.owner {
+                ph.props.push(st(format!("ALTER TABLE {qq} OWNER TO {}", quote_ident(&roles(ow))), &k));
+            }
+            continue;
+        };
+        for c in &b.columns {
+            let k = key(q, Part::Column { name: c.name.clone() });
+            let qc = quote_ident(&c.name);
+            let Some(old) = a.columns.iter().find(|x| x.name == c.name) else {
+                let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k);
+                if c.not_null && c.default.is_none() && c.identity.is_none() && c.generated.is_none() {
+                    s.impact = count(format!("SELECT count(*) FROM {qq}"), "Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})");
+                }
+                ph.alter_columns.push(s);
+                if let Some(cm) = c.comment.as_ref().filter(|x| !x.is_empty()) {
+                    ph.props.push(st(format!("COMMENT ON COLUMN {qq}.{qc} IS {}", literal(cm)), &k));
+                }
+                continue;
+            };
+            alter_column(&mut ph.alter_columns, q, old, c, &k);
+            if old.comment != c.comment {
+                let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
+                ph.props.push(st(format!("COMMENT ON COLUMN {qq}.{qc} IS {v}"), &k));
+            }
+        }
+        for c in a.columns.iter().filter(|c| !b.columns.iter().any(|x| x.name == c.name)) {
+            let k = key(q, Part::Column { name: c.name.clone() });
+            let qc = quote_ident(&c.name);
+            let s = st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), &k);
+            ph.drop_columns.push(destructive(s, "Elimina la colonna e i suoi dati", count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NOT NULL"), "Elimina i dati di {n} righe")));
+        }
+        // Constraints (PK, UNIQUE, CHECK).
+        for c in &a.constraints {
+            let k = key(q, Part::Constraint { name: c.name.clone() });
+            match b.constraints.iter().find(|x| x.name == c.name) {
+                Some(x) if x == c => {}
+                Some(_) => ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k)),
+                None => ph.drop_parts.push(destructive(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k), "Rimuove il vincolo", None)),
+            }
+        }
+        for c in &b.constraints {
+            let k = key(q, Part::Constraint { name: c.name.clone() });
+            if a.constraints.iter().find(|x| x.name == c.name) == Some(c) {
+                continue;
+            }
+            let check = matches!(c.kind, ConstraintKind::Check { .. });
+            if check && o.not_valid {
+                ph.add_constraints.push(st(format!("ALTER TABLE {qq} ADD {} NOT VALID", constraint_line(c)), &k));
+                ph.validate.push(st(format!("ALTER TABLE {qq} VALIDATE CONSTRAINT {}", quote_ident(&c.name)), &k));
+            } else {
+                ph.add_constraints.push(st(format!("ALTER TABLE {qq} ADD {}", constraint_line(c)), &k));
+            }
+        }
+        // Indexes.
+        for i in &a.indexes {
+            let s = st(format!("DROP INDEX {}", quote_qname(&QName::new(&q.schema, &i.name))), &key(q, Part::Index { name: i.name.clone() }));
+            match b.indexes.iter().find(|x| x.name == i.name) {
+                Some(x) if x == i => {}
+                Some(_) => ph.drop_parts.push(s),
+                None => ph.drop_parts.push(destructive(s, "Rimuove l'indice", None)),
+            }
+        }
+        for i in &b.indexes {
+            if a.indexes.iter().find(|x| x.name == i.name) == Some(i) {
+                continue;
+            }
+            let k = key(q, Part::Index { name: i.name.clone() });
+            if o.concurrently {
+                let mut s = st(concurrently(&i.definition), &k);
+                s.transactional = false;
+                ph.outside.push(s);
+            } else {
+                ph.indexes.push(st(i.definition.clone(), &k));
+            }
+        }
+        // Foreign keys.
+        for f in &a.foreign_keys {
+            let s = st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &key(q, Part::ForeignKey { name: f.name.clone() }));
+            match b.foreign_keys.iter().find(|x| x.name == f.name) {
+                // Rebuilt only because the key it points at changes: not this item's change.
+                Some(x) if x == f => {
+                    if rebuild.contains(&(q.clone(), f.name.clone())) {
+                        ph.drop_fks.push(Step { item: None, ..s });
+                    }
+                }
+                Some(_) => ph.drop_fks.push(s),
+                None => ph.drop_fks.push(destructive(s, "Rimuove la chiave esterna", None)),
+            }
+        }
+        for f in &b.foreign_keys {
+            let same = a.foreign_keys.iter().find(|x| x.name == f.name) == Some(f);
+            if same && !rebuild.contains(&(q.clone(), f.name.clone())) {
+                continue;
+            }
+            let k = key(q, Part::ForeignKey { name: f.name.clone() });
+            if same {
+                ph.fks.push(Step { item: None, ..st(fk_statement(q, f), &k) });
+            } else if o.not_valid && !f.not_valid {
+                let fv = ForeignKey { not_valid: true, ..f.clone() };
+                ph.fks.push(st(fk_statement(q, &fv), &k));
+                ph.validate.push(st(format!("ALTER TABLE {qq} VALIDATE CONSTRAINT {}", quote_ident(&f.name)), &k));
+            } else {
+                ph.fks.push(st(fk_statement(q, f), &k));
+            }
+        }
+        // Comment and owner (an owner the target does not state is not managed).
+        let k = key(q, Part::Props);
+        comments(&mut ph.props, Some(a), b, &k);
+        if let Some(ow) = b.owner.as_ref().filter(|ow| a.owner.as_ref() != Some(*ow)) {
+            ph.props.push(st(format!("ALTER TABLE {qq} OWNER TO {}", quote_ident(&roles(ow))), &k));
+        }
+    }
+    for q in cur.tables.keys() {
+        if to.tables.contains_key(q) {
+            continue;
+        }
+        let k = key(q, Part::Table);
+        let qq = quote_qname(q);
+        // Foreign keys of other tables towards it go first.
+        for (fq, ft) in &cur.tables {
+            for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && fq != q && to.tables.contains_key(fq)) {
+                if !to.tables[fq].foreign_keys.iter().any(|x| x.name == f.name) {
+                    continue; // dropped above with its own table's changes
+                }
+                ph.drop_fks.push(Step { item: None, ..st(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(fq), quote_ident(&f.name)), &key(fq, Part::ForeignKey { name: f.name.clone() })) });
+            }
+        }
+        // Its own foreign keys too: dropped tables may point at each other.
+        for f in &cur.tables[q].foreign_keys {
+            ph.drop_fks.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &k));
+        }
+        ph.drop_tables.push(destructive(st(format!("DROP TABLE {qq}"), &k), "Elimina la tabella e tutti i suoi dati", count(format!("SELECT count(*) FROM {qq}"), "Elimina {n} righe")));
+    }
+
+    // GRANTs, only for objects whose GRANTs the target states.
+    let (ga, gb) = (groups(&cur), groups(to));
+    for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
+        let want = grants::privileges(stmts);
+        let have = grants::privileges(ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
+        let k = key(q, Part::Grants);
+        let qq = quote_qname(q);
+        let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
+        let roles_all: BTreeSet<&String> = want.keys().chain(have.keys()).collect();
+        for r in roles_all {
+            let (w, h) = (want.get(r).cloned().unwrap_or_default(), have.get(r).cloned().unwrap_or_default());
+            let add: Vec<String> = w.difference(&h).cloned().collect();
+            let del: Vec<String> = h.difference(&w).cloned().collect();
+            if !add.is_empty() {
+                ph.props.push(st(format!("GRANT {} ON TABLE {qq} TO {}", add.join(", "), who(r)), &k));
+            }
+            if !del.is_empty() {
+                ph.props.push(destructive(st(format!("REVOKE {} ON TABLE {qq} FROM {}", del.join(", "), who(r)), &k), "Toglie permessi", None));
+            }
+        }
+    }
+
+    // Objects kept as text: changed ones are dropped and created again.
+    let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
+        let deps: BTreeMap<String, BTreeSet<String>> = g.iter().filter(|((k, _), _)| k == "view").map(|((_, q), v)| (q.to_string(), v.iter().flat_map(|o| view_deps(&o.sql)).filter(|d| *d != q.to_string()).collect())).collect();
+        let order = topo(&deps).0;
+        order.iter().filter_map(|n| g.keys().find(|(k, q)| k == "view" && q.to_string() == *n).map(|(_, q)| q.clone())).collect()
+    };
+    let mut stale: BTreeSet<(String, QName)> = ga.keys().chain(gb.keys()).filter(|kq| ga.get(*kq).map(|v| norm_set(v)) != gb.get(*kq).map(|v| norm_set(v))).cloned().collect();
+    // A view cannot be dropped while another one reads from it: the readers are rebuilt too.
+    loop {
+        let more: Vec<(String, QName)> = ga.iter().chain(gb.iter()).filter(|((k, _), _)| k == "view").filter(|(kq, v)| !stale.contains(*kq) && v.iter().flat_map(|o| view_deps(&o.sql)).any(|d| stale.iter().any(|(k, q)| k == "view" && q.to_string() == d))).map(|(kq, _)| kq.clone()).collect();
+        if more.is_empty() {
+            break;
+        }
+        stale.extend(more);
+    }
+    let changed = |kq: &(String, QName)| stale.contains(kq);
+    let mut drops: Vec<Drop> = vec![];
+    let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
+    for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
+        // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
+        if kq.0 == "table" && gb.contains_key(kq) {
+            manual.insert(kq.clone());
+            excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), format!("Tabella non modellata {}: la modifica va applicata a mano", object_name(&kq.1))));
+            continue;
+        }
+        let d = drop_object(&kq.0, &kq.1, stmts);
+        // Same signature: the replacement happens in place (another one would add an overload).
+        if gb.contains_key(kq) && replaces_in_place(&kq.0, &gb[kq]) && d == drop_object(&kq.0, &kq.1, &gb[kq]) {
+            continue;
+        }
+        match d {
+            Some(d) => drops.push((kq.clone(), d)),
+            None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), format!("{} {}: va rimosso a mano", kq.0, object_name(&kq.1)))),
+        }
+    }
+    let dropped: BTreeSet<(String, QName)> = drops.iter().map(|(kq, _)| kq.clone()).collect();
+    let vdrop = views_order(&ga);
+    let rank = |k: &str| ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0);
+    drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    for ((kind, q), d) in drops {
+        let k = key(&q, Part::Object { object: kind.clone() });
+        // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
+        let into = if EARLY.contains(&kind.as_str()) && kind != "function" && !gb.contains_key(&(kind.clone(), q.clone())) { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
+        let removed = !gb.contains_key(&(kind.clone(), q.clone()));
+        for (sql, destr) in d {
+            let s = st(sql, &k);
+            into.push(if destr || removed { destructive(s, "Elimina l'oggetto", None) } else { s });
+        }
+    }
+    let vcreate = views_order(&gb);
+    let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq))).collect();
+    let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
+    creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    for ((kind, q), stmts) in creates {
+        let k = key(q, Part::Object { object: kind.clone() });
+        let mut v: Vec<&&Opaque> = stmts.iter().collect();
+        v.sort_by_key(|o| stmt_rank(&o.sql));
+        let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
+        into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
+    }
+
+    let mut steps = vec![];
+    let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;
+    for p in [renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside] {
+        steps.extend(p);
+    }
+    if !steps.is_empty() {
+        steps.insert(0, Step { sql: "SET check_function_bodies = false;".into(), item: None, destructive: false, note: None, transactional: true, impact: None });
+    }
+    (steps, excluded)
+}
+
+fn comments(out: &mut Vec<Step>, a: Option<&Table>, b: &Table, k: &ItemKey) {
+    let qq = quote_qname(&b.name);
+    let v = |c: &Option<String>| c.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x));
+    if v(&a.and_then(|a| a.comment.clone())) != v(&b.comment) && (a.is_some() || b.comment.is_some()) {
+        out.push(st(format!("COMMENT ON TABLE {qq} IS {}", v(&b.comment).unwrap_or_else(|| "NULL".into())), k));
+    }
+    if a.is_none() {
+        for c in &b.columns {
+            if let Some(cm) = v(&c.comment) {
+                out.push(st(format!("COMMENT ON COLUMN {qq}.{} IS {cm}", quote_ident(&c.name)), &ItemKey::new(b.name.clone(), Part::Table)));
+            }
+        }
+    }
+}
+
+fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &ItemKey) {
+    let pre = format!("ALTER TABLE {} ALTER COLUMN {}", quote_qname(q), quote_ident(&b.name));
+    let qq = quote_qname(q);
+    let qc = quote_ident(&b.name);
+    // A generated column added to an existing one, or STORED ↔ VIRTUAL: Postgres cannot alter it.
+    let regenerate = match (&a.generated, &b.generated) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x.stored != y.stored,
+        _ => false,
+    };
+    if regenerate {
+        out.push(destructive(st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k), "La colonna viene ricreata: i valori attuali si perdono", None));
+        out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
+        return;
+    }
+    // An identity column is NOT NULL whatever the text says.
+    let nn = |c: &Column| c.not_null || c.identity.is_some();
+    if a.identity.is_some() && b.identity.is_none() {
+        out.push(st(format!("{pre} DROP IDENTITY"), k));
+    }
+    if a.generated.is_some() && b.generated.is_none() {
+        out.push(st(format!("{pre} DROP EXPRESSION"), k));
+    }
+    if a.data_type != b.data_type || a.collation != b.collation {
+        let coll = b.collation.as_ref().map(|c| format!(" COLLATE {c}")).unwrap_or_default();
+        let using = if b.generated.is_some() { String::new() } else { format!(" USING {qc}::{}", b.data_type) };
+        let s = st(format!("{pre} TYPE {}{coll}{using}", b.data_type), k);
+        if widening(&a.data_type, &b.data_type) {
+            out.push(s);
+        } else {
+            let limit = char_limit(&b.data_type).filter(|n| char_limit(&a.data_type).is_none_or(|m| m > *n));
+            let impact = limit.map(|n| Impact { sql: format!("SELECT count(*) FROM {qq} WHERE length({qc}::text) > {n}"), message: format!("{{n}} valori più lunghi di {n} caratteri") });
+            out.push(destructive(s, &format!("{} → {}: possibile perdita di dati o errore di conversione", a.data_type, b.data_type), impact));
+        }
+    }
+    if a.default != b.default && b.identity.is_none() && b.generated.is_none() {
+        out.push(st(match &b.default {
+            Some(d) => format!("{pre} SET DEFAULT {d}"),
+            None => format!("{pre} DROP DEFAULT"),
+        }, k));
+    }
+    if nn(b) && !nn(a) {
+        let mut s = st(format!("{pre} SET NOT NULL"), k);
+        s.impact = count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NULL"), "{n} righe con NULL: il comando fallirà");
+        out.push(s);
+    }
+    match (a.identity, b.identity) {
+        (None, Some(i)) => {
+            // Postgres refuses an identity on a column that has a default.
+            if a.default.is_some() {
+                out.push(st(format!("{pre} DROP DEFAULT"), k));
+            }
+            out.push(st(format!("{pre} ADD GENERATED {} AS IDENTITY", identity_word(i)), k));
+        }
+        (Some(x), Some(y)) if x != y => out.push(st(format!("{pre} SET GENERATED {}", identity_word(y)), k)),
+        _ => {}
+    }
+    if let (Some(x), Some(y)) = (&a.generated, &b.generated)
+        && x.expr != y.expr
+    {
+        out.push(st(format!("{pre} SET EXPRESSION AS ({})", y.expr), k));
+    }
+    if nn(a) && !nn(b) {
+        out.push(st(format!("{pre} DROP NOT NULL"), k));
+    }
+}
+
+fn identity_word(i: Identity) -> &'static str {
+    match i {
+        Identity::Always => "ALWAYS",
+        Identity::ByDefault => "BY DEFAULT",
+    }
+}
+
+/// The plan for the chosen compare items: target = database with the chosen Project items, renames
+/// declared in the Project done in place. Database-side items, guessed renames and items with lint
+/// errors are left out.
+pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String], o: &PlanOptions, co: &CompareOptions) -> Plan {
+    let (p, d) = (prepare_project(project, co), prepare_db(db, co));
+    let mut target = d.clone();
+    let mut renames = Renames::default();
+    let mut excluded = vec![];
+    let chosen: Vec<_> = cmp.changes.iter().filter(|c| selected.contains(&c.id)).collect();
+    let mut ok = vec![];
+    for c in chosen {
+        if let Some(why) = &c.blocked {
+            excluded.push((c.id.clone(), why.clone()));
+        } else if c.side == Side::Db || c.rename.as_ref().is_some_and(|r| r.proposed) {
+            excluded.push((c.id.clone(), "Modifica del database: si importa con Sincronizza".into()));
+        } else {
+            ok.push(c);
+        }
+    }
+    // Table renames first: a column rename is looked up under the table's new name.
+    for c in ok.iter().filter(|c| c.key.part == Part::Table).chain(ok.iter().filter(|c| c.key.part != Part::Table)) {
+        let Some(r) = &c.rename else { continue };
+        match &c.key.part {
+            Part::Table => {
+                let (s, n) = r.from.split_once('.').unwrap_or((&c.key.name.schema, &r.from));
+                let old = QName::new(s, n);
+                rename_table_in(&mut target, &old, &c.key.name);
+                renames.tables.push((old, c.key.name.clone()));
+            }
+            Part::Column { name } => {
+                rename_column_in(&mut target, &c.key.name, &r.from, name);
+                renames.columns.push((c.key.name.clone(), r.from.clone(), name.clone()));
+            }
+            _ => {}
+        }
+    }
+    for c in &ok {
+        let mut v = get_part(&p, &c.key);
+        match &mut v {
+            // Owners the Project does not state, or the datasource ignores, stay as they are.
+            Some(PartValue::Props { owner, .. }) if owner.is_none() || co.ds.ignore_owner => {
+                *owner = target.tables.get(&c.key.name).and_then(|t| t.owner.clone());
+            }
+            Some(PartValue::Table(t)) if co.ds.ignore_owner => t.owner = None,
+            _ => {}
+        }
+        // A part renamed in the plan keeps its place: only its definition changes.
+        if c.key.part == Part::Table && c.rename.is_some() && v.is_some() {
+            continue;
+        }
+        // A part of a table the target does not have (its rename was not chosen) would create a
+        // partial table.
+        let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. });
+        if table_part && !target.tables.contains_key(&c.key.name) {
+            excluded.push((c.id.clone(), format!("Scegli anche la creazione o il rename di {}", c.key.name)));
+            continue;
+        }
+        set_part(&mut target, &c.key, v);
+    }
+    let (steps, more) = migrate(&d, &target, &renames, o, &|r| role_to_db(co.ds, r));
+    excluded.extend(more);
+    Plan { steps, excluded }
+}
+
+/// The plan as one SQL script for reading or export.
+pub fn script(plan: &Plan, header: &str, o: &PlanOptions) -> String {
+    let mut out = format!("-- {}\n", header.replace(['\n', '\r'], " "));
+    let (tx, outside): (Vec<&Step>, Vec<&Step>) = plan.steps.iter().partition(|s| s.transactional);
+    let body = |out: &mut String, steps: Vec<&Step>| {
+        for s in steps {
+            if let Some(n) = &s.note {
+                out.push_str(&format!("\n-- {}{}", if s.destructive { "DISTRUTTIVA: " } else { "" }, n.replace(['\n', '\r'], " ")));
+            }
+            out.push_str(&format!("\n{}\n", s.sql));
+        }
+    };
+    if o.single_transaction {
+        out.push_str("BEGIN;\n");
+    }
+    body(&mut out, tx);
+    if o.single_transaction {
+        out.push_str("\nCOMMIT;\n");
+    }
+    body(&mut out, outside);
+    out
+}

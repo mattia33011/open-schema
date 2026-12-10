@@ -1,0 +1,789 @@
+//! Migration plan (SPEC §5.2): statements, order, destructive marks, impact checks, quoting.
+
+use open_schema_core::compare::{compare, Baseline, CompareOptions, Comparison};
+use open_schema_core::datasource::{Datasource, Datasources};
+use open_schema_core::model::*;
+use open_schema_core::plan::*;
+use open_schema_core::sql::{assemble, parse_file};
+use std::collections::BTreeSet;
+
+fn sch(sql: &str) -> Schema {
+    let (stmts, _) = parse_file(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    assemble(vec![("t.sql".into(), stmts)]).0
+}
+
+fn q(s: &str, n: &str) -> QName {
+    QName::new(s, n)
+}
+
+fn ds(extra: &str) -> Datasource {
+    let y = format!("datasources:\n- id: d1\n  host: h\n  database: d\n  user: u\n{extra}");
+    Datasources::parse(&y).unwrap().datasources.remove(0)
+}
+
+fn plain(r: &str) -> String {
+    r.to_string()
+}
+
+fn mig_full(a: &str, b: &str, r: &Renames, o: &PlanOptions) -> (Vec<Step>, Vec<(String, String)>) {
+    migrate(&sch(a), &sch(b), r, o, &plain)
+}
+
+/// Statements without the leading `SET`.
+fn mig(a: &str, b: &str) -> Vec<String> {
+    steps_sql(&mig_full(a, b, &Renames::default(), &PlanOptions::default()).0)
+}
+
+fn steps_sql(steps: &[Step]) -> Vec<String> {
+    let v: Vec<String> = steps.iter().map(|s| s.sql.clone()).collect();
+    match v.first() {
+        Some(f) if f == "SET check_function_bodies = false;" => v[1..].to_vec(),
+        _ => v,
+    }
+}
+
+fn find<'a>(steps: &'a [Step], start: &str) -> &'a Step {
+    steps.iter().find(|s| s.sql.starts_with(start)).unwrap_or_else(|| panic!("{start} not in {:?}", steps.iter().map(|s| &s.sql).collect::<Vec<_>>()))
+}
+
+fn pos(v: &[String], start: &str) -> usize {
+    v.iter().position(|s| s.starts_with(start)).unwrap_or_else(|| panic!("{start} not in {v:#?}"))
+}
+
+// ---------------------------------------------------------------- widening
+
+#[test]
+fn widening_cases() {
+    for (from, to, w) in [
+        ("integer", "integer", true),
+        ("smallint", "integer", true),
+        ("smallint", "bigint", true),
+        ("integer", "bigint", true),
+        ("bigint", "integer", false),
+        ("integer", "smallint", false),
+        ("varchar(10)", "varchar(20)", true),
+        ("varchar(10)", "varchar(10)", true),
+        ("varchar(10)", "varchar(5)", false),
+        ("varchar(10)", "varchar", true),
+        ("varchar", "varchar(5)", false),
+        ("char(5)", "varchar(5)", true),
+        ("char(5)", "varchar(3)", false),
+        ("char(5)", "char(9)", false),
+        ("integer", "text", true),
+        ("varchar(3)", "text", true),
+        ("text", "varchar(3)", false),
+        ("integer[]", "text", false),
+        ("numeric(10,2)", "numeric(12,2)", true),
+        ("numeric(10,2)", "numeric(8,2)", false),
+        ("numeric(10,2)", "numeric(11,4)", false),
+        ("numeric(10,2)", "numeric(14,4)", true),
+        ("numeric(10,2)", "numeric", true),
+        ("numeric", "numeric(10,2)", false),
+        ("numeric(10)", "numeric(12)", false),
+        ("real", "double precision", true),
+        ("double precision", "real", false),
+        ("date", "timestamptz", false),
+        ("bigint", "numeric", false),
+    ] {
+        assert_eq!(widening(from, to), w, "{from} -> {to}");
+    }
+    assert!(!widening("numeric", "integer") && !widening("integer", "numeric"));
+}
+
+// ---------------------------------------------------------------- tables
+
+#[test]
+fn new_tables_with_cyclic_fks() {
+    let (steps, ex) = mig_full(
+        "",
+        "CREATE TABLE s.a (id int PRIMARY KEY, b_id int, CONSTRAINT f FOREIGN KEY (b_id) REFERENCES s.b (id));\n\
+         CREATE TABLE s.b (id int PRIMARY KEY, a_id int REFERENCES s.a (id));\n\
+         CREATE TABLE public.p (id int);\n\
+         CREATE INDEX a_i ON s.a (b_id);\n\
+         COMMENT ON TABLE s.a IS 'x';\nCOMMENT ON COLUMN s.a.id IS 'it''s';\nALTER TABLE s.a OWNER TO me;",
+        &Renames::default(),
+        &PlanOptions::default(),
+    );
+    assert!(ex.is_empty());
+    assert_eq!(steps[0].sql, "SET check_function_bodies = false;");
+    assert!(steps[0].item.is_none());
+    let v = steps_sql(&steps);
+    assert_eq!(v[0], "CREATE SCHEMA IF NOT EXISTS s;");
+    assert_eq!(v.iter().filter(|s| s.starts_with("CREATE SCHEMA")).count(), 1, "public needs none");
+    for s in &v {
+        assert!(!s.ends_with(";;"), "{s}");
+        assert_eq!(pg_query::parse(s, 0).unwrap().protobuf.stmts.len(), 1, "{s}");
+    }
+    // Every table before any FK, FKs and indexes after, then comments and owner.
+    let last_table = v.iter().rposition(|s| s.starts_with("CREATE TABLE")).unwrap();
+    assert!(pos(&v, "ALTER TABLE s.a ADD CONSTRAINT f") > last_table && pos(&v, "ALTER TABLE s.b ADD CONSTRAINT b_a_id_fkey") > last_table);
+    assert!(pos(&v, "CREATE INDEX a_i") > last_table);
+    assert!(pos(&v, "COMMENT ON TABLE s.a IS 'x'") > pos(&v, "ALTER TABLE s.b ADD CONSTRAINT b_a_id_fkey"));
+    assert!(v.contains(&"COMMENT ON COLUMN s.a.id IS 'it''s';".to_string()));
+    assert!(v.contains(&"ALTER TABLE s.a OWNER TO me;".to_string()));
+    assert!(steps.iter().skip(1).all(|s| !s.destructive && s.transactional && s.item.is_some()));
+}
+
+#[test]
+fn dropped_tables_are_destructive_with_impact() {
+    let (steps, _) = mig_full("CREATE TABLE s.a (id int PRIMARY KEY);\nCREATE TABLE s.b (id int, a int REFERENCES s.a (id), n int);", "CREATE TABLE s.b (id int, n int);", &Renames::default(), &PlanOptions::default());
+    let v = steps_sql(&steps);
+    assert_eq!(v, ["ALTER TABLE s.b DROP CONSTRAINT b_a_fkey;", "ALTER TABLE s.b DROP COLUMN a;", "DROP TABLE s.a;"]);
+    let d = find(&steps, "DROP TABLE s.a");
+    assert!(d.destructive && d.note.is_some());
+    assert_eq!(d.impact.as_ref().unwrap().sql, "SELECT count(*) FROM s.a");
+    assert!(d.impact.as_ref().unwrap().message.contains("{n}"));
+    let c = find(&steps, "ALTER TABLE s.b DROP COLUMN a");
+    assert!(c.destructive);
+    assert_eq!(c.impact.as_ref().unwrap().sql, "SELECT count(*) FROM s.b WHERE a IS NOT NULL");
+    // Two dropped tables pointing at each other: their foreign keys go first, so any order works.
+    assert_eq!(mig("CREATE TABLE s.a (id int PRIMARY KEY);\nCREATE TABLE s.b (a int REFERENCES s.a (id));", ""), ["ALTER TABLE s.b DROP CONSTRAINT b_a_fkey;", "DROP TABLE s.a;", "DROP TABLE s.b;"]);
+    // A kept table keeps a foreign key that is part of its target: not dropped twice.
+    let v = mig("CREATE TABLE s.a (id int PRIMARY KEY);\nCREATE TABLE s.b (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.a (id));", "CREATE TABLE s.b (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.a (id));");
+    assert_eq!(v, ["ALTER TABLE s.b DROP CONSTRAINT f;", "DROP TABLE s.a;"], "kept FK to a dropped table goes first");
+}
+
+fn col_stmts(a: &str, b: &str) -> (Vec<Step>, Vec<String>) {
+    let (s, _) = mig_full(&format!("CREATE TABLE public.t ({a});"), &format!("CREATE TABLE public.t ({b});"), &Renames::default(), &PlanOptions::default());
+    let v = steps_sql(&s);
+    (s, v)
+}
+
+#[test]
+fn column_changes() {
+    // Widening and narrowing.
+    let (s, v) = col_stmts("a int", "a bigint");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a TYPE bigint USING a::bigint;"]);
+    assert!(!s[1].destructive && s[1].impact.is_none());
+    let (s, v) = col_stmts("a varchar(10), b bigint, c text", "a varchar(5), b integer, c varchar(3)");
+    assert_eq!(v.len(), 3);
+    assert!(s[1..].iter().all(|x| x.destructive && x.note.as_ref().unwrap().contains("→")));
+    assert_eq!(s[1].impact.as_ref().unwrap().sql, "SELECT count(*) FROM public.t WHERE length(a::text) > 5");
+    assert!(s[2].impact.is_none(), "no length limit to check");
+    assert_eq!(s[3].impact.as_ref().unwrap().sql, "SELECT count(*) FROM public.t WHERE length(c::text) > 3");
+    assert!(s[1].impact.as_ref().unwrap().message.contains("{n}") && s[1].impact.as_ref().unwrap().message.contains('5'));
+    // Default, NOT NULL, comment.
+    let (s, v) = col_stmts("a int, b int DEFAULT 1, c int NOT NULL", "a int DEFAULT 5, b int, c int");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a SET DEFAULT 5;", "ALTER TABLE public.t ALTER COLUMN b DROP DEFAULT;", "ALTER TABLE public.t ALTER COLUMN c DROP NOT NULL;"]);
+    assert!(s.iter().all(|x| !x.destructive));
+    let (s, v) = col_stmts("a int", "a int NOT NULL");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a SET NOT NULL;"]);
+    assert_eq!(s[1].impact.as_ref().unwrap().sql, "SELECT count(*) FROM public.t WHERE a IS NULL");
+    // Collation.
+    let (_, v) = col_stmts("a text", "a text COLLATE \"C\"");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a TYPE text COLLATE \"C\" USING a::text;"]);
+    // Added and dropped columns; NOT NULL without default has an impact check.
+    let (s, v) = col_stmts("a int, old int", "a int, n1 int NOT NULL, n2 int NOT NULL DEFAULT 0, n3 int");
+    assert_eq!(v, ["ALTER TABLE public.t ADD COLUMN n1 integer NOT NULL;", "ALTER TABLE public.t ADD COLUMN n2 integer DEFAULT 0 NOT NULL;", "ALTER TABLE public.t ADD COLUMN n3 integer;", "ALTER TABLE public.t DROP COLUMN old;"]);
+    assert_eq!(s[1].impact.as_ref().unwrap().sql, "SELECT count(*) FROM public.t");
+    assert!(s[2].impact.is_none() && s[3].impact.is_none());
+    // Column comments.
+    let (v, _) = mig_full("CREATE TABLE s.t (a int, b int);\nCOMMENT ON COLUMN s.t.b IS 'x';", "CREATE TABLE s.t (a int, b int);\nCOMMENT ON COLUMN s.t.a IS 'it''s';", &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&v), ["COMMENT ON COLUMN s.t.a IS 'it''s';", "COMMENT ON COLUMN s.t.b IS NULL;"]);
+}
+
+#[test]
+fn identity_and_generated_columns() {
+    let (_, v) = col_stmts("a int NOT NULL", "a int GENERATED ALWAYS AS IDENTITY");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;"]);
+    // An identity needs NOT NULL first, and no default.
+    let (s, v) = col_stmts("a int", "a int GENERATED BY DEFAULT AS IDENTITY");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a SET NOT NULL;", "ALTER TABLE public.t ALTER COLUMN a ADD GENERATED BY DEFAULT AS IDENTITY;"]);
+    assert!(s[1].impact.is_some());
+    let (_, v) = col_stmts("a int NOT NULL DEFAULT 4", "a int GENERATED ALWAYS AS IDENTITY");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a DROP DEFAULT;", "ALTER TABLE public.t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;"]);
+    // Drop identity: the column stays NOT NULL when the target says so, else it is relaxed.
+    let (_, v) = col_stmts("a int GENERATED ALWAYS AS IDENTITY", "a int NOT NULL");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a DROP IDENTITY;"]);
+    let (_, v) = col_stmts("a int GENERATED ALWAYS AS IDENTITY", "a int");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a DROP IDENTITY;", "ALTER TABLE public.t ALTER COLUMN a DROP NOT NULL;"]);
+    // Identity kind change, and an identity column keeps no DEFAULT statement.
+    let (_, v) = col_stmts("a int GENERATED ALWAYS AS IDENTITY", "a int GENERATED BY DEFAULT AS IDENTITY");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a SET GENERATED BY DEFAULT;"]);
+    // Generated: expression change, drop, regenerate (added, or STORED ↔ VIRTUAL).
+    let (_, v) = col_stmts("a int, g int GENERATED ALWAYS AS (a * 2) STORED", "a int, g int GENERATED ALWAYS AS (a * 3) STORED");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN g SET EXPRESSION AS (a * 3);"]);
+    let (_, v) = col_stmts("a int, g int GENERATED ALWAYS AS (a * 2) STORED", "a int, g int DEFAULT 1");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN g DROP EXPRESSION;", "ALTER TABLE public.t ALTER COLUMN g SET DEFAULT 1;"]);
+    let (s, v) = col_stmts("a int, g int", "a int, g int GENERATED ALWAYS AS (a) STORED");
+    assert_eq!(v, ["ALTER TABLE public.t DROP COLUMN g;", "ALTER TABLE public.t ADD COLUMN g integer GENERATED ALWAYS AS (a) STORED;"]);
+    assert!(s[1].destructive && !s[2].destructive);
+    let (_, v) = col_stmts("a int, g int GENERATED ALWAYS AS (a) STORED", "a int, g int GENERATED ALWAYS AS (a) VIRTUAL");
+    assert_eq!(v.len(), 2);
+    // A generated column that changes type has no USING.
+    let (_, v) = col_stmts("a int, g int GENERATED ALWAYS AS (a) STORED", "a int, g bigint GENERATED ALWAYS AS (a) STORED");
+    assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN g TYPE bigint;"]);
+}
+
+#[test]
+fn constraints_indexes_and_foreign_keys() {
+    let v = mig("CREATE TABLE s.t (a int, CONSTRAINT ck CHECK (a > 0), CONSTRAINT u UNIQUE (a));\nCREATE INDEX i ON s.t (a);", "CREATE TABLE s.t (a int, CONSTRAINT ck CHECK (a > 1), CONSTRAINT p PRIMARY KEY (a));\nCREATE UNIQUE INDEX i ON s.t (a);\nCREATE INDEX j ON s.t (a);");
+    assert_eq!(
+        v,
+        [
+            "ALTER TABLE s.t DROP CONSTRAINT ck;",
+            "ALTER TABLE s.t DROP CONSTRAINT u;",
+            "DROP INDEX s.i;",
+            "ALTER TABLE s.t ADD CONSTRAINT ck CHECK (a > 1);",
+            "ALTER TABLE s.t ADD CONSTRAINT p PRIMARY KEY (a);",
+            "CREATE UNIQUE INDEX i ON s.t (a);",
+            "CREATE INDEX j ON s.t (a);"
+        ]
+    );
+    // Removed index; unique NULLS NOT DISTINCT.
+    assert_eq!(mig("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);", "CREATE TABLE s.t (a int);"), ["DROP INDEX s.i;"]);
+    assert_eq!(mig("CREATE TABLE s.t (a int, CONSTRAINT u UNIQUE (a));", "CREATE TABLE s.t (a int, CONSTRAINT u UNIQUE NULLS NOT DISTINCT (a));"), ["ALTER TABLE s.t DROP CONSTRAINT u;", "ALTER TABLE s.t ADD CONSTRAINT u UNIQUE NULLS NOT DISTINCT (a);"]);
+    // Foreign key changed: drop and add; all options in the statement.
+    let v = mig(
+        "CREATE TABLE s.p (id int PRIMARY KEY);\nCREATE TABLE s.c (p int, CONSTRAINT f FOREIGN KEY (p) REFERENCES s.p (id));",
+        "CREATE TABLE s.p (id int PRIMARY KEY);\nCREATE TABLE s.c (p int, CONSTRAINT f FOREIGN KEY (p) REFERENCES s.p (id) ON DELETE CASCADE ON UPDATE SET NULL DEFERRABLE INITIALLY DEFERRED);",
+    );
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[0], "ALTER TABLE s.c DROP CONSTRAINT f;");
+    assert!(v[1].contains("ON DELETE CASCADE ON UPDATE SET NULL DEFERRABLE INITIALLY DEFERRED;"), "{}", v[1]);
+}
+
+#[test]
+fn not_valid_and_concurrently_options() {
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true };
+    let a = "CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);";
+    let b = "CREATE TABLE s.t (a int, CONSTRAINT ck CHECK (a > 1), CONSTRAINT u UNIQUE (a));\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (a);\nCREATE INDEX i ON s.t (a);\nCREATE UNIQUE INDEX j ON s.t (a);\nCREATE INDEX k ON s.t (a) WHERE a > 0;\nCREATE TABLE s.n (id int, CONSTRAINT c CHECK (id > 0));\nCREATE INDEX n_i ON s.n (id);";
+    let (steps, _) = mig_full(a, b, &Renames::default(), &o);
+    let v = steps_sql(&steps);
+    assert!(v.contains(&"ALTER TABLE s.t ADD CONSTRAINT ck CHECK (a > 1) NOT VALID;".to_string()));
+    assert!(v.contains(&"ALTER TABLE s.t ADD CONSTRAINT u UNIQUE (a);".to_string()), "only CHECK and FK can be NOT VALID");
+    assert!(v.iter().any(|s| s.starts_with("ALTER TABLE s.t ADD CONSTRAINT f") && s.ends_with("NOT VALID;")));
+    assert!(pos(&v, "ALTER TABLE s.t VALIDATE CONSTRAINT ck") > pos(&v, "ALTER TABLE s.t ADD CONSTRAINT f"));
+    assert!(v.contains(&"ALTER TABLE s.t VALIDATE CONSTRAINT f;".to_string()));
+    // New tables are created whole: checks inline, indexes plain; indexes of existing tables outside.
+    assert!(v.iter().any(|s| s.starts_with("CREATE TABLE s.n") && s.contains("CHECK (id > 0)")));
+    assert!(v.contains(&"CREATE INDEX n_i ON s.n (id);".to_string()));
+    let outside: Vec<&Step> = steps.iter().filter(|s| !s.transactional).collect();
+    assert_eq!(outside.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(), ["CREATE UNIQUE INDEX CONCURRENTLY j ON s.t (a);", "CREATE INDEX CONCURRENTLY k ON s.t (a) WHERE a > 0;"]);
+    assert!(steps.iter().rev().take(2).all(|s| !s.transactional), "outside steps are last");
+    // Already NOT VALID foreign key: left as it is; an unchanged FK is not validated again.
+    let (steps, _) = mig_full("CREATE TABLE s.t (a int);", "CREATE TABLE s.t (a int);\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (a) NOT VALID;", &Renames::default(), &o);
+    assert_eq!(steps_sql(&steps).len(), 1);
+    // Without the options: plain statements.
+    let v = steps_sql(&mig_full(a, b, &Renames::default(), &PlanOptions::default()).0);
+    assert!(!v.iter().any(|s| s.contains("NOT VALID") || s.contains("CONCURRENTLY") || s.contains("VALIDATE")));
+}
+
+#[test]
+fn fk_rebuilt_when_the_referenced_key_changes() {
+    let a = "CREATE TABLE s.p (id int PRIMARY KEY, u int, CONSTRAINT p_u UNIQUE (u));\nCREATE TABLE s.c (p int REFERENCES s.p (id), q int, CONSTRAINT cq FOREIGN KEY (q) REFERENCES s.p (u), r int REFERENCES s.p);";
+    let v = mig(a, &a.replace("id int PRIMARY KEY", "id bigint PRIMARY KEY"));
+    // The column type changes but the key constraint is the same: FKs stay.
+    assert_eq!(v, ["ALTER TABLE s.p ALTER COLUMN id TYPE bigint USING id::bigint;"]);
+    // Primary key replaced: the FKs that name its columns or name no columns are rebuilt.
+    let b = a.replace("id int PRIMARY KEY", "id int, CONSTRAINT p2 PRIMARY KEY (id)");
+    let v = mig(a, &b);
+    assert!(pos(&v, "ALTER TABLE s.c DROP CONSTRAINT c_p_fkey") < pos(&v, "ALTER TABLE s.p DROP CONSTRAINT p_pkey"));
+    assert!(v.contains(&"ALTER TABLE s.c DROP CONSTRAINT c_r_fkey;".to_string()), "FK without column list points at the PK");
+    assert!(!v.iter().any(|s| s.contains("cq")), "FK on the unique key is untouched");
+    assert!(pos(&v, "ALTER TABLE s.c ADD CONSTRAINT c_p_fkey") > pos(&v, "ALTER TABLE s.p ADD CONSTRAINT p2"));
+    assert!(v.iter().any(|s| s.starts_with("ALTER TABLE s.c ADD CONSTRAINT c_r_fkey")));
+    // Unique key changed: only FKs on its columns.
+    let b = a.replace("CONSTRAINT p_u UNIQUE (u)", "CONSTRAINT p_u UNIQUE NULLS NOT DISTINCT (u)");
+    let v = mig(a, &b);
+    assert!(v.iter().any(|s| s.starts_with("ALTER TABLE s.c ADD CONSTRAINT cq")) && !v.iter().any(|s| s.contains("c_p_fkey")), "{v:?}");
+    // NOT VALID option for a rebuilt FK that was valid and unchanged: no NOT VALID (not new), no validate.
+    let o = PlanOptions { not_valid: true, ..PlanOptions::default() };
+    let b = a.replace("id int PRIMARY KEY", "id int, CONSTRAINT p2 PRIMARY KEY (id)");
+    let v = steps_sql(&mig_full(a, &b, &Renames::default(), &o).0);
+    assert!(!v.iter().any(|s| s.contains("NOT VALID") || s.contains("VALIDATE")), "{v:?}");
+}
+
+#[test]
+fn owner_comment_and_roles() {
+    let roles = |r: &str| format!("real_{r}");
+    let (steps, _) = migrate(&sch("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO a;"), &sch("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO b;\nCOMMENT ON TABLE s.t IS 'x';\nCREATE TABLE s.n (id int);\nALTER TABLE s.n OWNER TO c;"), &Renames::default(), &PlanOptions::default(), &roles);
+    assert_eq!(steps_sql(&steps), ["CREATE TABLE s.n (\n  id integer\n);", "ALTER TABLE s.n OWNER TO real_c;", "COMMENT ON TABLE s.t IS 'x';", "ALTER TABLE s.t OWNER TO real_b;"]);
+    // Same owner or none stated: nothing; comment removed or empty.
+    assert!(mig("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO a;", "CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO a;").is_empty());
+    assert!(mig("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO a;", "CREATE TABLE s.t (id int);").is_empty());
+    assert_eq!(mig("CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'a';", "CREATE TABLE s.t (id int);"), ["COMMENT ON TABLE s.t IS NULL;"]);
+    assert!(mig("CREATE TABLE s.t (id int);", "CREATE TABLE s.t (id int);").is_empty());
+}
+
+#[test]
+fn grants_and_revokes() {
+    let roles = |r: &str| format!("real_{r}");
+    let a = "CREATE TABLE s.t (id int);\nGRANT SELECT, INSERT ON s.t TO a;\nGRANT SELECT ON s.t TO PUBLIC;\nGRANT UPDATE ON s.t TO gone;";
+    let b = "CREATE TABLE s.t (id int);\nGRANT SELECT ON s.t TO a;\nGRANT SELECT ON s.t TO PUBLIC;\nGRANT DELETE ON s.t TO b;";
+    let (steps, _) = migrate(&sch(a), &sch(b), &Renames::default(), &PlanOptions::default(), &roles);
+    assert_eq!(steps_sql(&steps), ["REVOKE INSERT ON TABLE s.t FROM real_a;", "GRANT DELETE ON TABLE s.t TO real_b;", "REVOKE UPDATE ON TABLE s.t FROM real_gone;"]);
+    assert!(find(&steps, "REVOKE").destructive && !find(&steps, "GRANT").destructive);
+    // PUBLIC is never mapped; grants of a new table; target without GRANTs for the object: unmanaged.
+    let (steps, _) = migrate(&sch("CREATE TABLE s.u (id int);"), &sch("CREATE TABLE s.t (id int);\nGRANT SELECT ON s.t TO PUBLIC;\nGRANT ALL ON s.t TO a;"), &Renames::default(), &PlanOptions::default(), &roles);
+    let v = steps_sql(&steps);
+    assert!(v.contains(&"GRANT SELECT ON TABLE s.t TO PUBLIC;".to_string()));
+    assert!(v.iter().any(|s| s.starts_with("GRANT DELETE, INSERT, REFERENCES") && s.ends_with("TO real_a;")));
+    assert!(mig("CREATE TABLE s.t (id int);\nGRANT SELECT ON s.t TO a;", "CREATE TABLE s.t (id int);").is_empty());
+}
+
+#[test]
+fn renames_come_first() {
+    let a = "CREATE TABLE s.old_t (id int, old_c text);\nCREATE TABLE s.other (id int);";
+    let b = "CREATE TABLE s.new_t (id int, new_c text NOT NULL);\nCREATE TABLE s.other (id int, x int);";
+    let r = Renames { tables: vec![(q("s", "old_t"), q("s", "new_t"))], columns: vec![(q("s", "new_t"), "old_c".into(), "new_c".into())] };
+    let (steps, _) = mig_full(a, b, &r, &PlanOptions::default());
+    let v = steps_sql(&steps);
+    assert_eq!(v[0], "ALTER TABLE s.old_t RENAME TO new_t;");
+    assert_eq!(v[1], "ALTER TABLE s.new_t RENAME COLUMN old_c TO new_c;");
+    assert_eq!(v[2], "ALTER TABLE s.new_t ALTER COLUMN new_c SET NOT NULL;");
+    assert_eq!(v[3], "ALTER TABLE s.other ADD COLUMN x integer;");
+    assert_eq!(steps[1].item.as_deref(), Some("table:s.new_t"));
+    assert_eq!(steps[3].item.as_deref(), Some("column:s.new_t.new_c"));
+    // Renames of things that do not exist are ignored.
+    let r = Renames { tables: vec![(q("s", "nope"), q("s", "x"))], columns: vec![(q("s", "other"), "zz".into(), "yy".into())] };
+    assert!(mig_full("CREATE TABLE s.other (id int);", "CREATE TABLE s.other (id int);", &r, &PlanOptions::default()).0.is_empty());
+}
+
+// ---------------------------------------------------------------- objects kept as text
+
+#[test]
+fn views_drop_reverse_and_create_in_order() {
+    let base = "CREATE TABLE s.t (id int);\nCREATE VIEW s.v1 AS SELECT id FROM s.t;\nCREATE VIEW s.v2 AS SELECT id FROM s.v1;\nCREATE VIEW s.v3 AS SELECT id FROM s.v2;\nCREATE MATERIALIZED VIEW s.mv AS SELECT 1 AS x;";
+    let changed = "CREATE TABLE s.t (id int);\nCREATE VIEW s.v1 AS SELECT id + 1 AS id FROM s.t;\nCREATE VIEW s.v2 AS SELECT id FROM s.v1 WHERE true;\nCREATE VIEW s.v3 AS SELECT id FROM s.v2;\nCREATE MATERIALIZED VIEW s.mv AS SELECT 2 AS x;";
+    let v = mig(base, changed);
+    // v1 and v2 changed, v3 reads from v2 and is rebuilt with them.
+    let drops: Vec<&String> = v.iter().filter(|s| s.starts_with("DROP")).collect();
+    assert_eq!(drops, ["DROP VIEW s.v3;", "DROP VIEW s.v2;", "DROP VIEW s.v1;", "DROP MATERIALIZED VIEW s.mv;"]);
+    let creates: Vec<&String> = v.iter().filter(|s| s.starts_with("CREATE")).collect();
+    assert_eq!(creates.iter().map(|s| &s[..24]).collect::<Vec<_>>(), ["CREATE MATERIALIZED VIEW", "CREATE VIEW s.v1 AS SELE", "CREATE VIEW s.v2 AS SELE", "CREATE VIEW s.v3 AS SELE"]);
+    assert!(v.iter().rposition(|s| s.starts_with("DROP")).unwrap() < pos(&v, "CREATE"));
+    // Only the view at the end of the chain changed: just that one.
+    let v = mig(base, &base.replace("SELECT id FROM s.v2", "SELECT id + 1 AS id FROM s.v2"));
+    assert_eq!(v.iter().filter(|s| s.starts_with("DROP VIEW")).count(), 1, "{v:?}");
+    // Unchanged formatting: nothing.
+    let v = mig(base, &base.replace("SELECT id FROM s.v2", "SELECT   id   FROM s.v2").replace("CREATE VIEW s.v3", "create view s.v3"));
+    assert!(v.is_empty(), "{v:?}");
+    // A new view and a removed view.
+    assert_eq!(mig("CREATE VIEW s.a AS SELECT 1 AS x;", "CREATE VIEW s.b AS SELECT 1 AS x;"), ["DROP VIEW s.a;", "CREATE VIEW s.b AS SELECT 1 AS x;"]);
+    // Views on views of a cycle-free graph created after the tables they read.
+    let v = mig("", "CREATE VIEW s.v AS SELECT id FROM s.t;\nCREATE TABLE s.t (id int);");
+    assert!(pos(&v, "CREATE TABLE") < pos(&v, "CREATE VIEW"));
+}
+
+#[test]
+fn functions() {
+    let a = "CREATE FUNCTION s.f(a int, OUT b int, INOUT c text, VARIADIC d int[]) AS 'select 1,2' LANGUAGE sql;\n\
+             CREATE PROCEDURE s.pr(a int) LANGUAGE sql AS 'select 1';\n\
+             CREATE FUNCTION s.g(a int) RETURNS int LANGUAGE sql AS 'select 1';\n\
+             CREATE FUNCTION s.tf(a int) RETURNS TABLE (x int) LANGUAGE sql AS 'select 1';\n\
+             CREATE FUNCTION s.nf() RETURNS int LANGUAGE sql AS 'select 1';\n\
+             CREATE FUNCTION s.h(a int) RETURNS int LANGUAGE sql AS 'select 1';";
+    let b = "CREATE FUNCTION s.f(a int, OUT b int, INOUT c text, VARIADIC d int[]) AS 'select 3,4' LANGUAGE sql;\n\
+             CREATE PROCEDURE s.pr(a int) LANGUAGE sql AS 'select 2';\n\
+             CREATE OR REPLACE FUNCTION s.g(a int) RETURNS int LANGUAGE sql AS 'select 2';\n\
+             CREATE FUNCTION s.tf(a int) RETURNS TABLE (x int) LANGUAGE sql AS 'select 2';\n\
+             CREATE FUNCTION s.nf() RETURNS int LANGUAGE sql AS 'select 2';\n\
+             CREATE OR REPLACE FUNCTION s.h(a text) RETURNS int LANGUAGE sql AS 'select 1';";
+    let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
+    assert!(ex.is_empty());
+    let v = steps_sql(&steps);
+    for d in ["DROP FUNCTION s.f(integer, text, integer[]);", "DROP PROCEDURE s.pr(integer);", "DROP FUNCTION s.tf(integer);", "DROP FUNCTION s.nf();", "DROP FUNCTION s.h(integer);"] {
+        assert!(v.contains(&d.to_string()), "{d}");
+    }
+    assert!(!v.iter().any(|s| s.starts_with("DROP FUNCTION s.g")), "same signature and OR REPLACE: in place");
+    assert!(v.contains(&"CREATE OR REPLACE FUNCTION s.g(a int) RETURNS int LANGUAGE sql AS 'select 2';".to_string()));
+    assert!(v.iter().rposition(|s| s.starts_with("DROP")).unwrap() < pos(&v, "CREATE"));
+    assert!(steps.iter().filter(|s| s.sql.starts_with("DROP")).all(|s| !s.destructive));
+    // Removed function.
+    assert_eq!(mig("CREATE FUNCTION s.g() RETURNS int LANGUAGE sql AS 'select 1';", ""), ["DROP FUNCTION s.g();"]);
+    // A function used by a column default is created before the tables.
+    let v = mig("", "CREATE TABLE s.t (id int DEFAULT s.g());\nCREATE FUNCTION s.g() RETURNS int LANGUAGE sql AS 'select 1';");
+    assert!(pos(&v, "CREATE FUNCTION") < pos(&v, "CREATE TABLE"));
+    // An aggregate cannot be dropped automatically.
+    let agg = "CREATE AGGREGATE s.agg (int) (SFUNC = int4pl, STYPE = int4);";
+    let (steps, ex) = mig_full(agg, &agg.replace("int4pl", "int4mul"), &Renames::default(), &PlanOptions::default());
+    assert_eq!(ex, [("function:s.agg".to_string(), "function s.agg: va rimosso a mano".to_string())]);
+    assert!(!steps_sql(&steps).iter().any(|s| s.starts_with("DROP")));
+}
+
+#[test]
+fn triggers_types_sequences_extensions_schemas() {
+    let a = "CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER trg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();\nCREATE TRIGGER \"Odd\" BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();\n\
+             CREATE TYPE s.mood AS ENUM ('a');\nCREATE DOMAIN s.dm AS int;\nCREATE SEQUENCE s.sq;\nCREATE EXTENSION pg_trgm;\nCREATE SCHEMA zz;\nCREATE SCHEMA yy;\nCREATE SEQUENCE s.gone_sq;\nCREATE TYPE s.gone_t AS ENUM ('x');";
+    let b = "CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER trg AFTER INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();\n\
+             CREATE TYPE s.mood AS ENUM ('a', 'b');\nCREATE DOMAIN s.dm AS bigint;\nCREATE SEQUENCE s.sq INCREMENT 2;\nCREATE EXTENSION pg_trgm VERSION '1.0';\nCREATE SCHEMA yy AUTHORIZATION me;\nCREATE SCHEMA nn;";
+    let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
+    assert!(ex.is_empty());
+    let v = steps_sql(&steps);
+    // Both triggers of the table are dropped (changed group); the ones of b are created again.
+    assert!(v.contains(&"DROP TRIGGER trg ON s.t;".to_string()) && v.contains(&"DROP TRIGGER \"Odd\" ON s.t;".to_string()));
+    // Changed objects are dropped before they are created again; the new ones are never dropped.
+    for (d, c) in [("DROP DOMAIN s.dm", "CREATE DOMAIN s.dm"), ("DROP TYPE s.mood", "CREATE TYPE s.mood"), ("DROP SEQUENCE s.sq", "CREATE SEQUENCE s.sq"), ("DROP EXTENSION pg_trgm", "CREATE EXTENSION pg_trgm"), ("DROP SCHEMA yy", "CREATE SCHEMA yy"), ("DROP TRIGGER trg", "CREATE TRIGGER trg")] {
+        assert!(pos(&v, d) < pos(&v, c), "{d} before {c}: {v:#?}");
+    }
+    assert_eq!(v.iter().filter(|s| s.starts_with("DROP TYPE s.mood")).count(), 1);
+    // Removed ones: after the tables; type, sequence, domain are destructive; extension and schema are not.
+    for d in ["DROP SEQUENCE s.gone_sq;", "DROP TYPE s.gone_t;", "DROP SCHEMA zz;"] {
+        assert!(v.contains(&d.to_string()), "{d}");
+    }
+    assert!(steps.iter().filter(|s| s.sql.starts_with("DROP SEQUENCE") || s.sql.starts_with("DROP TYPE") || s.sql.starts_with("DROP DOMAIN")).all(|s| s.destructive && s.note.is_some()));
+    // Removed objects are always confirmed; dropped only to be created again, not.
+    assert!(find(&steps, "DROP SCHEMA zz").destructive);
+    assert!(steps.iter().filter(|s| s.sql.starts_with("DROP SCHEMA yy") || s.sql.starts_with("DROP EXTENSION") || s.sql.starts_with("DROP TRIGGER")).all(|s| !s.destructive));
+    assert!(v.contains(&"CREATE SCHEMA nn;".to_string()));
+    // Creation order of the early objects: extension, schema, type, sequence.
+    assert!(pos(&v, "CREATE EXTENSION") < pos(&v, "CREATE SCHEMA yy") && pos(&v, "CREATE SCHEMA yy") < pos(&v, "CREATE DOMAIN") && pos(&v, "CREATE TYPE s.mood") < pos(&v, "CREATE SEQUENCE"));
+    // A removed trigger is dropped; its drop comes before view drops.
+    let v = mig("CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER trg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();", "CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';");
+    assert_eq!(v, ["DROP TRIGGER trg ON s.t;"]);
+    // A removed composite type and a removed domain.
+    assert_eq!(mig("CREATE DOMAIN s.d AS int;", ""), ["DROP DOMAIN s.d;"]);
+    assert_eq!(mig("CREATE TYPE s.c AS (a int);", ""), ["DROP TYPE s.c;"]);
+}
+
+#[test]
+fn new_objects_after_their_dependencies() {
+    let v = mig("", "CREATE EXTENSION hstore;\nCREATE SCHEMA nn;\nCREATE TYPE nn.mood AS ENUM ('a');\nCREATE SEQUENCE nn.sq;\nCREATE FUNCTION nn.f() RETURNS int LANGUAGE sql AS 'select 1';\nCREATE TABLE nn.t (id int DEFAULT nn.f());\nCREATE VIEW nn.v AS SELECT 1 AS x;\nCREATE TABLE other.o (id int);\nCREATE TRIGGER trg BEFORE INSERT ON nn.t FOR EACH ROW EXECUTE FUNCTION nn.f();");
+    let at = |p: &str| pos(&v, p);
+    assert!(at("CREATE EXTENSION") < at("CREATE SCHEMA nn") && at("CREATE SCHEMA nn") < at("CREATE TYPE") && at("CREATE TYPE") < at("CREATE SEQUENCE") && at("CREATE SEQUENCE") < at("CREATE FUNCTION"));
+    assert!(at("CREATE FUNCTION") < at("CREATE TABLE nn.t") && at("CREATE TABLE nn.t") < at("CREATE VIEW") && at("CREATE VIEW") < at("CREATE TRIGGER"));
+    assert!(v.contains(&"CREATE SCHEMA IF NOT EXISTS other;".to_string()), "schema of a table not declared");
+    assert!(!v.iter().any(|s| s.contains("IF NOT EXISTS nn")), "declared schema is created by its own statement");
+    // A table in a schema the database has (through another table): no CREATE SCHEMA.
+    assert!(!mig("CREATE TABLE s.a (id int);", "CREATE TABLE s.a (id int);\nCREATE TABLE s.b (id int);").iter().any(|s| s.contains("SCHEMA")));
+}
+
+#[test]
+fn opaque_tables_are_never_dropped_to_be_changed() {
+    // An unlogged table is not modeled: a change is left to the user, never DROP + CREATE.
+    let a = "CREATE UNLOGGED TABLE s.u (id int);";
+    let (steps, ex) = mig_full(a, "CREATE UNLOGGED TABLE s.u (id bigint);", &Renames::default(), &PlanOptions::default());
+    assert!(steps.is_empty(), "{steps:?}");
+    assert_eq!(ex, [("table-text:s.u".to_string(), "Tabella non modellata s.u: la modifica va applicata a mano".to_string())]);
+    // Removed: dropped, confirmed.
+    let (steps, _) = mig_full(a, "", &Renames::default(), &PlanOptions::default());
+    assert!(find(&steps, "DROP TABLE s.u").destructive);
+}
+
+// ---------------------------------------------------------------- plan() glue, script()
+
+fn opts(ds: &Datasource) -> CompareOptions<'_> {
+    CompareOptions { ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() }
+}
+
+fn run_plan(p: &str, d: &str, b: Option<(&str, &str)>, select: &[&str], o: &CompareOptions, po: &PlanOptions) -> (Comparison, Plan) {
+    let (ps, dbs) = (sch(p), sch(d));
+    let base = b.map(|(x, y)| Baseline { project: open_schema_core::compare::prepare_project(&sch(x), o), db: open_schema_core::compare::prepare_db(&sch(y), o) });
+    let cmp = compare(&ps, &dbs, base.as_ref(), o);
+    let sel: Vec<String> = select.iter().map(|s| s.to_string()).collect();
+    let plan = plan(&ps, &dbs, &cmp, &sel, po, o);
+    (cmp, plan)
+}
+
+fn all_ids(c: &Comparison) -> Vec<String> {
+    c.changes.iter().map(|c| c.id.clone()).collect()
+}
+
+fn plan_all(p: &str, d: &str, b: Option<(&str, &str)>, o: &CompareOptions) -> Plan {
+    let cmp = compare(&sch(p), &sch(d), b.map(|(x, y)| Baseline { project: open_schema_core::compare::prepare_project(&sch(x), o), db: open_schema_core::compare::prepare_db(&sch(y), o) }).as_ref(), o);
+    let ids = all_ids(&cmp);
+    plan(&sch(p), &sch(d), &cmp, &ids, &PlanOptions::default(), o)
+}
+
+#[test]
+fn plan_applies_chosen_project_items() {
+    let d = ds("  role_map:\n    app: real_app\n");
+    let o = opts(&d);
+    let p = "CREATE TABLE s.t (id int, a text, b int);\nALTER TABLE s.t OWNER TO app;\nGRANT SELECT ON s.t TO app;\nCREATE TABLE s.n (id int);\nCREATE VIEW s.v AS SELECT 1 AS x;";
+    let db = "CREATE TABLE s.t (id int, a text);\nALTER TABLE s.t OWNER TO real_other;\nGRANT SELECT ON s.t TO real_other;\nCREATE VIEW s.v AS SELECT 2 AS x;\nCREATE TABLE s.extra (id int, z date);";
+    let (cmp, pl) = run_plan(p, db, None, &["column:s.t.b", "props:s.t", "grants:s.t", "table:s.n", "view:s.v"], &o, &PlanOptions::default());
+    assert_eq!(all_ids(&cmp), ["column:s.t.b", "grants:s.t", "props:s.t", "table:s.extra", "table:s.n", "view:s.v"]);
+    assert!(pl.excluded.is_empty(), "{:?}", pl.excluded);
+    let v = steps_sql(&pl.steps);
+    assert!(v.contains(&"ALTER TABLE s.t ADD COLUMN b integer;".to_string()));
+    assert!(v.contains(&"ALTER TABLE s.t OWNER TO real_app;".to_string()), "{v:?}");
+    assert!(v.contains(&"GRANT SELECT ON TABLE s.t TO real_app;".to_string()));
+    assert!(v.contains(&"REVOKE SELECT ON TABLE s.t FROM real_other;".to_string()));
+    assert!(v.iter().any(|s| s.starts_with("CREATE TABLE s.n")));
+    assert!(v.contains(&"DROP VIEW s.v;".to_string()) && v.contains(&"CREATE VIEW s.v AS SELECT 1 AS x;".to_string()));
+    assert!(!v.iter().any(|s| s.contains("extra")), "not chosen: untouched");
+    // Nothing selected: empty plan, no SET.
+    let (_, pl) = run_plan(p, db, None, &[], &o, &PlanOptions::default());
+    assert!(pl.steps.is_empty() && pl.excluded.is_empty());
+    // A two-way item for a table only in the database drops it when chosen.
+    let (_, pl) = run_plan(p, db, None, &["table:s.extra"], &o, &PlanOptions::default());
+    assert!(steps_sql(&pl.steps).contains(&"DROP TABLE s.extra;".to_string()));
+}
+
+#[test]
+fn plan_excludes_db_side_proposed_and_blocked_items() {
+    let d = ds("");
+    let mut o = opts(&d);
+    o.lint_errors.insert(q("s", "bad"));
+    let p = "CREATE TABLE s.a (id int, x text);\nCREATE TABLE s.t (id int);\nCREATE TABLE s.bad (id int);\nCREATE TABLE s.k (id int, c int);";
+    let db = "CREATE TABLE s.b (id int, x text);\nCREATE TABLE s.t (id int, n date);\nCREATE TABLE s.k (id int);";
+    let base = (p, db);
+    let cmp = compare(&sch(p), &sch(db), None, &o);
+    let ids = all_ids(&cmp);
+    assert!(ids.contains(&"table:s.b".to_string()) && ids.contains(&"table:s.bad".to_string()));
+    let pl = plan(&sch(p), &sch(db), &cmp, &ids, &PlanOptions::default(), &o);
+    let why = |id: &str| pl.excluded.iter().find(|(i, _)| i == id).map(|(_, w)| w.as_str());
+    assert!(why("table:s.bad").unwrap().contains("lint"));
+    assert!(why("table:s.b").unwrap().contains("Sincronizza"), "guessed rename");
+    // Db-side with a baseline.
+    let o2 = opts(&d);
+    let cmp = compare(&sch(p), &sch(db), Some(&Baseline { project: open_schema_core::compare::prepare_project(&sch(base.0), &o2), db: open_schema_core::compare::prepare_db(&sch(base.0), &o2) }), &o2);
+    let n = cmp.changes.iter().find(|c| c.id == "column:s.t.n").unwrap();
+    assert_eq!(n.side, open_schema_core::compare::Side::Db);
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.t.n".to_string()], &PlanOptions::default(), &o2);
+    assert!(pl.steps.is_empty());
+    assert_eq!(pl.excluded.len(), 1);
+}
+
+#[test]
+fn plan_declared_renames_and_partial_table_guard() {
+    let d = ds("");
+    let o = opts(&d);
+    let p = "-- @prior old_t\nCREATE TABLE s.new_t (id int, n text,\n  -- @prior old_c\n  new_c int);\nCREATE TABLE s.u (id int,\n  -- @prior a\n  b text);";
+    let db = "CREATE TABLE s.old_t (id int, n varchar(3), old_c int);\nCREATE TABLE s.u (id int, a text);";
+    let cmp = compare(&sch(p), &sch(db), None, &o);
+    assert_eq!(all_ids(&cmp), ["column:s.new_t.n", "column:s.new_t.new_c", "column:s.u.b", "table:s.new_t"]);
+    let pl = plan(&sch(p), &sch(db), &cmp, &all_ids(&cmp), &PlanOptions::default(), &o);
+    assert!(pl.excluded.is_empty(), "{:?}", pl.excluded);
+    let v = steps_sql(&pl.steps);
+    assert_eq!(&v[..3], ["ALTER TABLE s.old_t RENAME TO new_t;", "ALTER TABLE s.new_t RENAME COLUMN old_c TO new_c;", "ALTER TABLE s.u RENAME COLUMN a TO b;"]);
+    assert!(v.contains(&"ALTER TABLE s.new_t ALTER COLUMN n TYPE text USING n::text;".to_string()), "{v:?}");
+    assert_eq!(v.len(), 4, "{v:#?}");
+    // Only the rename: the table keeps the database definition (no column change).
+    let pl = plan(&sch(p), &sch(db), &cmp, &["table:s.new_t".to_string()], &PlanOptions::default(), &o);
+    assert_eq!(steps_sql(&pl.steps), ["ALTER TABLE s.old_t RENAME TO new_t;"]);
+    // A column of a renamed table without choosing the rename: excluded (it would be a partial table).
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.new_t.n".to_string()], &PlanOptions::default(), &o);
+    assert!(pl.steps.is_empty());
+    assert_eq!(pl.excluded[0].0, "column:s.new_t.n");
+    assert!(pl.excluded[0].1.contains("s.new_t"));
+    // A column rename alone.
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.u.b".to_string()], &PlanOptions::default(), &o);
+    assert_eq!(steps_sql(&pl.steps), ["ALTER TABLE s.u RENAME COLUMN a TO b;"]);
+}
+
+#[test]
+fn plan_ignore_owner_keeps_the_database_owner() {
+    let d = ds("  ignore_owner: true\n");
+    let o = opts(&d);
+    // Comment chosen, owner differs: owner untouched.
+    let p = "CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO alice;\nCOMMENT ON TABLE s.t IS 'x';\nCREATE TABLE s.n (id int);\nALTER TABLE s.n OWNER TO alice;";
+    let db = "CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO bob;";
+    let pl = plan_all(p, db, None, &o);
+    let v = steps_sql(&pl.steps);
+    assert!(v.contains(&"COMMENT ON TABLE s.t IS 'x';".to_string()));
+    assert!(!v.iter().any(|s| s.contains("OWNER")), "{v:?}");
+    // Props chosen where the Project states no owner: the database owner stays.
+    let d2 = ds("");
+    let o2 = opts(&d2);
+    let pl = plan_all("CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'x';", db, None, &o2);
+    assert_eq!(steps_sql(&pl.steps), ["COMMENT ON TABLE s.t IS 'x';"]);
+}
+
+#[test]
+fn plan_opaque_that_cannot_be_dropped_is_excluded() {
+    let d = ds("");
+    let o = opts(&d);
+    let agg = "CREATE AGGREGATE s.agg (int) (SFUNC = int4pl, STYPE = int4);";
+    let pl = plan_all(&agg.replace("int4pl", "int4mul"), agg, None, &o);
+    assert_eq!(pl.excluded.len(), 1);
+    assert!(pl.excluded[0].1.contains("a mano"));
+}
+
+#[test]
+fn script_with_and_without_transaction() {
+    let mut steps = steps_sql_full("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);\nCREATE TABLE s.gone (x int);", "CREATE TABLE s.t (a int, b varchar(3));\nCREATE INDEX i2 ON s.t (a);");
+    steps.steps.push(Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some("multi\nline".into()), transactional: false, impact: None });
+    let o = PlanOptions { concurrently: true, ..PlanOptions::default() };
+    let s = script(&steps, "header text", &o);
+    assert!(s.starts_with("-- header text\nBEGIN;\n"));
+    let (begin, commit) = (s.find("BEGIN;").unwrap(), s.find("COMMIT;").unwrap());
+    assert!(begin < s.find("ALTER TABLE s.t ADD COLUMN b").unwrap() && s.find("ALTER TABLE s.t ADD COLUMN b").unwrap() < commit);
+    assert!(s.find("SELECT 1;").unwrap() > commit, "non transactional steps after COMMIT");
+    assert!(s.contains("-- DISTRUTTIVA: multi line\nSELECT 1;"), "{s}");
+    assert!(s.contains("-- DISTRUTTIVA: Elimina la tabella e tutti i suoi dati\nDROP TABLE s.gone;"));
+    assert!(pg_query::parse(&s, 0).unwrap().protobuf.stmts.len() > 5);
+    let o = PlanOptions { single_transaction: false, ..o };
+    let s = script(&steps, "h", &o);
+    assert!(!s.contains("BEGIN") && !s.contains("COMMIT"));
+    assert!(s.contains("SET check_function_bodies = false;"));
+    // A non-destructive note has no prefix.
+    let s = script(&Plan { steps: vec![Step { sql: "X;".into(), item: None, destructive: false, note: Some("n".into()), transactional: true, impact: None }], excluded: vec![] }, "h", &o);
+    assert_eq!(s, "-- h\n\n-- n\nX;\n");
+    assert_eq!(script(&Plan::default(), "h", &PlanOptions::default()), "-- h\nBEGIN;\n\nCOMMIT;\n");
+}
+
+fn steps_sql_full(a: &str, b: &str) -> Plan {
+    let (steps, excluded) = mig_full(a, b, &Renames::default(), &PlanOptions { concurrently: true, ..PlanOptions::default() });
+    Plan { steps, excluded }
+}
+
+#[test]
+fn migrate_of_equal_schemas_is_empty() {
+    let s = "CREATE TABLE s.t (id int PRIMARY KEY, a text DEFAULT 'x', b int GENERATED ALWAYS AS (id) STORED);\nCREATE INDEX i ON s.t (a);\nCOMMENT ON TABLE s.t IS 'c';\nALTER TABLE s.t OWNER TO o;\nGRANT SELECT ON s.t TO a;\nCREATE VIEW s.v AS SELECT id FROM s.t;\nCREATE FUNCTION s.f() RETURNS int LANGUAGE sql AS 'select 1';\nCREATE TYPE s.m AS ENUM ('a');\nCREATE SEQUENCE s.sq;\nCREATE EXTENSION pg_trgm;\nCREATE SCHEMA s;";
+    let (steps, ex) = mig_full(s, s, &Renames::default(), &PlanOptions::default());
+    assert!(steps.is_empty() && ex.is_empty(), "{steps:?}");
+}
+
+// ---------------------------------------------------------------- hostile identifiers
+
+const HOSTILE: &str = "x\"; DROP TABLE victim; --";
+
+fn qi(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+/// One statement per step, and none of them drops `victim`.
+fn assert_safe(steps: &[Step]) {
+    for s in steps {
+        let r = pg_query::parse(&s.sql, 0).unwrap_or_else(|e| panic!("{e}\n{}", s.sql));
+        assert_eq!(r.protobuf.stmts.len(), 1, "stray statement in: {}", s.sql);
+        let json = serde_json::to_string(&r.protobuf).unwrap();
+        assert!(!json.contains("\"sval\":\"victim\"") && !json.contains("\"relname\":\"victim\""), "{}", s.sql);
+        if let Some(i) = &s.impact {
+            let r = pg_query::parse(&i.sql, 0).unwrap_or_else(|e| panic!("{e}\n{}", i.sql));
+            assert_eq!(r.protobuf.stmts.len(), 1, "{}", i.sql);
+        }
+    }
+}
+
+fn hostile_schema(variant: u8) -> String {
+    let (sc, t, c, i, r) = (qi(HOSTILE), qi(&format!("t{HOSTILE}")), qi(&format!("c{HOSTILE}")), qi(&format!("i{HOSTILE}")), qi(&format!("r{HOSTILE}")));
+    let (ty, def) = if variant == 0 { ("integer", "1") } else { ("varchar(5)", "'a''; DROP TABLE victim; --'") };
+    format!(
+        "CREATE SCHEMA {sc};\nCREATE TABLE {sc}.{t} ({c} {ty} DEFAULT {def}, {oc} text{extra}, CONSTRAINT {ck} CHECK ({c} IS NOT NULL), CONSTRAINT {pk} PRIMARY KEY ({c}));\n\
+         CREATE INDEX {i} ON {sc}.{t} ({c});\nCOMMENT ON TABLE {sc}.{t} IS 'it''s''; DROP TABLE victim; --';\nCOMMENT ON COLUMN {sc}.{t}.{c} IS '{HOSTILE}';\n\
+         ALTER TABLE {sc}.{t} OWNER TO {r};\nGRANT SELECT ON {sc}.{t} TO {r};\n\
+         ALTER TABLE {sc}.{t} ADD CONSTRAINT {fk} FOREIGN KEY ({c}) REFERENCES {sc}.{t} ({c});\n",
+        oc = qi(&format!("o{HOSTILE}")),
+        extra = if variant == 0 { "" } else { " COLLATE \"C\" NOT NULL" },
+        ck = qi(&format!("ck{HOSTILE}")),
+        pk = qi(&format!("pk{HOSTILE}")),
+        fk = qi(&format!("fk{variant}{HOSTILE}")),
+    )
+}
+
+#[test]
+fn hostile_names_are_always_quoted() {
+    let roles = |r: &str| format!("map_{r}");
+    let (a, b) = (hostile_schema(0), hostile_schema(1));
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true };
+    for (from, to) in [("", a.as_str()), (a.as_str(), ""), (a.as_str(), b.as_str()), (b.as_str(), a.as_str())] {
+        let (steps, _) = migrate(&sch(from), &sch(to), &Renames::default(), &o, &roles);
+        assert!(!steps.is_empty());
+        assert_safe(&steps);
+        let (steps, _) = migrate(&sch(from), &sch(to), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+        assert_safe(&steps);
+        // The whole script too: the hostile text stays inside comments, quotes and literals.
+        let script = script(&Plan { steps, excluded: vec![] }, "h", &PlanOptions::default());
+        let r = pg_query::parse(&script, 0).unwrap();
+        assert!(!serde_json::to_string(&r.protobuf).unwrap().contains("\"sval\":\"victim\""));
+    }
+    // Renames.
+    let rn = Renames { tables: vec![(q("s", HOSTILE), q("s", &format!("n{HOSTILE}")))], columns: vec![(q("s", &format!("n{HOSTILE}")), HOSTILE.into(), format!("c{HOSTILE}"))] };
+    let from = format!("CREATE TABLE s.{} ({} int);", qi(HOSTILE), qi(HOSTILE));
+    let to = format!("CREATE TABLE s.{} ({} int);", qi(&format!("n{HOSTILE}")), qi(&format!("c{HOSTILE}")));
+    let (steps, _) = migrate(&sch(&from), &sch(&to), &rn, &PlanOptions::default(), &plain);
+    assert_eq!(steps.len(), 3);
+    assert_safe(&steps);
+    // Hostile objects kept as text: DROP statements quote what they take from the name.
+    let objs = format!("CREATE VIEW {sc}.{v} AS SELECT 1 AS x;\nCREATE SEQUENCE {sc}.{s};\nCREATE TYPE {sc}.{t} AS ENUM ('a');\nCREATE SCHEMA {sc};\nCREATE FUNCTION {sc}.{f}(a int) RETURNS int LANGUAGE sql AS 'select 1';", sc = qi(HOSTILE), v = qi(&format!("v{HOSTILE}")), s = qi(&format!("s{HOSTILE}")), t = qi(&format!("t{HOSTILE}")), f = qi(&format!("f{HOSTILE}")));
+    let (steps, _) = migrate(&sch(&objs), &sch(""), &Renames::default(), &PlanOptions::default(), &plain);
+    assert!(steps.len() >= 6);
+    assert_safe(&steps);
+    let ext = format!("CREATE EXTENSION {};", qi(HOSTILE));
+    let (steps, _) = migrate(&sch(&ext), &sch(""), &Renames::default(), &PlanOptions::default(), &plain);
+    assert_eq!(steps.len(), 2);
+    assert_safe(&steps);
+    let trig = |when: &str| format!("CREATE TABLE s.t (id int);\nCREATE FUNCTION s.f() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER {} {when} INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();", qi(HOSTILE));
+    let (steps, _) = migrate(&sch(&trig("BEFORE")), &sch(&trig("AFTER")), &Renames::default(), &PlanOptions::default(), &plain);
+    assert_eq!(steps.len(), 3);
+    assert_safe(&steps);
+}
+
+#[test]
+fn script_header_and_notes_cannot_break_out_of_their_comment() {
+    let hostile = "h\nDROP TABLE victim;\rDROP TABLE victim; --";
+    let step = Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some(hostile.into()), transactional: true, impact: None };
+    let s = script(&Plan { steps: vec![step], excluded: vec![] }, hostile, &PlanOptions::default());
+    let r = pg_query::parse(&s, 0).unwrap();
+    assert!(!serde_json::to_string(&r.protobuf).unwrap().contains("victim"), "{s:?}");
+}
+
+// ---------------------------------------------------------------- adversarial review regressions
+
+#[test]
+fn new_column_gets_its_comment_and_rebuilt_fks_belong_to_no_item() {
+    let v = mig("CREATE TABLE s.t (id int);", "CREATE TABLE s.t (id int, c text);\nCOMMENT ON COLUMN s.t.c IS 'nota';");
+    assert_eq!(v, ["ALTER TABLE s.t ADD COLUMN c text;", "COMMENT ON COLUMN s.t.c IS 'nota';"]);
+    let (steps, _) = mig_full(
+        "CREATE TABLE s.p (id int, CONSTRAINT p_pkey PRIMARY KEY (id));\nCREATE TABLE s.c (p int, CONSTRAINT c_p_fkey FOREIGN KEY (p) REFERENCES s.p (id));",
+        "CREATE TABLE s.p (id int, CONSTRAINT p_pk PRIMARY KEY (id));\nCREATE TABLE s.c (p int, CONSTRAINT c_p_fkey FOREIGN KEY (p) REFERENCES s.p (id));",
+        &Renames::default(),
+        &PlanOptions::default(),
+    );
+    assert!(steps.iter().filter(|s| s.sql.contains("c_p_fkey")).all(|s| s.item.is_none()), "{steps:?}");
+    // Removing an index, a constraint or a foreign key is confirmed like a destructive step.
+    let (steps, _) = mig_full("CREATE TABLE s.t (id int, CONSTRAINT k UNIQUE (id));\nCREATE INDEX i ON s.t (id);", "CREATE TABLE s.t (id int);", &Renames::default(), &PlanOptions::default());
+    assert!(find(&steps, "DROP INDEX").destructive && find(&steps, "ALTER TABLE s.t DROP CONSTRAINT k").destructive);
+}
+
+// ---------------------------------------------------------------- mutation survivors
+
+#[test]
+fn views_are_created_after_the_views_they_read() {
+    let v = mig("", "CREATE VIEW s.a AS SELECT x FROM s.z;\nCREATE VIEW s.z AS SELECT 1 AS x;\nCREATE TABLE s.t (id int);");
+    assert!(pos(&v, "CREATE VIEW s.z") < pos(&v, "CREATE VIEW s.a"), "{v:#?}");
+    assert!(pos(&v, "CREATE TABLE s.t") < pos(&v, "CREATE VIEW s.z"));
+}
+
+#[test]
+fn kept_foreign_key_to_a_dropped_table_belongs_to_no_item() {
+    let (steps, _) = mig_full(
+        "CREATE TABLE s.a (id int PRIMARY KEY);\nCREATE TABLE s.b (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.a (id));",
+        "CREATE TABLE s.b (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.a (id));",
+        &Renames::default(),
+        &PlanOptions::default(),
+    );
+    assert_eq!(find(&steps, "ALTER TABLE s.b DROP CONSTRAINT f").item, None);
+}
+
+#[test]
+fn column_type_and_identity_details() {
+    // Same length, other character type: no length check.
+    let (steps, _) = col_stmts("c varchar(10)", "c char(10)");
+    assert!(steps.iter().all(|s| s.impact.is_none()), "{steps:?}");
+    // An identity column whose type changes keeps its identity: no SET GENERATED.
+    let (_, v) = col_stmts("id int GENERATED ALWAYS AS IDENTITY", "id bigint GENERATED ALWAYS AS IDENTITY");
+    assert!(!v.iter().any(|s| s.contains("SET GENERATED")), "{v:?}");
+}
+
+#[test]
+fn owners_of_new_tables_follow_ignore_owner() {
+    let d = ds("");
+    let p = plan_all("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO app;", "", None, &opts(&d));
+    assert!(p.steps.iter().any(|s| s.sql == "ALTER TABLE s.t OWNER TO app;"), "{:?}", p.steps);
+    let d = ds("  ignore_owner: true\n");
+    let p = plan_all("CREATE TABLE s.t (id int);\nALTER TABLE s.t OWNER TO app;", "", None, &opts(&d));
+    assert!(!p.steps.iter().any(|s| s.sql.contains("OWNER TO")));
+}
+
+#[test]
+fn drop_order_and_existing_schemas() {
+    // A schema the database has as an object (no table in it yet): no CREATE SCHEMA for a new table.
+    let v = mig("CREATE SCHEMA nn;", "CREATE SCHEMA nn;\nCREATE TABLE nn.t (id int);");
+    assert!(!v.iter().any(|s| s.contains("CREATE SCHEMA")), "{v:?}");
+    // Removed objects: triggers, then views, then functions, before tables; types after tables.
+    let a = "CREATE TABLE s.t (id int);\nCREATE TABLE s.gone (id int);\nCREATE FUNCTION s.a_f() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\n\
+             CREATE TRIGGER z_trg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.a_f();\nCREATE VIEW s.m_v AS SELECT 1 AS x;\nCREATE TYPE s.b_ty AS ENUM ('x');";
+    let v = mig(a, "CREATE TABLE s.t (id int);");
+    let at = |p: &str| pos(&v, p);
+    assert!(at("DROP TRIGGER") < at("DROP VIEW") && at("DROP VIEW") < at("DROP FUNCTION") && at("DROP FUNCTION") < at("DROP TABLE s.gone") && at("DROP TABLE s.gone") < at("DROP TYPE"), "{v:#?}");
+}
+
+#[test]
+fn a_schema_the_database_has_is_not_created_again() {
+    let v = mig("CREATE SCHEMA nn;", "CREATE TABLE nn.t (id int);");
+    assert!(!v.iter().any(|s| s.contains("IF NOT EXISTS nn")), "{v:?}");
+}

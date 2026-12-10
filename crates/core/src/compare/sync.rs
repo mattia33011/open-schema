@@ -1,0 +1,332 @@
+//! Sync (database → Project) and baseline updates after Sync and Applica (SPEC §5.2).
+
+use super::{group_kind, rename_column_in, rename_table_in, Baseline, Change, Comparison, ItemKey, Part};
+use crate::model::*;
+use crate::ops::ModelOp;
+use crate::sql::write::{terminate, write_table};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// One item of a schema, as stored in it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartValue {
+    Table(Table),
+    Column(Column),
+    Constraint(Constraint),
+    ForeignKey(ForeignKey),
+    Index(Index),
+    Props { comment: Option<String>, owner: Option<String> },
+    Opaque(Vec<Opaque>),
+}
+
+/// Kind of the statements kept as text an item stands for (`None`: a table part).
+fn object_kind(k: &ItemKey) -> Option<&str> {
+    match &k.part {
+        Part::Grants => Some("grant"),
+        Part::Object { object } => Some(object),
+        _ => None,
+    }
+}
+
+fn matches_object(o: &Opaque, k: &ItemKey, kind: &str) -> bool {
+    o.name.as_ref() == Some(&k.name) && group_kind(&o.kind) == kind
+}
+
+pub fn get_part(s: &Schema, k: &ItemKey) -> Option<PartValue> {
+    if let Some(kind) = object_kind(k) {
+        let v: Vec<Opaque> = s.opaque.iter().filter(|o| matches_object(o, k, kind)).cloned().collect();
+        return (!v.is_empty()).then_some(PartValue::Opaque(v));
+    }
+    let t = s.tables.get(&k.name)?;
+    match &k.part {
+        Part::Column { name } => t.columns.iter().find(|c| &c.name == name).cloned().map(PartValue::Column),
+        Part::Constraint { name } => t.constraints.iter().find(|c| &c.name == name).cloned().map(PartValue::Constraint),
+        Part::ForeignKey { name } => t.foreign_keys.iter().find(|c| &c.name == name).cloned().map(PartValue::ForeignKey),
+        Part::Index { name } => t.indexes.iter().find(|c| &c.name == name).cloned().map(PartValue::Index),
+        Part::Props => Some(PartValue::Props { comment: t.comment.clone(), owner: t.owner.clone() }),
+        _ => Some(PartValue::Table(t.clone())),
+    }
+}
+
+/// Replaces (or with `None` removes) one item. A part of a missing table creates the table empty.
+pub fn set_part(s: &mut Schema, k: &ItemKey, v: Option<PartValue>) {
+    if let Some(kind) = object_kind(k) {
+        s.opaque.retain(|o| !matches_object(o, k, kind));
+        if let Some(PartValue::Opaque(v)) = v {
+            s.opaque.extend(v);
+        }
+        return;
+    }
+    if k.part == Part::Table {
+        match v {
+            Some(PartValue::Table(t)) => s.tables.insert(k.name.clone(), t),
+            _ => s.tables.remove(&k.name),
+        };
+        return;
+    }
+    let t = s.tables.entry(k.name.clone()).or_insert_with(|| Table::new(k.name.clone()));
+    fn put<T>(list: &mut Vec<T>, name: &str, n: impl Fn(&T) -> &str, v: Option<T>) {
+        match (list.iter().position(|x| n(x) == name), v) {
+            (Some(i), Some(v)) => list[i] = v,
+            (Some(i), None) => {
+                list.remove(i);
+            }
+            (None, Some(v)) => list.push(v),
+            (None, None) => {}
+        }
+    }
+    match (&k.part, v) {
+        (Part::Column { name }, v) => put(&mut t.columns, name, |c| &c.name, v.and_then(|v| if let PartValue::Column(c) = v { Some(c) } else { None })),
+        (Part::Constraint { name }, v) => put(&mut t.constraints, name, |c| &c.name, v.and_then(|v| if let PartValue::Constraint(c) = v { Some(c) } else { None })),
+        (Part::ForeignKey { name }, v) => put(&mut t.foreign_keys, name, |c| &c.name, v.and_then(|v| if let PartValue::ForeignKey(c) = v { Some(c) } else { None })),
+        (Part::Index { name }, v) => put(&mut t.indexes, name, |c| &c.name, v.and_then(|v| if let PartValue::Index(c) = v { Some(c) } else { None })),
+        (Part::Props, Some(PartValue::Props { comment, owner })) => {
+            t.comment = comment;
+            t.owner = owner;
+        }
+        (Part::Props, _) => {
+            t.comment = None;
+            t.owner = None;
+        }
+        _ => {}
+    }
+}
+
+/// What the user chose in the Sync screen (change ids).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncChoice {
+    /// Take the database version into the Project.
+    pub import: Vec<String>,
+    /// Conflicts where the Project wins: they move to Applica.
+    pub keep_project: Vec<String>,
+    /// Guessed renames the user says are not renames: import as a removal and an addition.
+    pub split: Vec<String>,
+}
+
+fn chosen<'a>(cmp: &'a Comparison, ids: &[String]) -> Vec<&'a Change> {
+    cmp.changes.iter().filter(|c| ids.contains(&c.id)).collect()
+}
+
+/// Old key of a renamed item.
+fn old_key(c: &Change) -> Option<ItemKey> {
+    // Only tables and columns are renamed.
+    let r = c.rename.as_ref()?;
+    Some(if c.key.part == Part::Table {
+        let (schema, name) = r.from.split_once('.').unwrap_or((&c.key.name.schema, &r.from));
+        ItemKey::new(QName::new(schema, name), Part::Table)
+    } else {
+        ItemKey::new(c.key.name.clone(), Part::Column { name: r.from.clone() })
+    })
+}
+
+/// `s` with the renames declared in the Project (`@prior`) done, as the comparison saw it.
+fn with_declared(s: &Schema, cmp: &Comparison) -> Schema {
+    let mut s = s.clone();
+    let declared = || cmp.changes.iter().filter(|c| c.rename.as_ref().is_some_and(|r| !r.proposed));
+    for (c, old) in declared().filter(|c| c.key.part == Part::Table).filter_map(|c| old_key(c).map(|o| (c, o))) {
+        rename_table_in(&mut s, &old.name, &c.key.name);
+    }
+    for c in declared() {
+        if let (Part::Column { name }, Some(ItemKey { part: Part::Column { name: from }, .. })) = (&c.key.part, old_key(c)) {
+            rename_column_in(&mut s, &c.key.name, &from, name);
+        }
+    }
+    s
+}
+
+/// Copies the annotations of `from` (the Project's version) onto `to` (the database's), part by part.
+fn keep_annotations(to: &mut Table, from: &Table) {
+    to.annotations = from.annotations.clone();
+    for c in &mut to.columns {
+        if let Some(x) = from.columns.iter().find(|x| x.name == c.name) {
+            c.annotations = x.annotations.clone();
+        }
+    }
+    for c in &mut to.constraints {
+        if let Some(x) = from.constraints.iter().find(|x| x.name == c.name) {
+            c.annotations = x.annotations.clone();
+        }
+    }
+    for c in &mut to.foreign_keys {
+        if let Some(x) = from.foreign_keys.iter().find(|x| x.name == c.name) {
+            c.annotations = x.annotations.clone();
+        }
+    }
+    for c in &mut to.indexes {
+        if let Some(x) = from.indexes.iter().find(|x| x.name == c.name) {
+            c.annotations = x.annotations.clone();
+        }
+    }
+}
+
+/// The operations that import the chosen database items into the Project, for one undoable
+/// `Session::apply`. `project` is the Project as loaded (annotations kept); `db` the prepared
+/// database side the comparison used.
+pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice) -> Result<Vec<ModelOp>, String> {
+    let db = &with_declared(db, cmp);
+    let mut ops = vec![];
+    let mut tables: BTreeMap<QName, Option<Table>> = BTreeMap::new();
+    let mut work = project.clone();
+    let mut objects: BTreeMap<ItemKey, (String, String)> = BTreeMap::new();
+    for ch in chosen(cmp, &c.import) {
+        if ch.side == Side::Project {
+            return Err(format!("{} è una modifica del Progetto: si porta nel database con Applica", ch.id));
+        }
+        let split = c.split.contains(&ch.id);
+        if let Some(old) = old_key(ch) {
+            if split {
+                // Not a rename: the old item goes, the new one is imported as it is.
+                set_part(&mut work, &old, None);
+                if old.part == Part::Table {
+                    tables.insert(old.name.clone(), None);
+                }
+            } else if ch.rename.as_ref().is_some_and(|r| r.proposed) {
+                ops.push(match (&ch.key.part, &old.part) {
+                    (Part::Column { name }, Part::Column { name: from }) => ModelOp::RenameColumn { table: ch.key.name.clone(), column: from.clone(), new_name: name.clone() },
+                    _ => ModelOp::RenameTable { table: old.name.clone(), new_name: ch.key.name.clone() },
+                });
+                // `@prior` makes Applica rename it in the other environments too.
+                let prior = |anns: &mut Vec<Annotation>, old: &str| {
+                    let a = Annotation::new(format!("@prior {old}"));
+                    if !anns.contains(&a) {
+                        anns.insert(0, a);
+                    }
+                };
+                if let Some(PartValue::Table(mut t)) = get_part(&work, &old) {
+                    t.name = ch.key.name.clone();
+                    prior(&mut t.annotations, &old.name.name);
+                    set_part(&mut work, &old, None);
+                    set_part(&mut work, &ItemKey::new(ch.key.name.clone(), Part::Table), Some(PartValue::Table(t)));
+                } else if let (Part::Column { name }, Some(PartValue::Column(mut col))) = (&ch.key.part, get_part(&work, &old)) {
+                    if let Part::Column { name: from } = &old.part {
+                        prior(&mut col.annotations, from);
+                    }
+                    col.name = name.clone();
+                    set_part(&mut work, &old, None);
+                    set_part(&mut work, &ch.key, Some(PartValue::Column(col)));
+                }
+            }
+        }
+        match &ch.key.part {
+            Part::Grants | Part::Object { .. } => {
+                let sql = match get_part(db, &ch.key) {
+                    Some(PartValue::Opaque(v)) => v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n"),
+                    _ => String::new(),
+                };
+                let kind = object_kind(&ch.key).unwrap_or_default().to_string();
+                objects.insert(ch.key.clone(), (kind, sql));
+            }
+            Part::Table => {
+                let mut t = db.tables.get(&ch.key.name).cloned();
+                if let (Some(t), Some(p)) = (t.as_mut(), work.tables.get(&ch.key.name)) {
+                    keep_annotations(t, p);
+                }
+                set_part(&mut work, &ch.key, t.clone().map(PartValue::Table));
+                tables.insert(ch.key.name.clone(), t);
+            }
+            _ => {
+                if !work.tables.contains_key(&ch.key.name) {
+                    return Err(format!("{}: importa anche la tabella {} (o il suo rename)", ch.id, ch.key.name));
+                }
+                let mut v = get_part(db, &ch.key);
+                // The Project's annotations stay on the part it already had.
+                let mine = get_part(&work, &ch.key);
+                match (&mut v, mine) {
+                    (Some(PartValue::Column(a)), Some(PartValue::Column(b))) => a.annotations = b.annotations,
+                    (Some(PartValue::Constraint(a)), Some(PartValue::Constraint(b))) => a.annotations = b.annotations,
+                    (Some(PartValue::ForeignKey(a)), Some(PartValue::ForeignKey(b))) => a.annotations = b.annotations,
+                    (Some(PartValue::Index(a)), Some(PartValue::Index(b))) => a.annotations = b.annotations,
+                    // An owner the Project does not manage stays unmanaged.
+                    (Some(PartValue::Props { owner, .. }), Some(PartValue::Props { owner: mine, .. })) if mine.is_none() => *owner = None,
+                    _ => {}
+                }
+                set_part(&mut work, &ch.key, v);
+                tables.insert(ch.key.name.clone(), work.tables.get(&ch.key.name).cloned());
+            }
+        }
+    }
+    for (q, t) in tables {
+        match (t, project.tables.contains_key(&q) || ops.iter().any(|o| matches!(o, ModelOp::RenameTable { new_name, .. } if *new_name == q))) {
+            (Some(t), true) => ops.push(ModelOp::SetTableSql { table: q, sql: write_table(&t) }),
+            (Some(t), false) => ops.push(ModelOp::CreateTable { table: t }),
+            (None, true) => ops.push(ModelOp::DropTable { table: q }),
+            (None, false) => {}
+        }
+    }
+    for (k, (kind, sql)) in objects {
+        ops.push(ModelOp::ReplaceObjects { kind, name: k.name, sql });
+    }
+    Ok(ops)
+}
+
+use super::Side;
+
+fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
+    set_part(into, k, get_part(from, k));
+}
+
+/// Baseline after a Sync. Created from the database the first time (items not imported then show
+/// as Project changes, in Applica); then imported items take the database version on both sides,
+/// and conflicts kept for the Project take it on the database side only.
+/// The first baseline: the database on both sides, except objects only the database has, which
+/// stay out so they keep showing as database additions (to import) instead of Project removals.
+fn first_base(db: &Schema, cmp: &Comparison) -> Baseline {
+    let mut b = Baseline { project: db.clone(), db: db.clone() };
+    for c in cmp.changes.iter().filter(|c| c.side == Side::TwoWay && c.project.is_none() && c.rename.is_none()) {
+        set_part(&mut b.project, &c.key, None);
+        set_part(&mut b.db, &c.key, None);
+    }
+    b
+}
+
+pub fn base_after_sync(base: Option<Baseline>, db: &Schema, cmp: &Comparison, c: &SyncChoice) -> Baseline {
+    let db = &with_declared(db, cmp);
+    let mut b = base.map(|b| Baseline { project: with_declared(&b.project, cmp), db: with_declared(&b.db, cmp) }).unwrap_or_else(|| first_base(db, cmp));
+    for ch in chosen(cmp, &c.import) {
+        if let Some(old) = old_key(ch) {
+            set_part(&mut b.project, &old, None);
+            set_part(&mut b.db, &old, None);
+        }
+        copy(&mut b.project, db, &ch.key);
+        copy(&mut b.db, db, &ch.key);
+    }
+    for ch in chosen(cmp, &c.keep_project) {
+        if let Some(old) = old_key(ch) {
+            set_part(&mut b.db, &old, None);
+        }
+        copy(&mut b.db, db, &ch.key);
+    }
+    b
+}
+
+/// Baseline after a successful Applica: created from the database read after it the first time;
+/// applied items take the Project's version and the database's, as read back.
+pub fn base_after_apply(base: Option<Baseline>, project: &Schema, db_after: &Schema, cmp: &Comparison, applied: &[&Change]) -> Baseline {
+    // The baseline keeps the Project as the comparison sees it: no annotations, one GRANT per role.
+    let project = &super::prepare(project, true, &|r| r.to_string(), &|_| true, &|_| true);
+    let mut b = base.unwrap_or_else(|| first_base(db_after, cmp));
+    for ch in applied {
+        match (old_key(ch), &ch.key.part) {
+            // A rename moves the item: its other parts keep their own state (they may not be applied).
+            (Some(old), Part::Table) => {
+                for side in [&mut b.project, &mut b.db] {
+                    rename_table_in(side, &old.name, &ch.key.name);
+                }
+            }
+            (Some(ItemKey { part: Part::Column { name: from }, .. }), Part::Column { name }) => {
+                for side in [&mut b.project, &mut b.db] {
+                    rename_column_in(side, &ch.key.name, &from, name);
+                }
+                copy(&mut b.project, project, &ch.key);
+                copy(&mut b.db, db_after, &ch.key);
+            }
+            _ => {
+                copy(&mut b.project, project, &ch.key);
+                copy(&mut b.db, db_after, &ch.key);
+            }
+        }
+    }
+    b
+}

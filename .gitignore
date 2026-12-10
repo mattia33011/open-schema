@@ -1,0 +1,27 @@
+node_modules/
+dist/
+target/
+.playwright-mcp/
+app/src-tauri/gen/
+dbschema
+.notes/
+mutants.out*/
+fuzz/target/
+fuzz/corpus/
+fuzz/artifacts/
+/win-bundle/
+/win-build.ps1
+# local secrets and editor/agent state: never public
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+.pgpass
+pgpass.conf
+.claude/
+.vscode/
+.idea/
+*.log
+.DS_Store

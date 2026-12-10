@@ -1,0 +1,1 @@
+CREATE DOMAIN "Flag" boolean NOT NULL;

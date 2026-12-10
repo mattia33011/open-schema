@@ -1,0 +1,21 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, ChevronRight } from 'lucide-react';
+
+/** A schema of a comparison: collapsible, with its counter and (when `onAll` is set) a checkbox that selects/deselects every item inside. */
+export function SchemaSection({ schema, total, picked, onAll, children }: { schema: string; total: number; picked?: number; onAll?: (on: boolean) => void; children: ReactNode }) {
+  const [open, setOpen] = useState(true);
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (box.current && picked !== undefined) box.current.indeterminate = picked > 0 && picked < total; }, [picked, total]);
+  return (
+    <section aria-label={`Schema ${schema}`} className="schema">
+      <div className="schema-h">
+        {onAll && <input ref={box} type="checkbox" className="check schema-check" aria-label={`Seleziona tutto lo schema ${schema}`} checked={picked === total && total > 0} disabled={total === 0} onChange={(e) => onAll(e.target.checked)} />}
+        <button className="link schema-name" aria-expanded={open} aria-label={`${open ? 'Comprimi' : 'Espandi'} lo schema ${schema}`} onClick={() => setOpen(!open)}>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}<span className="mono">{schema}</span>
+        </button>
+        <span className="meta">{onAll ? `${picked}/${total} selezionate` : `${total} differenze`}</span>
+      </div>
+      <div hidden={!open}>{children}</div>
+    </section>
+  );
+}
