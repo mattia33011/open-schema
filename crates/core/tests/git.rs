@@ -530,3 +530,32 @@ fn no_pull_while_an_applied_stash_still_conflicts() {
     let e = git::pull(&w.bob, false).unwrap_err();
     assert!(e.contains("unione in corso"), "{e}");
 }
+
+#[test]
+fn probe_tells_a_project_from_other_repositories_without_cloning() {
+    let w = world();
+    let url = w.remote.to_str().unwrap();
+    let scan = git::probe(url).unwrap();
+    assert!(scan.project && scan.projects.is_empty() && scan.dbs == 0, "{scan:?}");
+
+    // A repository with models and a nested Project, but no Project at the top.
+    let other = w._tmp.path().join("other");
+    fs::create_dir_all(&other).unwrap();
+    sh(&other, &["init", "--quiet", "-b", "main"]);
+    identify(&other, "ann");
+    write(&other, "a.dbs", "x");
+    write(&other, "sub/b.dbs", "x");
+    write(&other, "apps/shop/open-schema.yaml", "name: shop\n");
+    sh(&other, &["add", "."]);
+    sh(&other, &["commit", "--quiet", "-m", "m"]);
+    let scan = git::probe(other.to_str().unwrap()).unwrap();
+    assert!(!scan.project && scan.dbs == 2 && scan.projects == ["apps/shop"], "{scan:?}");
+
+    // An empty repository holds nothing; a wrong URL is an error; an option is refused.
+    let empty = w._tmp.path().join("empty");
+    fs::create_dir_all(&empty).unwrap();
+    sh(&empty, &["init", "--quiet", "-b", "main"]);
+    assert_eq!(git::probe(empty.to_str().unwrap()).unwrap(), git::RemoteScan::default());
+    assert!(git::probe(w._tmp.path().join("nope").to_str().unwrap()).is_err());
+    assert!(git::probe("--upload-pack=x").is_err());
+}

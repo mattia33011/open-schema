@@ -261,6 +261,8 @@ cd app && npx vitest run --coverage && npm run e2e       # UI unit and end-to-en
 
 The fixtures in `fixtures/` (a synthetic `shop` schema, Pagila, AdventureWorks) are opened,
 checked to be canonical, and applied to an empty PostgreSQL 18 in Docker.
+`examples/` holds three small Projects (`library`, `clinic`, `school`) to open in the app; they are
+checked to be canonical too.
 
 ## License
 

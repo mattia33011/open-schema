@@ -3,7 +3,8 @@ import { ReactFlowProvider } from '@xyflow/react';
 import type { ApplyResult, DbsImport, NameStyle, Op, ProjectView, QName, SourceDialect, Usage } from './api/bindings';
 import { core, errorText, onBackgroundError, onNotice, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
 import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
-import { applyPatch, autoLayout, createOps, diagramList, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
+import { parseRecent, pushRecent } from './lib/recent';
+import { applyPatch, autoLayout, createOps, diagramFolders, diagramList, folderError, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, movedPath, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
 import { TopBar } from './components/TopBar';
 import { POP_STYLES, type PopStyle } from './lib/appearance';
 import { Sidebar } from './components/Sidebar';
@@ -32,6 +33,7 @@ import { DatasourceDialog } from './components/DatasourceDialog';
 import { SyncDialog } from './components/SyncDialog';
 import { ApplyDialog } from './components/ApplyDialog';
 import { DiffDialog } from './components/DiffDialog';
+import { TableRowsDialog } from './components/TableRowsDialog';
 import { SchemaPickDialog } from './components/SchemaPickDialog';
 import { SyncChoiceDialog } from './components/SyncChoiceDialog';
 
@@ -90,6 +92,7 @@ export default function App() {
   const [envName, setEnvName] = useState(() => store.get('environment'));
   const [way, setWay] = useState<'sync' | 'apply'>('sync');
   const [schemas, setSchemas] = useState<string[]>([]);
+  const [reading, setReading] = useState<string>(); // key of the table whose rows are being read
   const [dsDialog, setDsDialog] = useState<'config' | 'choose' | 'pick' | 'sync' | 'apply' | 'diff'>();
   const [lastAgent, setLastAgent] = useState(() => store.get('lastAgent'));
   // Panel sizes, dragged with the mouse and kept for the next start.
@@ -116,12 +119,14 @@ export default function App() {
     return () => { subs.forEach((p) => p.then((u) => (Array.isArray(u) ? u.forEach((f) => f()) : u()))); };
   }, []);
 
+  const [recents, setRecents] = useState(() => parseRecent(store.get('recentProjects'), store.get('lastProject')));
+  const remember = (l: string[]) => { setRecents(l); store.set('recentProjects', JSON.stringify(l)); };
   const opened = (v: ProjectView) => {
     setView(v);
     setCurrent(MAIN_DIAGRAM);
     setSelected(undefined);
     setError(undefined);
-    store.set('lastProject', v.root);
+    remember(pushRecent(recents, v.root));
   };
   // Opening a big Project takes a while: say so (cleared together with the new view, in one render).
   const [loading, setLoading] = useState<string>();
@@ -218,6 +223,7 @@ export default function App() {
   const setDs = useCallback((v: DatasourcesView) => root && setDsState({ root, view: v }), [root]);
   useEffect(() => { if (root) void core.dsList().then(setDs, (e) => setNotice(errorText(e))); }, [root, setDs]);
   const env = ds && pickEnv(ds.environments, envName);
+  const readData = env?.datasource ? (k: string) => setReading(k) : undefined; // no datasource for the environment: no reading
   const chooseEnv = (name: string) => { setEnvName(name); store.set('environment', name); };
   const dsLabels = useMemo(() => Object.fromEntries((ds?.datasources ?? []).map((d) => [d.id, d.name || d.id])), [ds]);
   // The diagram on screen; back to "Tutte le tabelle" when it disappears (deleted, undone, reloaded).
@@ -285,19 +291,52 @@ export default function App() {
 
   // Diagrams: create, rename (display name), delete; "Tutte le tabelle" is always there.
   const diagramNames = (except?: string) => diagramList(view!).filter((d) => d.path !== except).map((d) => d.name.toLowerCase());
-  const newDiagram = () => setPrompt({
+  const newDiagram = (folder = '') => setPrompt({
     title: 'Nuovo diagramma', label: 'Nome', confirmLabel: 'Crea', onClose: () => setPrompt(null),
+    folder: { initial: folder, options: diagramFolders(view!) },
     check: (v) => (diagramNames().includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
-    onConfirm: async (name) => {
-      const path = newDiagramPath(view!, name);
+    onConfirm: async (name, dir) => {
+      const path = newDiagramPath(view!, name, dir);
       if (!(await apply([{ kind: 'Diagram', op: 'CreateDiagram', path, name }]))) setCurrent(path);
     },
   });
-  const renameDiagram = (path: string) => setPrompt({
-    title: 'Rinomina diagramma', label: 'Nome', initial: view!.diagrams[path]?.diagram ?? '', confirmLabel: 'Rinomina', onClose: () => setPrompt(null),
-    check: (v) => (diagramNames(path).includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
-    onConfirm: (name) => apply([{ kind: 'Diagram', op: 'RenameDiagram', path, name, new_path: null }]),
+  // A folder is only a path prefix: it appears with its first diagram.
+  const newFolder = () => setPrompt({
+    title: 'Nuova cartella', label: 'Nome della cartella', confirmLabel: 'Continua', onClose: () => setPrompt(null),
+    check: (v) => folderError(v.trim()) ?? (diagramFolders(view!).includes(v.trim()) ? 'Esiste già una cartella con questo nome.' : undefined),
+    // The dialog closes itself after this: the next one opens right after.
+    onConfirm: (name) => { setTimeout(() => newDiagram(name.trim()), 0); },
   });
+  // Rename and move share one dialog; a move keeps the file name, so only the folder changes.
+  const renameDiagram = (path: string) => setPrompt({
+    title: 'Rinomina o sposta diagramma', label: 'Nome', initial: view!.diagrams[path]?.diagram ?? '', confirmLabel: 'Salva', onClose: () => setPrompt(null),
+    folder: { initial: path.slice('diagrams/'.length).split('/').slice(0, -1).join('/'), options: diagramFolders(view!) },
+    check: (v) => (diagramNames(path).includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
+    onConfirm: async (name, dir) => {
+      const to = movedPath(path, dir);
+      if (!(await apply([{ kind: 'Diagram', op: 'RenameDiagram', path, name, new_path: to === path ? null : to }])) && current === path) setCurrent(to);
+    },
+  });
+  const moveDiagram = async (path: string, folder: string) => {
+    const to = movedPath(path, folder);
+    if (to === path) return;
+    if (!(await apply([{ kind: 'Diagram', op: 'RenameDiagram', path, name: view!.diagrams[path]!.diagram, new_path: to }])) && current === path) setCurrent(to);
+  };
+  // A folder is only a path prefix: renaming or emptying it renames every diagram under it, in one undo step.
+  const moveFolder = async (folder: string, to: string) => {
+    const from = `diagrams/${folder}/`;
+    const dest = to.trim().replace(/^\/+|\/+$/g, '');
+    if (dest === folder) return;
+    const moved = Object.keys(view!.diagrams).filter((p) => p.startsWith(from)).map((path) => ({ path, to: `diagrams/${dest ? `${dest}/` : ''}${path.slice(from.length)}` }));
+    if (!moved.length) return;
+    const failed = await apply(moved.map((m) => ({ kind: 'Diagram' as const, op: 'RenameDiagram' as const, path: m.path, name: view!.diagrams[m.path]!.diagram, new_path: m.to })));
+    const cur = moved.find((m) => m.path === current);
+    if (!failed && cur) setCurrent(cur.to);
+  };
+  const folderMenu = (folder: string, to: string | null) => (to === null
+    ? setPrompt({ title: 'Rinomina cartella', label: 'Nome della cartella', initial: folder, confirmLabel: 'Salva', onClose: () => setPrompt(null),
+      check: (v) => (/[\\:*?"<>|]|\.\./.test(v) ? 'Il nome contiene caratteri non validi.' : undefined), onConfirm: (name) => moveFolder(folder, name) })
+    : void moveFolder(folder, to));
   const deleteDiagram = (path: string) => setConfirm({
     title: `Eliminare il diagramma ${view!.diagrams[path]?.diagram ?? path}?`, confirmLabel: 'Elimina diagramma', danger: true,
     body: <>Le tabelle restano nello Schema SQL: si perde solo la loro disposizione in questo diagramma. Puoi annullare con Ctrl+Z.</>,
@@ -321,8 +360,15 @@ export default function App() {
     if ('error' in r) setError(r.error);
     else if (r.ops.length) void apply(r.ops);
   };
-  const exportDiagram = async (image: { png: string } | { svg: string }) => {
-    const name = diagramPath === MAIN_DIAGRAM ? 'tutte-le-tabelle' : diagramPath.split('/').pop()!.replace(/\.yaml$/, '');
+  const diagramFileName = diagramPath === MAIN_DIAGRAM ? 'tutte-le-tabelle' : diagramPath.split('/').pop()!.replace(/\.yaml$/, '');
+  const exportDiagramHtml = async () => {
+    try {
+      const path = await core.exportDiagramHtml(diagramPath, diagramFileName);
+      if (path) setNotice(`Esportato in ${path}`);
+    } catch (e) { setError(errorText(e)); }
+  };
+  const exportDiagram = async (image: { png: string } | { svg: string } | { pdf: string }) => {
+    const name = diagramFileName;
     try {
       const path = await core.exportDiagram(name, image);
       if (path) setNotice(`Esportato in ${path}`);
@@ -349,13 +395,13 @@ export default function App() {
     setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: [{ title: `Analisi · ${a.name}`, launch: a.launch, analyze: scope }] }));
   };
   const analyzeButton = agents.some((a) => a.linked) ? (
-    <div className="split" role="group" aria-label="Analizza">
-      <button className="btn" disabled={!analyzer} onClick={() => analyze()}
+    <div className="tool-split" role="group" aria-label="Analizza">
+      <button className="tool" aria-label="Analizza" disabled={!analyzer} onClick={() => analyze()}
         title={analyzer ? `Chiedi a ${analyzer.name} come migliorare le prestazioni ${diagramPath === MAIN_DIAGRAM ? 'del Progetto' : 'di questo diagramma'}` : 'Nessun agent collegato è installato o accetta un prompt iniziale'}>
-        <Sparkles size={14} />Analizza
+        <Sparkles size={17} />
       </button>
       <Menu align="right" label="Agent per l'analisi" trigger={(open) => (
-        <button className="btn split-more" aria-label="Scegli l'agent per l'analisi" aria-haspopup="menu" disabled={analyzers.length < 2} onClick={open}><ChevronDown size={13} /></button>
+        <button className="tool mini" aria-label="Scegli l'agent per l'analisi" aria-haspopup="menu" disabled={analyzers.length < 2} onClick={open}><ChevronDown size={12} /></button>
       )} items={analyzers.map((a) => ({ label: a.name, checked: a.id === analyzer?.id, onClick: () => analyze(undefined, a.id) }))} />
     </div>
   ) : undefined;
@@ -441,7 +487,6 @@ export default function App() {
   }, []);
 
   const selTable = tables.find((t) => tkey(t) === selected);
-  const recent = store.get('lastProject');
   const errors = view?.issues.filter((i) => i.severity === 'Error').length ?? 0;
   const warnings = view?.issues.filter((i) => i.severity === 'Warning').length ?? 0;
   const relations = tables.reduce((n, t) => n + t.foreign_keys.length, 0);
@@ -471,8 +516,13 @@ export default function App() {
               onShowInDiagram={(k) => { setMode('diagram'); goTo({ table: k, label: k }); }} />
           ) : view ? (
             <>
-              <Sidebar view={view} selected={selected} bad={bad} onSelect={setSelected} onAddTable={(s) => addTable(s)}
-                diagram={diagramPath} onDiagram={(p) => { setCurrent(p); setSelected(undefined); }} onNewDiagram={newDiagram} onRenameDiagram={renameDiagram} onDeleteDiagram={deleteDiagram}
+              <Sidebar steps={[
+                { label: 'Crea il Progetto', done: true },
+                { label: 'Disegna il primo diagramma', done: Object.keys(view.diagrams).length > 0, go: () => newDiagram() },
+                { label: 'Collega un database', done: !!env?.datasource, go: () => setDsDialog('config') },
+                { label: 'Allinea modello e database', done: !!ds && Object.keys(ds.baselines).length > 0, go: env?.datasource ? () => setDsDialog('choose') : undefined },
+              ]} view={view} selected={selected} bad={bad} onSelect={setSelected} onAddTable={(s) => addTable(s)}
+                diagram={diagramPath} onDiagram={(p) => { setCurrent(p); setSelected(undefined); }} onNewDiagram={newDiagram} onMoveDiagram={(p, f) => void moveDiagram(p, f)} onMoveFolder={folderMenu} onNewFolder={newFolder} onRenameDiagram={renameDiagram} onDeleteDiagram={deleteDiagram}
                 diagramsHeight={sizes.diagrams} onDiagramsHeight={resize('diagrams')} />
               <Resizer edge="right" label="Larghezza della barra laterale" value={sizes.sidebar} min={170} max={600} onChange={resize('sidebar')} />
               <Canvas tables={shown} layout={layout} bad={bad} review={toReview} selected={selected} onSelect={setSelected}
@@ -481,10 +531,10 @@ export default function App() {
                 diagram={diagram} path={diagramPath}
                 onDiagramOps={(ops, key) => apply([...(diagram ? [] : createOps(diagramPath, layout)), ...ops], key)}
                 onAskName={(title, initial, done) => setPrompt({ title, label: 'Nome', initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
-                onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable}
+                onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable} onReadData={readData}
                 onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table), name }])}
                 onAnalyze={analyzeButton && analyzer ? analyze : undefined} analyzeButton={analyzeButton}
-                onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} focus={focus} onFocused={() => setFocus(undefined)} />
+                onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} onExportHtml={() => void exportDiagramHtml()} onExportDocs={() => void exportDocs()} onShowDdl={showDdl} focus={focus} onFocused={() => setFocus(undefined)} />
               {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending)) && (
                 <Resizer edge="left" label="Larghezza del pannello proprietà" value={sizes.inspector} min={340} max={big()} onChange={resize('inspector')} />
               )}
@@ -493,7 +543,7 @@ export default function App() {
                   onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onCancel={() => setPending(null)} />
               )}
               {selTable && !pending && (
-                <Inspector key={selected} table={selTable} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
+                <Inspector key={selected} table={selTable} onReadData={readData && (() => readData(selected!))} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
                   onOps={async (ops, key) => {
                     const err = await apply(ops, key);
                     // A rename changes the key: follow the table.
@@ -518,7 +568,7 @@ export default function App() {
             </>
           ) : (
             <EmptyState onCreate={createProject} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
-              recent={recent ? basename(recent) : undefined} onReopen={recent ? () => tryOpen(() => core.open(recent)) : undefined} />
+              recent={recents.map((path) => ({ path, name: basename(path) }))} onReopen={(p) => void tryOpen(() => core.open(p))} onForget={(p) => remember(recents.filter((x) => x !== p))} />
           )}
         </div>
         {view && review.length > 0 && (
@@ -569,10 +619,11 @@ export default function App() {
             setTerm({ shown: true });
             setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: list.map((a) => ({ title: a.name, launch: a.launch })) }));
           }} />}
+        {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading).schema} name={parseKey(reading).name} onClose={() => setReading(undefined)} />}
         {dsDialog === 'config' && ds && <DatasourceDialog view={ds} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
         {dsDialog && dsDialog !== 'config' && view && env?.datasource && (() => {
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
-          if (dsDialog === 'choose') return <SyncChoiceDialog onChoose={(w) => { setWay(w); setDsDialog('pick'); }} onClose={() => setDsDialog(undefined)} />;
+          if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} onChoose={(w) => { setWay(w); setDsDialog('pick'); }} onClose={() => setDsDialog(undefined)} />;
           if (dsDialog === 'pick') return <SchemaPickDialog id={env.datasource} title={way === 'sync' ? 'Importa nel Progetto dal database' : 'Importa nel database dal Progetto'} onPick={(s) => { setSchemas(s); setDsDialog(way); }} onClose={() => setDsDialog(undefined)} />;
           if (dsDialog === 'sync') return <SyncDialog id={env.datasource} schemas={schemas} project={view.name} onClose={close} onImported={done} />;
           if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;

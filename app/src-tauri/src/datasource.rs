@@ -12,7 +12,7 @@ use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
 use open_schema_pg::apply::{log, Outcome};
 use open_schema_pg::connect::{test, Conn, TestReport};
-use open_schema_pg::flow::{build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, uncommitted, Compared};
+use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, uncommitted, Compared};
 use open_schema_pg::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -214,6 +214,23 @@ pub async fn schemas_list(state: State<'_, AppState>, id: String) -> Res<Vec<Sch
     let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
     let list = list_schemas(&project, &target, &secrets).await?;
     Ok(list.into_iter().map(|s| SchemaView { name: s.name, db_tables: s.db_tables, project_tables: s.project_tables }).collect())
+}
+
+#[derive(Serialize)]
+pub struct RowsView {
+    columns: Vec<String>,
+    rows: Vec<Vec<Option<String>>>,
+}
+
+/// Rows of one table of the database (READ ONLY), with an optional SQL condition and a row limit.
+#[tauri::command(async)]
+pub async fn table_read(state: State<'_, AppState>, id: String, schema: String, name: String, filter: String, limit: u32) -> Res<RowsView> {
+    let project = with_session(&state, |s| Ok(s.project.clone()))?;
+    let all = Datasources::load(&ds_path()?)?;
+    let target = by_id(&project, &all, &id)?;
+    let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
+    let r = read_table(&target.ds, &secrets, &open_schema_core::model::QName::new(&schema, &name), &filter, limit).await?;
+    Ok(RowsView { columns: r.columns, rows: r.rows })
 }
 
 /// Reads the database (READ ONLY) and compares it with the open Project, limited to `schemas` (empty = all).

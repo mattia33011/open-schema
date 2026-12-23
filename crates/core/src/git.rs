@@ -484,6 +484,37 @@ pub fn clone(url: &str, into: &Path) -> Res<()> {
     ok(parent, &["clone", "--quiet", "--", url, name]).map(|_| ())
 }
 
+/// What a remote repository holds, seen before cloning it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteScan {
+    /// `open-schema.yaml` at the top: the repository is a Project.
+    pub project: bool,
+    /// Folders that hold an `open-schema.yaml` below the top.
+    pub projects: Vec<String>,
+    /// How many `.dbs` models (DbSchema) it holds.
+    pub dbs: usize,
+}
+
+/// Looks into a repository without a work tree: a shallow, blob-less clone of the latest commit
+/// into a temporary folder, then only the list of its files. An empty repository holds nothing.
+pub fn probe(url: &str) -> Res<RemoteScan> {
+    safe_arg(url, "URL")?;
+    let tmp = tempfile::tempdir().map_err(|e| format!("Cartella temporanea non creata: {e}"))?;
+    ok(tmp.path(), &["clone", "--quiet", "--no-checkout", "--depth", "1", "--filter=blob:none", "--", url, "r"])?;
+    let Ok(list) = ok_bytes(&tmp.path().join("r"), &["ls-tree", "-r", "-z", "--name-only", "HEAD"]) else { return Ok(RemoteScan::default()) };
+    let mut out = RemoteScan::default();
+    for path in list.split(|b| *b == 0).filter_map(|b| std::str::from_utf8(b).ok()) {
+        if path == "open-schema.yaml" {
+            out.project = true;
+        } else if let Some(dir) = path.strip_suffix("/open-schema.yaml") {
+            out.projects.push(dir.to_string());
+        } else if path.ends_with(".dbs") {
+            out.dbs += 1;
+        }
+    }
+    Ok(out)
+}
+
 /// Makes the folder a repository (if it is not) and adds `origin` (if it has none).
 pub fn init(dir: &Path, remote: Option<&str>) -> Res<()> {
     if let Some(u) = remote {

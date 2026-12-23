@@ -188,6 +188,29 @@ async fn filters_grants_and_read_only() {
     assert_eq!(scoped.tables.keys().map(|q| q.to_string()).collect::<Vec<_>>(), ["b.t3"]);
     assert!(scoped.opaque.iter().all(|o| o.name.as_ref().is_none_or(|n| n.schema == "b")), "{:?}", scoped.opaque);
 
+    // Reading rows: limit, filter, NULLs as None, and a condition cannot write.
+    pg.psql("postgres", "INSERT INTO a.t2 VALUES (1),(2),(3),(NULL)").unwrap();
+    struct NoKr;
+    impl Keyring for NoKr {
+        fn get(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> { Ok(()) }
+        fn delete(&self, _: &str) -> Result<(), String> { Ok(()) }
+    }
+    let env = |_: &str| None;
+    let secrets = Secrets { keyring: &NoKr, pgpass: None, env: &env };
+    let t2 = open_schema_core::model::QName::new("a", "t2");
+    let all = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "", 2).await.unwrap();
+    assert_eq!((all.columns.clone(), all.rows.len()), (vec!["id".to_string()], 2));
+    let some = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "id >= 2 -- trailing comment", 10).await.unwrap();
+    assert_eq!(some.rows, [[Some("2".to_string())], [Some("3".to_string())]]);
+    let nulls = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "id IS NULL", 5).await.unwrap();
+    assert_eq!(nulls.rows, [[None]]);
+    for bad in ["1=1); DELETE FROM a.t2; --", "id IN (SELECT 1) OR (SELECT count(*) FROM (DELETE FROM a.t2 RETURNING 1) x) > 0", "nope = 1"] {
+        assert!(open_schema_pg::flow::read_table(&ds, &secrets, &t2, bad, 5).await.is_err(), "{bad}");
+    }
+    assert_eq!(pg.psql("postgres", "SELECT count(*) FROM a.t2").unwrap().trim(), "4");
+    assert!(open_schema_pg::flow::read_table(&ds, &secrets, &open_schema_core::model::QName::new("a", "missing"), "", 5).await.is_err());
+
     // The transaction is read-only and repeatable read.
     let tx = c.read_only().await.unwrap();
     let err = tx.batch_execute("CREATE TABLE a.nope (id int)").await.unwrap_err();

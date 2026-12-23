@@ -22,6 +22,10 @@ pub struct ExportDoc {
     pub diagrams: BTreeMap<String, Diagram>,
     /// Views that use a table (`schema.table` → view names), for the page's "Relazioni".
     pub views: BTreeMap<String, Vec<String>>,
+    /// Set when the page is one diagram with the documentation of its tables (the diagram's path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub single: Option<String>,
 }
 
 /// The Project as the export shows it.
@@ -55,7 +59,25 @@ pub fn doc(p: &Project) -> ExportDoc {
             views.insert(t.name.to_string(), names);
         }
     }
-    ExportDoc { name: p.config.name.clone(), tables, diagrams, views }
+    ExportDoc { name: p.config.name.clone(), tables, diagrams, views, single: None }
+}
+
+/// The export reduced to one diagram and the tables it shows. The main diagram without a file
+/// shows every table.
+pub fn doc_of_diagram(p: &Project, path: &str) -> Result<ExportDoc, String> {
+    let mut d = doc(p);
+    match d.diagrams.get(path).cloned() {
+        Some(diagram) => {
+            let shown: std::collections::BTreeSet<String> = diagram.entities.iter().map(|e| e.table.clone()).collect();
+            d.tables.retain(|t| shown.contains(&t.name.to_string()));
+            d.views.retain(|k, _| shown.contains(k));
+            d.diagrams = BTreeMap::from([(path.to_string(), diagram)]);
+        }
+        None if path == "diagrams/main.yaml" => d.diagrams.clear(),
+        None => return Err(format!("Diagramma {path} inesistente")),
+    }
+    d.single = Some(path.to_string());
+    Ok(d)
 }
 
 /// JSON that cannot end a `<script>` element or HTML comment: `<`, `>`, `&` and the two line

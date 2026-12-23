@@ -101,11 +101,17 @@ test('cancelling a merge asks first and uses the external tool on request', asyn
 });
 
 test('Confronta con…: pick a commit and see the model differences, read-only', async ({ page }) => {
-  await open(page, { git: { info: info(), refs: [{ name: 'main', kind: 'branch', detail: 'x' }, { name: 'abc1234', kind: 'commit', detail: 'Add customers' }], diff: [{ ...item, mark: null }] } });
+  await open(page, { git: { info: info(), refs: [{ name: 'main', kind: 'branch', detail: 'x' }, { name: 'abc1234', kind: 'commit', detail: 'Add customers' }], diff: [{ ...item, mark: null, before: 'CREATE TABLE t (\n  id int,\n  a text\n);\n', after: 'CREATE TABLE t (\n  id bigint,\n  a text\n);\n' }] } });
   await menu(page, 'Confronta con…');
   await page.getByLabel('Commit o ramo').selectOption('abc1234');
   await expect(page.getByLabel('Differenze con abc1234')).toContainText('public.customer');
   await expect(page.getByRole('button', { name: /Accetta|Rifiuta/ })).toHaveCount(0);
+  // The detail is a line diff: the changed line removed and added, the rest as context.
+  await page.getByRole('button', { name: /Differenze di/ }).click();
+  const diff = page.getByRole('group', { name: 'Differenze' });
+  await expect(diff.locator('.ld.del')).toHaveText(/2\s*−\s*id int/);
+  await expect(diff.locator('.ld.add')).toHaveText(/2\s*\+\s*id bigint/);
+  await expect(diff.locator('.ld.ctx')).toHaveCount(3);
   expect((await named(page, 'git_diff'))[0].args).toEqual({ rev: 'abc1234' });
 });
 
@@ -124,6 +130,42 @@ test('Clona da Git…: URL, then the folder, then the cloned Project opens', asy
   await page.getByRole('button', { name: 'Scegli la cartella…' }).click();
   await expect(page.locator('.tnode')).toHaveCount(1);
   expect((await named(page, 'git_clone'))[0].args).toEqual({ url: 'https://example.com/r.git', into: '/tmp/clone' });
+});
+
+test('Clona da Git…: "Controlla" says what the repository holds before cloning', async ({ page }) => {
+  const check = async (extra: Record<string, unknown>) => {
+    await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], ...extra });
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Clona da Git…' }).click();
+    await expect(page.getByRole('button', { name: 'Controlla il repository' })).toBeDisabled(); // no URL yet
+    await page.getByRole('textbox').fill('https://example.com/r.git');
+    await page.getByRole('button', { name: 'Controlla il repository' }).click();
+  };
+  await check({});
+  await expect(page.getByRole('status')).toHaveText('Contiene open-schema.yaml: si apre come Progetto.');
+  expect((await named(page, 'git_probe'))[0].args).toEqual({ url: 'https://example.com/r.git' });
+  await page.getByRole('textbox').fill('https://example.com/other.git'); // a new URL forgets the old verdict
+  await expect(page.getByRole('status')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Scegli la cartella…' })).toBeEnabled();
+});
+
+test('Clona da Git…: a repository without a Project is a warning, a failing check an error', async ({ page }) => {
+  await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], probe: { project: false, projects: [], dbs: 0 } });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Clona da Git…' }).click();
+  await page.getByRole('textbox').fill('https://example.com/r.git');
+  await page.getByRole('button', { name: 'Controlla il repository' }).click();
+  await expect(page.getByRole('status')).toContainText('Non contiene open-schema.yaml né modelli .dbs');
+  await expect(page.getByRole('button', { name: 'Scegli la cartella…' })).toBeEnabled(); // a warning, not a block
+});
+
+test('Clona da Git…: the check can fail with the Git message', async ({ page }) => {
+  await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], probeError: 'git clone: repository not found' });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Clona da Git…' }).click();
+  await page.getByRole('textbox').fill('https://example.com/r.git');
+  await page.getByRole('button', { name: 'Controlla il repository' }).click();
+  await expect(page.getByRole('alert')).toContainText('repository not found');
 });
 
 async function clone(page: Page, extra: Record<string, unknown>) {

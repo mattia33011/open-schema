@@ -6,7 +6,7 @@ import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructi
 import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
-import { Dialog, Sql } from './ui';
+import { Dialog, Sql, Steps } from './ui';
 
 const OPTIONS: [keyof PlanOptions, string][] = [['single_transaction', 'Esegui in un’unica transazione'], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', 'Vincoli NOT VALID + VALIDATE']];
 
@@ -100,8 +100,9 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
   }
 
   return (
-    <Dialog width={1120} title="Applica al datasource" onClose={onClose}
-      sub={cv && <>{cv.name} · <span className="mono">{cv.database}</span> {cv.env && <span className={`env ${cv.protected ? 'prod' : 'dev'}`}>{cv.env}</span>}</>}
+    <Dialog width={1120} title="Applica al database" onClose={onClose}
+      sub={cv && <>{cv.name} · <span className="mono">{cv.database}</span> {cv.env && <span className={`env ${cv.protected ? 'prod' : 'dev'}`}>{cv.env}</span>}
+        <Steps labels={['Direzione', 'Scegli le modifiche', 'Esegui']} current={1} route={<>Progetto → {cv.database}</>} /></>}
       footer={<>
         {cv?.protected && <label className="row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
           <span>Ambiente protetto. Digita <b className="mono">{cv.database}</b> per confermare</span>

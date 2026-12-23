@@ -17,6 +17,8 @@ interface Props {
   /** `key` groups consecutive edits of one field into one undo step. Resolves to an error message, if any. */
   onOps: (ops: Op[], key?: string) => Promise<string | undefined>;
   onDelete: () => void;
+  /** Reads rows of this table from the database of the environment. */
+  onReadData?: () => void;
   /** Renames or moves the table, after showing what has to be updated by hand, when anything does. */
   onRename: (to: QName) => Promise<string | undefined>;
   /** Issues of this table and its columns. */
@@ -55,7 +57,7 @@ function Annotations({ list, onChange }: { list: Annotation[]; onChange: (next: 
   );
 }
 
-export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onDelete, onRename, issues, usages, diagram, onGo }: Props) {
+export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onDelete, onReadData, onRename, issues, usages, diagram, onGo }: Props) {
   const [annCol, setAnnCol] = useState('');
   const [tab, setTab] = useState<'props' | 'docs'>('props');
   const key = tkey(t);
@@ -87,7 +89,7 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         </div>
         <span className="mono" style={{ fontSize: 11, padding: '3px 7px', border: '1px solid var(--border-strong)', borderRadius: 4 }}>PostgreSQL</span>
         <Menu align="right" trigger={(open) => <button className="icon-btn" aria-label="Altre azioni" onClick={open}><MoreHorizontal size={15} /></button>}
-          items={[{ label: <><Trash2 size={13} />Elimina tabella</>, danger: true, onClick: onDelete }]} />
+          items={[...(onReadData ? [{ label: 'Leggi dati…', onClick: onReadData }] : []), { label: <><Trash2 size={13} />Elimina tabella</>, danger: true, onClick: onDelete }]} />
       </div>
       <div className="seg" role="tablist" aria-label="Pannello" style={{ margin: '0 16px 4px', alignSelf: 'flex-start' }}>
         {([['props', 'Proprietà'], ['docs', 'Documentazione']] as const).map(([v, label]) => (
@@ -147,9 +149,9 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         </label>
 
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+          <div className="grp-h" style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
             <span className="sub-h">Colonne <span className="n">{t.columns.length}</span></span>
-            <button className="link" style={{ marginLeft: 'auto' }}
+            <button className="link hover-act" style={{ marginLeft: 'auto' }}
               onClick={() => run(m({ kind: 'Model', op: 'AddColumn', table: q, column: column(freeName('colonna', t.columns.map((c) => c.name)), 'text'), position: null }))}>
               <Plus size={13} />Aggiungi
             </button>
@@ -198,9 +200,9 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         </div>
 
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+          <div className="grp-h" style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
             <span className="sub-h">Indici <span className="n">{t.indexes.length}</span></span>
-            <button className="link" style={{ marginLeft: 'auto' }} onClick={() => setIxForm({ cols: [], unique: false })}><Plus size={13} />Aggiungi</button>
+            <button className="link hover-act" style={{ marginLeft: 'auto' }} onClick={() => setIxForm({ cols: [], unique: false })}><Plus size={13} />Aggiungi</button>
           </div>
           <div className="box">
             {t.indexes.length === 0 && !ixForm && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>Nessun indice</div>}
@@ -233,9 +235,9 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         </div>
 
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
+          <div className="grp-h" style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
             <span className="sub-h">Chiavi esterne <span className="n">{t.foreign_keys.length}</span></span>
-            <button className="link" style={{ marginLeft: 'auto' }} disabled={!targets.length || !t.columns.length}
+            <button className="link hover-act" style={{ marginLeft: 'auto' }} disabled={!targets.length || !t.columns.length}
               onClick={() => setFkForm({ col: t.columns.find((c) => !pk.has(c.name))?.name ?? t.columns[0].name, ref: tkey(targets.find((x) => x !== t) ?? targets[0]) })}>
               <Plus size={13} />Aggiungi
             </button>

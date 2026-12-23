@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
+import { AlertTriangle, Check } from 'lucide-react';
 import type { CommitDraft, GitInfo, RefInfo, ReviewItem, Side } from '../api/bindings';
-import { core, errorText } from '../api/core';
+import { core, errorText, type RemoteScan } from '../api/core';
 import { ReviewFeed } from './ReviewFeed';
 import { Dialog } from './ui';
 
@@ -63,8 +64,13 @@ export function ConflictsDialog({ info, busy, onClose, onAbort, onResolve, onToo
   info: GitInfo; busy: boolean; onClose: () => void; onAbort: () => void; onResolve: (path: string, side: Side) => void; onTool: (path: string) => void; onFinish: () => void;
 }) {
   const done = info.conflicts.length === 0;
+  const [opened] = useState(info.conflicts.length); // how many there were when the dialog opened
+  const total = Math.max(opened, info.conflicts.length);
+  const solved = total - info.conflicts.length;
   return (
-    <Dialog width={640} title="Conflitti" sub="Per ogni file scegli la tua versione, la loro, o apri lo strumento di merge di Git." onClose={onClose}
+    <Dialog width={640} title="Conflitti" onClose={onClose}
+      sub={<>Per ogni file scegli la tua versione, la loro, o apri lo strumento di merge di Git.
+        {total > 0 && <div className="progress-line"><div className="bar"><span style={{ width: `${(solved / total) * 100}%` }} /></div><span>{solved} di {total} risolti</span></div>}</>}
       footer={<>
         {info.merging && <button className="btn danger" disabled={busy} onClick={onAbort}>Annulla unione…</button>}
         <span className="spacer" /><button className="btn" onClick={onClose}>Chiudi</button>
@@ -109,18 +115,35 @@ export function CompareDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function UrlDialog({ title, label, confirmLabel, optional, onConfirm, onClose }: {
-  title: string; label: string; confirmLabel: string; optional?: boolean; onConfirm: (url: string) => void; onClose: () => void;
+const scanText = (r: RemoteScan): { ok: boolean; text: string } => {
+  if (r.project) return { ok: true, text: 'Contiene open-schema.yaml: si apre come Progetto.' };
+  if (r.projects.length) return { ok: true, text: `Nessun Progetto nella radice, ma ne contiene ${r.projects.length}: ${r.projects.slice(0, 3).join(', ')}${r.projects.length > 3 ? '…' : ''}.` };
+  if (r.dbs) return { ok: true, text: `Contiene ${r.dbs} ${r.dbs === 1 ? 'modello' : 'modelli'} DbSchema (.dbs): potrai importarli.` };
+  return { ok: false, text: 'Non contiene open-schema.yaml né modelli .dbs: si clona lo stesso, ma non si aprirà come Progetto.' };
+};
+
+export function UrlDialog({ title, label, confirmLabel, optional, probe, onConfirm, onClose }: {
+  title: string; label: string; confirmLabel: string; optional?: boolean; /** Checks what the repository holds, on request. */ probe?: (url: string) => Promise<RemoteScan>; onConfirm: (url: string) => void; onClose: () => void;
 }) {
   const [v, setV] = useState('');
+  const [scan, setScan] = useState<{ busy?: boolean; ok?: boolean; text?: string; error?: string }>({});
   const ok = optional || v.trim().length > 0;
+  const check = async () => {
+    setScan({ busy: true });
+    try { setScan(scanText(await probe!(v.trim()))); } catch (e) { setScan({ error: errorText(e) }); }
+  };
   return (
-    <Dialog width={460} title={title} onClose={onClose}
+    <Dialog width={probe ? 520 : 460} title={title} onClose={onClose}
       footer={<><span className="spacer" /><button className="btn" onClick={onClose}>Annulla</button><button className="btn primary" disabled={!ok} onClick={() => onConfirm(v.trim())}>{confirmLabel}</button></>}>
       <label style={{ display: 'grid', gap: 6, padding: '16px 20px' }}>
         <span className="muted" style={{ fontSize: 12 }}>{label}</span>
-        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && ok) onConfirm(v.trim()); }} />
-        <span className="faint" style={{ fontSize: 11.5 }}>Usa il Git del sistema: le credenziali sono quelle già configurate lì.</span>
+        <span style={{ display: 'flex', gap: 8 }}>
+          <input className="input" style={{ flex: 1 }} autoFocus value={v} onChange={(e) => { setV(e.target.value); setScan({}); }} onKeyDown={(e) => { if (e.key === 'Enter' && ok) onConfirm(v.trim()); }} />
+          {probe && <button type="button" className="btn" disabled={!ok || scan.busy} aria-label="Controlla il repository" onClick={() => void check()}>{scan.busy ? 'Controllo…' : 'Controlla'}</button>}
+        </span>
+        {scan.error && <span role="alert" className="field-err">{scan.error}</span>}
+        {scan.text && <span role="status" className={`scan ${scan.ok ? 'ok' : 'warn'}`}>{scan.ok ? <Check size={14} /> : <AlertTriangle size={14} />}{scan.text}</span>}
+        <span className="faint" style={{ fontSize: 11.5 }}>Usa il Git del sistema: le credenziali sono quelle già configurate lì.{probe && ' Il controllo scarica solo l’elenco dei file.'}</span>
       </label>
     </Dialog>
   );

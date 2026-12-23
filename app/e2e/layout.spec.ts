@@ -2,6 +2,7 @@
 // or squeezed. Positions and real hit tests, not only "the element exists": Playwright scrolls hidden
 // containers by itself, a user cannot.
 import { expect, test, type Page } from '@playwright/test';
+import { viaMore } from './menus';
 import type { ProjectView, Table } from '../src/api/bindings';
 
 const col = (name: string, data_type: string, not_null = false) => ({ name, data_type, not_null, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] });
@@ -65,11 +66,15 @@ for (const size of [[1300, 800], [1100, 700]] as [number, number][]) {
   });
 }
 
-test('what leaves a narrow top bar is still reachable from "Altre azioni"', async ({ page }) => {
+test('the top bar keeps few controls: the rest is in "Altre azioni" and in the Sincronizza menu', async ({ page }) => {
   await boot(page, [1300, 800]);
-  await expect(page.getByRole('button', { name: 'Importa', exact: true })).toBeHidden();
-  await page.getByRole('button', { name: 'Altre azioni' }).click();
-  await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByRole('menuitem')).toHaveText(['Importa…', 'DDL completo', 'Datasource…', 'Collega coding agent']);
+  for (const gone of ['Importa', 'DDL completo', 'Collega coding agent', 'Confronta', 'Aspetto']) await expect(page.locator('.topbar').getByRole('button', { name: gone, exact: true })).toHaveCount(0);
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
+  await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByRole('menuitem, menuitemradio')).toBeDefined();
+  for (const item of ['Importa DDL…', 'Datasource…', 'Collega coding agent', 'Tema chiaro']) await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByText(item)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Opzioni di sincronizzazione' }).click();
+  await expect(page.getByRole('menu', { name: 'Opzioni di sincronizzazione' }).getByRole('menuitem')).toHaveText(['Confronta con il database', 'DDL completo']);
 });
 
 test('panels at the smallest window: every panel inside it, the diagram keeps room, buttons clickable', async ({ page }) => {
@@ -92,8 +97,7 @@ test('panels at the smallest window: every panel inside it, the diagram keeps ro
 for (const size of [[1440, 900], [1100, 700], [960, 600]] as [number, number][]) {
   test(`Datasource dialog at ${size.join('x')}: inside the window, its action buttons always reachable`, async ({ page }) => {
     await boot(page, size);
-    if (size[0] <= 1780) { await page.getByRole('button', { name: 'Altre azioni' }).click(); await page.getByRole('menuitem', { name: 'Datasource…' }).click(); }
-    else await page.getByRole('button', { name: 'Datasource', exact: true }).click();
+    await viaMore(page, 'Datasource…');
     await page.getByRole('button', { name: 'Aggiungi' }).click();
     expect(await reachable(page, '.dialog')).toBeNull();
     // A long form scrolls inside the dialog; the footer, with Salva, never leaves the screen.

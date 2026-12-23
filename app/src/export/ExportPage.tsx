@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Diagram, ExportDoc, ProjectView, Usage } from '../api/bindings';
-import { DocsView } from '../components/Docs';
+import { DocsView, TableDoc } from '../components/Docs';
 import { autoLayout, MAIN_DIAGRAM, tkey } from '../lib/model';
 import { ExportDiagram } from './ExportDiagram';
 
@@ -24,8 +24,45 @@ function useRoute() {
   return { page, rest: safeDecode(rest) };
 }
 
+/** One diagram, explorable like the app (zoom, pan), and under it the documentation of its tables; a click on a table goes to its page. */
+function SingleDiagram({ doc }: { doc: ExportDoc }) {
+  const path = doc.single!;
+  const diagram = doc.diagrams[path] ?? allTables(doc);
+  const tables = [...doc.tables].sort((a, b) => tkey(a).localeCompare(tkey(b)));
+  const scroller = useRef<HTMLDivElement>(null);
+  const [lit, setLit] = useState<string>();
+  const heightPx = Math.round(window.innerHeight * 0.72);
+  const goDoc = (k: string) => {
+    const el = document.getElementById(`doc:${k}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setLit(k);
+  };
+  const usagesOf = (key: string): Usage[] => (doc.views[key] ?? []).map((object) => ({ kind: 'view', object, detail: '', exact: true }));
+  return (
+    <div ref={scroller} style={{ height: '100%', overflow: 'auto' }}>
+      <header className="topbar"><b className="grow">{doc.name}</b><span className="muted">{diagram.diagram}</span></header>
+      <div id="diagram"><ExportDiagram diagram={diagram} tables={doc.tables} onOpen={goDoc} heightPx={heightPx} /></div>
+      <main className="docs-page" style={{ maxWidth: 900, margin: '0 auto' }}>
+        <h1 style={{ fontSize: 18 }}>Tabelle del diagramma ({tables.length})</h1>
+        {tables.map((t) => {
+          const k = tkey(t);
+          return (
+            <section key={k} id={`doc:${k}`} aria-label={`Tabella ${k}`} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
+              <TableDoc table={t} tables={doc.tables} usages={usagesOf(k)} onGo={goDoc} />
+              <a className="btn" href="#diagram" onClick={(e) => { e.preventDefault(); scroller.current?.scrollTo({ top: 0, behavior: 'smooth' }); }}>↑ Torna al diagramma</a>
+            </section>
+          );
+        })}
+        {!tables.length && <p className="faint">Il diagramma non ha tabelle.</p>}
+      </main>
+    </div>
+  );
+}
+
 export function ExportPage({ doc }: { doc: ExportDoc }) {
   const { page, rest } = useRoute();
+  if (doc.single) return <SingleDiagram doc={doc} />;
   const top = (
     <header className="topbar">
       <b className="grow">{doc.name}</b>

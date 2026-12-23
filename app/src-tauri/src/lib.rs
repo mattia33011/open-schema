@@ -304,25 +304,30 @@ fn import_apply(app: AppHandle, state: State<'_, AppState>, sql: String, resolut
 /// Asks where to save a diagram export and writes it there. The path comes from the dialog, never
 /// from the webview. Returns the chosen path, or `None` when the user cancels.
 #[tauri::command(async)]
-fn export_diagram(app: AppHandle, name: String, png_base64: Option<String>, svg: Option<String>) -> Res<Option<String>> {
+fn export_diagram(app: AppHandle, name: String, png_base64: Option<String>, svg: Option<String>, pdf_base64: Option<String>) -> Res<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let ext = if png_base64.is_some() { "png" } else { "svg" };
+    let ext = if png_base64.is_some() { "png" } else if pdf_base64.is_some() { "pdf" } else { "svg" };
     let stem: String = name.chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).collect();
     let picked = app.dialog().file().set_title("Esporta il diagramma").set_file_name(format!("{stem}.{ext}")).add_filter(ext.to_uppercase(), &[ext]).blocking_save_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let path = path.to_string_lossy().into_owned();
-    write_export(&path, png_base64, svg)?;
+    write_export(&path, png_base64, svg, pdf_base64)?;
     Ok(Some(path))
 }
 
 /// Writes a PNG (base64, data URL allowed) or an SVG (text) at a path with the matching extension.
-fn write_export(path: &str, png_base64: Option<String>, svg: Option<String>) -> Res<()> {
+fn write_export(path: &str, png_base64: Option<String>, svg: Option<String>, pdf_base64: Option<String>) -> Res<()> {
     use base64::Engine;
     let lower = path.to_lowercase();
-    let bytes = match (png_base64, svg) {
-        (Some(b), None) if lower.ends_with(".png") => base64::engine::general_purpose::STANDARD.decode(b.trim_start_matches("data:image/png;base64,")).map_err(|e| e.to_string())?,
-        (None, Some(s)) if lower.ends_with(".svg") => s.into_bytes(),
-        _ => return Err("Serve un file .png o .svg con il contenuto corrispondente".into()),
+    let bytes = match (png_base64, svg, pdf_base64) {
+        (Some(b), None, None) if lower.ends_with(".png") => base64::engine::general_purpose::STANDARD.decode(b.trim_start_matches("data:image/png;base64,")).map_err(|e| e.to_string())?,
+        (None, Some(s), None) if lower.ends_with(".svg") => s.into_bytes(),
+        (None, None, Some(b)) if lower.ends_with(".pdf") => {
+            let bytes = base64::engine::general_purpose::STANDARD.decode(b.trim_start_matches("data:application/pdf;base64,")).map_err(|e| e.to_string())?;
+            if !bytes.starts_with(b"%PDF-") { return Err("Il contenuto non è un PDF".into()); }
+            bytes
+        }
+        _ => return Err("Serve un file .png, .svg o .pdf con il contenuto corrispondente".into()),
     };
     std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}"))
 }
@@ -482,6 +487,18 @@ fn docs_export(app: AppHandle, state: State<'_, AppState>) -> Res<Option<String>
     Ok(Some(path.to_string_lossy().into_owned()))
 }
 
+/// One diagram as an explorable HTML page with its tables' documentation; the path comes from the save dialog.
+#[tauri::command(async)]
+fn diagram_html_export(app: AppHandle, state: State<'_, AppState>, diagram: String, name: String) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let html = with_session(&state, |s| open_schema_cli::docs::html_of_diagram(&s.project, &diagram))?;
+    let stem: String = name.chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).collect();
+    let picked = app.dialog().file().set_title("Esporta il diagramma in HTML").set_file_name(format!("{stem}.html")).add_filter("HTML", &["html"]).blocking_save_file();
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 /// After HEAD moved by a pull or a merge: what those commits changed is accepted, so it is never
 /// marked `esterna` even while uncommitted local edits make the files differ from HEAD.
 fn accept_pulled(state: &AppState) {
@@ -593,6 +610,12 @@ fn git_clone(url: String, into: String) -> Res<()> {
     git::clone(&url, Path::new(&into))
 }
 
+/// Checks what a repository holds (a Project, or `.dbs` models) before cloning it.
+#[tauri::command(async)]
+fn git_probe(url: String) -> Res<git::RemoteScan> {
+    git::probe(&url)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -646,12 +669,14 @@ pub fn run() {
             datasource::ds_test,
             datasource::target_set,
             datasource::schemas_list,
+            datasource::table_read,
             datasource::compare_run,
             datasource::sync_import,
             datasource::plan_build,
             datasource::apply_run,
             datasource::save_text,
             docs_export,
+            diagram_html_export,
             git_info,
             git_fetch,
             git_pull,
@@ -667,6 +692,7 @@ pub fn run() {
             git_diff,
             git_init,
             git_clone,
+            git_probe,
             clone_scan
         ])
         .build(tauri::generate_context!())
@@ -727,19 +753,24 @@ mod export_tests {
     use super::write_export as export_file_at;
 
     #[test]
-    fn exports_png_and_svg_only_with_matching_extension() {
+    fn exports_png_svg_and_pdf_only_with_matching_extension() {
         let dir = std::env::temp_dir().join(format!("os-export-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("d.PNG").to_string_lossy().into_owned();
-        export_file_at(&png, Some("data:image/png;base64,iVBORw0K".into()), None).unwrap();
+        export_file_at(&png, Some("data:image/png;base64,iVBORw0K".into()), None, None).unwrap();
         assert_eq!(&std::fs::read(&png).unwrap()[..4], b"\x89PNG");
         let svg = dir.join("d.svg").to_string_lossy().into_owned();
-        export_file_at(&svg, None, Some("<svg/>".into())).unwrap();
+        export_file_at(&svg, None, Some("<svg/>".into()), None).unwrap();
         assert_eq!(std::fs::read_to_string(&svg).unwrap(), "<svg/>");
-        assert!(export_file_at(&svg, Some("iVBO".into()), None).is_err());
-        assert!(export_file_at(&png, None, Some("<svg/>".into())).is_err());
-        assert!(export_file_at(&png, Some("not base64!".into()), None).is_err());
-        assert!(export_file_at(&dir.join("x.txt").to_string_lossy(), None, Some("x".into())).is_err());
+        assert!(export_file_at(&svg, Some("iVBO".into()), None, None).is_err());
+        assert!(export_file_at(&png, None, Some("<svg/>".into()), None).is_err());
+        assert!(export_file_at(&png, Some("not base64!".into()), None, None).is_err());
+        assert!(export_file_at(&dir.join("x.txt").to_string_lossy(), None, Some("x".into()), None).is_err());
+        let pdf = dir.join("d.pdf").to_string_lossy().into_owned();
+        export_file_at(&pdf, None, None, Some("data:application/pdf;base64,JVBERi0xLjQK".into())).unwrap();
+        assert_eq!(&std::fs::read(&pdf).unwrap()[..5], b"%PDF-");
+        assert!(export_file_at(&pdf, None, None, Some("aGVsbG8=".into())).is_err()); // not a PDF
+        assert!(export_file_at(&png, None, None, Some("JVBERi0xLjQK".into())).is_err()); // wrong extension
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

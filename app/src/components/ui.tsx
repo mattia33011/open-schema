@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, X } from 'lucide-react';
+import { folderError } from '../lib/model';
 
 export function Dialog({ title, sub, width, onClose, children, footer }: {
   title: ReactNode; sub?: ReactNode; width: number; onClose: () => void; children: ReactNode; footer?: ReactNode;
@@ -62,21 +63,36 @@ export function ConfirmDialog({ title, body, confirmLabel, danger, onConfirm, on
   );
 }
 
-/** Asks for one line of text (a name). `check` returns an error message to show, or undefined. */
-export function PromptDialog({ title, label, initial = '', confirmLabel, check, onConfirm, onClose }: {
-  title: string; label: string; initial?: string; confirmLabel: string; check?: (v: string) => string | undefined; onConfirm: (v: string) => void; onClose: () => void;
+
+/** Asks for one line of text (a name), and optionally a folder. `check` returns an error message to show, or undefined. */
+export function PromptDialog({ title, label, initial = '', confirmLabel, check, folder, onConfirm, onClose }: {
+  title: string; label: string; initial?: string; confirmLabel: string; check?: (v: string) => string | undefined;
+  /** Adds a "Cartella" field, with the existing folders as suggestions; its value is the second argument of `onConfirm`. */
+  folder?: { initial: string; options: string[] };
+  onConfirm: (v: string, folder: string) => void; onClose: () => void;
 }) {
   const [v, setV] = useState(initial);
+  const [f, setF] = useState(folder?.initial ?? '');
+  const folderErr = folder ? folderError(f.trim()) : undefined;
   const err = v.trim() ? check?.(v) : 'Il nome non può essere vuoto.';
-  const ok = () => { if (!err) { onConfirm(v.trim()); onClose(); } };
+  const ok = () => { if (!err && !folderErr) { onConfirm(v.trim(), f.trim()); onClose(); } };
+  const enter = (e: React.KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } };
   return (
     <Dialog width={420} title={title} onClose={onClose}
-      footer={<><span className="spacer" /><button className="btn" onClick={onClose}>Annulla</button><button className="btn primary" disabled={!!err} onClick={ok}>{confirmLabel}</button></>}>
+      footer={<><span className="spacer" /><button className="btn" onClick={onClose}>Annulla</button><button className="btn primary" disabled={!!err || !!folderErr} onClick={ok}>{confirmLabel}</button></>}>
       <label style={{ display: 'grid', gap: 6, padding: '16px 20px' }}>
         <span className="muted" style={{ fontSize: 12 }}>{label}</span>
-        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); ok(); } }} />
+        <input className="input" autoFocus value={v} onChange={(e) => setV(e.target.value)} onKeyDown={enter} />
         {err && v.trim() && <span className="field-err" role="alert">{err}</span>}
       </label>
+      {folder && (
+        <label style={{ display: 'grid', gap: 6, padding: '0 20px 16px' }}>
+          <span className="muted" style={{ fontSize: 12 }}>Cartella (vuota = nessuna; una nuova si crea scrivendola)</span>
+          <input className="input mono" list="prompt-folders" aria-label="Cartella" placeholder="shipments" spellCheck={false} value={f} onChange={(e) => setF(e.target.value)} onKeyDown={enter} />
+          <datalist id="prompt-folders">{folder.options.map((o) => <option key={o} value={o} />)}</datalist>
+          {folderErr && <span className="field-err" role="alert">{folderErr}</span>}
+        </label>
+      )}
     </Dialog>
   );
 }
@@ -108,10 +124,10 @@ export function Menu({ trigger, items, align = 'left', label }: {
   );
 }
 
-export type MenuItem = { label: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; title?: string } | 'sep';
+export type MenuItem = { label: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; title?: string } | { heading: string } | 'sep';
 
 function menuItems(items: MenuItem[], close: () => void) {
-  return items.map((it, i) => it === 'sep' ? <div key={i} className="menu-sep" role="separator" /> : (
+  return items.map((it, i) => it === 'sep' ? <div key={i} className="menu-sep" role="separator" /> : 'heading' in it ? <div key={i} className="menu-heading" role="presentation">{it.heading}</div> : (
     <button key={i} role={it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={it.checked} title={it.title}
       className={`menu-item${it.danger ? ' danger' : ''}`} disabled={it.disabled} onClick={() => { close(); it.onClick(); }}>
       {it.checked !== undefined && <span className="menu-check">{it.checked && <Check size={12} />}</span>}{it.label}
@@ -314,5 +330,19 @@ export function Resizer({ edge, value, min, max, onChange, label, className = ''
         const shrink = { right: 'ArrowLeft', left: 'ArrowRight', top: 'ArrowDown', bottom: 'ArrowUp' }[edge];
         if (e.key === grow || e.key === shrink) { e.preventDefault(); onChange(clamp(value + (e.key === grow ? 16 : -16))); }
       }} />
+  );
+}
+
+/** "Direzione → Oggetti → Importa": where the person is in the sync, at the top of its dialogs. */
+export function Steps({ labels, current, route }: { labels: string[]; current: number; route?: ReactNode }) {
+  return (
+    <ol className="steps" aria-label="Passi">
+      {labels.map((l, i) => (
+        <li key={l} className={i < current ? 'done' : i === current ? 'on' : ''} aria-current={i === current ? 'step' : undefined}>
+          <span className="steps-n">{i < current ? '✓' : i + 1}</span>{l}
+        </li>
+      ))}
+      {route && <li className="steps-route mono">{route}</li>}
+    </ol>
   );
 }

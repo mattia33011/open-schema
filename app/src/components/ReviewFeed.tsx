@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Bot, Check, ChevronDown, ChevronRight, Undo2 } from 'lucide-react';
 import type { ReviewItem, Target } from '../api/bindings';
+import { LineDiff } from './LineDiff';
 import { byTime, CHANGE_LABEL, originLabel, origins, targetLabel, timeLabel } from '../lib/review';
 
 /** "Attività dell'agente" (SPEC §7.4): Changes made outside the UI, newest first, each with its diff,
@@ -60,10 +61,7 @@ export function ReviewFeed({ items, onAccept, onReject, title = "Attività dell'
                 {onAccept && <button className="btn sm primary" onClick={() => onAccept([i.target])}><Check size={13} />Accetta</button>}
               </div>
               {shown && (
-                <div className="feed-diff mono">
-                  {i.before !== null && <pre className="del" aria-label="Prima">{i.before}</pre>}
-                  {i.after !== null && <pre className="add" aria-label="Dopo">{i.after}</pre>}
-                </div>
+                <LineDiff before={i.before} after={i.after} />
               )}
             </li>
           );

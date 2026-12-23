@@ -335,7 +335,11 @@ export type ExportDoc = { name: string, tables: Array<Table>, diagrams: { [key i
 /**
  * Views that use a table (`schema.table` → view names), for the page's "Relazioni".
  */
-views: { [key in string]: Array<string> }, };
+views: { [key in string]: Array<string> }, 
+/**
+ * Set when the page is one diagram with the documentation of its tables (the diagram's path).
+ */
+single?: string, };
 
 export type Conflict = { 
 /**

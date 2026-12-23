@@ -1,6 +1,6 @@
 //! The documentation export: what leaves the Project, and that a hostile name or comment can never
 //! become markup or script in the single HTML file.
-use open_schema_core::export::{doc, embed_json, render, DATA_SLOT};
+use open_schema_core::export::{doc, doc_of_diagram, embed_json, render, DATA_SLOT};
 use open_schema_core::project::Project;
 use std::fs;
 
@@ -72,4 +72,28 @@ fn the_template_must_have_exactly_one_data_slot() {
     assert!(render(&format!("{DATA_SLOT}{DATA_SLOT}"), &d).is_err());
     let ok = render(&format!("a{DATA_SLOT}b"), &d).unwrap();
     assert!(ok.starts_with("a<script id=\"os-data\" type=\"application/json\">{") && ok.ends_with("}</script>b"));
+}
+
+#[test]
+fn one_diagram_keeps_only_its_tables_and_nothing_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = dir.path();
+    fs::create_dir_all(r.join("schema/public")).unwrap();
+    fs::create_dir_all(r.join("diagrams")).unwrap();
+    fs::write(r.join("open-schema.yaml"), "name: shop\n").unwrap();
+    fs::write(r.join("schema/public/t.sql"), "CREATE TABLE public.a (id int);\nCREATE TABLE public.b (id int);\nCREATE TABLE public.c (id int);\n").unwrap();
+    fs::write(r.join("diagrams/main.yaml"), "diagram: Main\nentities:\n- {ref: public.a, x: 0, y: 0}\n- {ref: public.b, x: 9, y: 9}\n").unwrap();
+    fs::write(r.join("diagrams/two.yaml"), "diagram: Two\nentities:\n- {ref: public.b, x: 5, y: 5, ai: {from: 'mcp:claude', at: '2026-01-01T00:00:00Z'}}\n").unwrap();
+    let p = Project::open(r).unwrap();
+    let d = doc_of_diagram(&p, "diagrams/two.yaml").unwrap();
+    assert_eq!(d.tables.iter().map(|t| t.name.to_string()).collect::<Vec<_>>(), ["public.b"]);
+    assert_eq!(d.diagrams.keys().collect::<Vec<_>>(), ["diagrams/two.yaml"]);
+    assert_eq!(d.single.as_deref(), Some("diagrams/two.yaml"));
+    assert!(!render(TEMPLATE, &d).unwrap().contains("mcp:claude"));
+    // No main file: the main diagram shows every table; an unknown path is an error.
+    fs::remove_file(r.join("diagrams/main.yaml")).unwrap();
+    let p = Project::open(r).unwrap();
+    assert_eq!(doc_of_diagram(&p, "diagrams/main.yaml").unwrap().tables.len(), 3);
+    assert!(doc_of_diagram(&p, "diagrams/none.yaml").is_err());
+    assert!(doc(&p).single.is_none());
 }

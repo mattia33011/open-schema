@@ -15,6 +15,14 @@ pub fn html(p: &Project) -> Result<String, String> {
     export::render(TEMPLATE, &export::doc(p))
 }
 
+/// The HTML file for one diagram (explorable) with the documentation of its tables.
+pub fn html_of_diagram(p: &Project, path: &str) -> Result<String, String> {
+    if !TEMPLATE_BUILT {
+        return Err("Questa build non include il template della documentazione (npm run build:export in app/)".into());
+    }
+    export::render(TEMPLATE, &export::doc_of_diagram(p, path)?)
+}
+
 /// Writes the HTML file; returns its size in bytes.
 pub fn write(p: &Project, out: &std::path::Path) -> Result<usize, String> {
     let html = html(p)?;

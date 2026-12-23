@@ -1,8 +1,0 @@
-diagram: Principale
-show: columns
-entities:
-  - { ref: public.nuova_tabella, x: 378, y: 191 }
-  - { ref: public.shipments, x: 40, y: 40 }
-  - { ref: public.test, x: 99, y: 381 }
-areas: []
-notes: []

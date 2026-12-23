@@ -4,6 +4,15 @@ import type { Area, Column, Diagram, Entity, Op, Patch, ProjectView, QName, Show
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
 
+const SCHEMA_COLORS = ['#2DD4BF', '#F5A524', '#A78BFA', '#F472B6', '#38BDF8', '#A3E635'];
+/** One stable colour per schema name (same schema, same colour, in every diagram and session). */
+export function schemaColor(schema: string): string {
+  if (schema === 'public') return SCHEMA_COLORS[0];
+  let h = 0;
+  for (const ch of schema) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return SCHEMA_COLORS[1 + (h % (SCHEMA_COLORS.length - 1))];
+}
+
 export const qkey = (q: QName) => `${q.schema}.${q.name}`;
 export const tkey = (t: Table) => qkey(t.name);
 
@@ -123,12 +132,19 @@ export function tablesOf(view: ProjectView, path: string): Table[] {
   return view.tables.filter((t) => refs.has(tkey(t)));
 }
 
-/** A free file name for a new diagram: `diagrams/<slug>.yaml`. */
-export function newDiagramPath(view: ProjectView, name: string): string {
+/** The folders diagrams already live in (`erp`, `shipments`…), sorted. */
+export const diagramFolders = (view: ProjectView): string[] => [...new Set(diagramList(view).map((d) => d.folder).filter(Boolean))].sort();
+
+/** The path of diagram `path` once moved to `folder` ('' = the root): same file name. */
+export const movedPath = (path: string, folder: string): string => `diagrams/${folder ? `${folder}/` : ''}${path.split('/').pop()}`;
+
+/** A free file name for a new diagram: `diagrams/<folder>/<slug>.yaml`. */
+export function newDiagramPath(view: ProjectView, name: string, folder = ''): string {
   const slug = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'diagramma';
   const taken = new Set(Object.keys(view.diagrams).map((p) => p.toLowerCase()));
-  let path = `diagrams/${slug}.yaml`;
-  for (let n = 2; taken.has(path.toLowerCase()); n++) path = `diagrams/${slug}-${n}.yaml`;
+  const dir = folder ? `diagrams/${folder}/` : 'diagrams/';
+  let path = `${dir}${slug}.yaml`;
+  for (let n = 2; taken.has(path.toLowerCase()); n++) path = `${dir}${slug}-${n}.yaml`;
   return path;
 }
 
@@ -257,3 +273,6 @@ export function searchTables(tables: Table[], q: string, limit = 20): Hit[] {
   }
   return hits.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label)).slice(0, limit).map((h) => ({ table: h.table, column: h.column, label: h.label }));
 }
+
+/** A folder of diagrams: `a/b` with letters, digits and `- _ . %` in each part; empty = none. */
+export const folderError = (f: string): string | undefined => (f === '' || f.split('/').every((p) => /^[A-Za-z0-9._%-]+$/.test(p) && p !== '.' && p !== '..') ? undefined : 'Cartella non valida: usa lettere, numeri, - _ . e / tra le parti.');

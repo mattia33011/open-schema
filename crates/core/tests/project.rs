@@ -162,8 +162,8 @@ fn dialect_override_files_are_left_alone() {
 
 #[test]
 fn fixtures_are_already_canonical() {
-    for name in ["shop", "pagila", "adventureworks"] {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures").join(name);
+    for (dir, name) in [("fixtures", "shop"), ("fixtures", "pagila"), ("fixtures", "adventureworks"), ("examples", "library"), ("examples", "clinic"), ("examples", "school")] {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(dir).join(name);
         let p = Project::open(&root).unwrap();
         assert!(p.issues.iter().all(|i| i.severity != Severity::Error), "{name}: {:?}", p.issues);
         for (path, content) in p.render() {

@@ -24,6 +24,9 @@ export interface E2EState {
   ds?: DatasourcesView;
   test?: TestReport | string;
   compare?: CompareView | string;
+  /** What `git_probe` returns (default: a Project at the top), or the error it fails with. */
+  probe?: { project: boolean; projects: string[]; dbs: number };
+  probeError?: string;
   /** What `clone_scan` returns (default: the cloned folder is a Project). */
   cloneScan?: CloneScan;
   /** What `schemas_list` returns (default: the schemas of `compare`). */
@@ -43,7 +46,18 @@ function applyDiagram(diagrams: Record<string, Diagram>, o: DiagramOp, patch: Ap
   const touch = (path: string) => { patch.diagrams[path] = structuredClone(diagrams[path]); };
   switch (o.op) {
     case 'CreateDiagram': diagrams[o.path] = { diagram: o.name, show: 'columns', entities: [], areas: [], notes: [] }; break;
-    case 'RenameDiagram': d.diagram = o.name; break;
+    case 'RenameDiagram': {
+      d.diagram = o.name;
+      if (o.new_path && o.new_path !== o.path) {
+        if (Object.keys(diagrams).some((k) => k.toLowerCase() === o.new_path!.toLowerCase())) throw `Il diagramma ${o.new_path} esiste già`;
+        diagrams[o.new_path] = d;
+        delete diagrams[o.path];
+        patch.removed_diagrams.push(o.path);
+        touch(o.new_path);
+        return;
+      }
+      break;
+    }
     case 'DeleteDiagram': delete diagrams[o.path]; patch.removed_diagrams.push(o.path); return;
     case 'AddEntities': d.entities.push(...o.entities); break;
     case 'RemoveEntities': d.entities = d.entities.filter((e) => !o.tables.includes(e.ref)); break;
@@ -83,7 +97,8 @@ export function installMock() {
     }
     switch (cmd) {
       case 'plugin:dialog|open': return state.pick === undefined ? '/tmp/progetto' : state.pick;
-      case 'export_diagram': return `/tmp/export.${(args as { pngBase64: string | null }).pngBase64 ? 'png' : 'svg'}`;
+      case 'export_diagram': { const a = args as { pngBase64: string | null; pdfBase64: string | null }; return `/tmp/export.${a.pngBase64 ? 'png' : a.pdfBase64 ? 'pdf' : 'svg'}`; }
+      case 'diagram_html_export': return '/tmp/export.html';
       case 'object_usages': return state.usages ?? [];
       case 'agents_status': return state.agents ?? { agents: [], command: null };
       case 'agents_preview': return state.preview ?? [];
@@ -101,6 +116,7 @@ export function installMock() {
       case 'project_open': case 'project_create':
         if (state.openError || state.openDelay) return new Promise((ok, fail) => setTimeout(() => (state.openError ? fail(state.openError) : ok(state.view)), state.openDelay ?? 0));
         return state.view;
+      case 'git_probe': if (state.probeError) throw state.probeError; return state.probe ?? { project: true, projects: [], dbs: 0 };
       case 'clone_scan': return state.cloneScan ?? { project: (args as { path: string }).path, dbs: [], projects: [] };
       case 'import_dbs': if (!state.imported) throw 'import non previsto'; return state.imported;
       case 'import_convert': if (!state.conversion) throw 'conversione non prevista'; return state.conversion;
@@ -183,6 +199,13 @@ export function installMock() {
         const { env, id } = args as { env: string; id: string | null };
         ds!.environments.find((e) => e.name === env)!.datasource = id;
         return ds;
+      }
+      case 'table_read': {
+        const a = args as { schema: string; name: string; filter: string; limit: number };
+        if (a.filter.includes('boom')) throw 'column "boom" does not exist';
+        const all = [['1', 'open'], ['2', 'closed'], ['3', null], ['4', 'open'], ['5', 'open'], ['6', 'open'], ['7', 'closed']];
+        const rows = all.filter((r) => !a.filter || (a.filter.includes('open') ? r[1] === 'open' : true)).slice(0, a.limit);
+        return { columns: ['id', 'status'], rows };
       }
       case 'schemas_list': {
         if (typeof state.compare === 'string') throw state.compare;

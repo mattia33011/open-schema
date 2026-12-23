@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { newDiagramMenu, viaMore, viaSync } from './menus';
 import type { ProjectView, Table } from '../src/api/bindings';
+import { bigView } from './perf-data';
 
 const col = (name: string, data_type: string, not_null = false) => ({ name, data_type, not_null, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] });
 const customer: Table = {
@@ -38,7 +40,7 @@ async function choose(page: Page, list: ReturnType<Page['getByRole']>, option: s
 }
 
 /** Clicks empty canvas, away from nodes and panels. */
-const pane = (page: Page) => page.locator('.react-flow__pane').click({ position: { x: 20, y: 20 } });
+const pane = (page: Page) => page.locator('.react-flow__pane').click({ position: { x: 600, y: 20 } });
 
 async function openProject(page: Page) {
   await page.getByRole('button', { name: /Apri Progetto/ }).click();
@@ -122,7 +124,7 @@ test('deleting a table asks first and lists the FKs that go with it', async ({ p
 test('full DDL opens in a dialog', async ({ page }) => {
   await boot(page);
   await openProject(page);
-  await page.getByRole('button', { name: 'DDL completo' }).click();
+  await viaSync(page, 'DDL completo');
   await expect(page.getByRole('dialog')).toContainText('CREATE TABLE public.customer');
   await page.getByRole('button', { name: 'Chiudi' }).last().click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -241,7 +243,7 @@ test('a .sql file dropped on the canvas is converted at the drop point', async (
 test('the Importa dialog converts side by side and imports next to the diagram', async ({ page }) => {
   await boot(page, { conversion: CONVERSION });
   await openProject(page);
-  await page.getByRole('button', { name: 'Importa', exact: true }).click();
+  await viaMore(page, 'Importa DDL…');
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByRole('button', { name: 'Importa', exact: true })).toBeDisabled();
   await dialog.getByLabel('Sorgente').fill(DDL);
@@ -263,7 +265,7 @@ test('the Importa dialog converts side by side and imports next to the diagram',
 test('name style options are sent with the conversion and remembered', async ({ page }) => {
   await boot(page, { conversion: CONVERSION });
   await openProject(page);
-  await page.getByRole('button', { name: 'Importa', exact: true }).click();
+  await viaMore(page, 'Importa DDL…');
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Sorgente').fill(DDL);
   await expect(dialog.getByRole('list', { name: 'Risultato PostgreSQL' }).getByRole('button')).toHaveCount(2);
@@ -279,7 +281,7 @@ test('name style options are sent with the conversion and remembered', async ({ 
 test('Importa waits for the conversion of the latest text, and objects already there are reported', async ({ page }) => {
   await boot(page, { conversion: CONVERSION, skipped: ['view public.recent'] });
   await openProject(page);
-  await page.getByRole('button', { name: 'Importa', exact: true }).click();
+  await viaMore(page, 'Importa DDL…');
   const dialog = page.getByRole('dialog');
   const go = dialog.getByRole('button', { name: 'Importa', exact: true });
   await dialog.getByLabel('Sorgente').fill(DDL);
@@ -294,7 +296,7 @@ test('Importa waits for the conversion of the latest text, and objects already t
 test('a paste while the Importa dialog is open does not start a canvas import', async ({ page }) => {
   await boot(page, { conversion: CONVERSION });
   await openProject(page);
-  await page.getByRole('button', { name: 'Importa', exact: true }).click();
+  await viaMore(page, 'Importa DDL…');
   await page.evaluate((text) => {
     const e = new ClipboardEvent('paste', { clipboardData: new DataTransfer(), bubbles: true });
     e.clipboardData!.setData('text/plain', text);
@@ -309,8 +311,8 @@ test('diagrams: create, switch, add a table, rename, delete; "Tutte le tabelle" 
   await openProject(page);
   const nav = page.getByRole('navigation', { name: 'Diagrammi' });
   await expect(nav.getByRole('button', { name: 'Tutte le tabelle' })).toHaveAttribute('aria-current', 'true');
-  await nav.getByRole('button', { name: 'Nuovo diagramma' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('Vendite');
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Vendite');
   await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
   await expect(nav.getByRole('button', { name: 'Vendite', exact: true })).toHaveAttribute('aria-current', 'true');
   await expect(page.locator('.tnode')).toHaveCount(0); // a new diagram starts empty
@@ -321,13 +323,13 @@ test('diagrams: create, switch, add a table, rename, delete; "Tutte le tabelle" 
   expect(created[0]).toEqual([{ kind: 'Diagram', op: 'CreateDiagram', path: 'diagrams/vendite.yaml', name: 'Vendite' }]);
   expect(created[1].some((o) => o.op === 'AddEntities' && o.path === 'diagrams/vendite.yaml')).toBe(true);
   // A name already used is refused.
-  await nav.getByRole('button', { name: 'Nuovo diagramma' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('vendite');
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('vendite');
   await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Esiste già');
   await page.keyboard.press('Escape');
   await nav.getByRole('button', { name: 'Rinomina Vendite' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('Ordini');
-  await page.getByRole('dialog').getByRole('button', { name: 'Rinomina' }).click();
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Ordini');
+  await page.getByRole('dialog').getByRole('button', { name: 'Salva' }).click();
   await expect(nav.getByRole('button', { name: 'Ordini', exact: true })).toBeVisible();
   await nav.getByRole('button', { name: 'Elimina Ordini' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Elimina diagramma' }).click();
@@ -340,11 +342,12 @@ test('notes, areas and the show mode on a diagram', async ({ page }) => {
   await boot(page);
   await openProject(page);
   // Show mode: names only hides the columns.
-  await page.getByRole('radio', { name: 'Nomi' }).click();
+  const show = async (mode: string) => { await page.getByRole('button', { name: 'Vista', exact: true }).click(); await page.getByRole('menuitemradio', { name: mode }).click(); };
+  await show('Solo nomi');
   await expect(page.locator('.tnode .trow')).toHaveCount(0);
-  await page.getByRole('radio', { name: 'Chiavi' }).click();
+  await show('Solo chiavi');
   await expect(page.locator('.tnode').first().locator('.trow')).toHaveCount(1);
-  await page.getByRole('radio', { name: 'Colonne' }).click();
+  await show('Colonne');
   // A note: add, edit by double click, delete.
   await page.getByRole('button', { name: 'Nota' }).click();
   await expect(page.locator('.note')).toHaveCount(1);
@@ -359,7 +362,7 @@ test('notes, areas and the show mode on a diagram', async ({ page }) => {
   await page.locator('.tnode').nth(0).click({ modifiers: ['Shift'] });
   await page.locator('.tnode').nth(1).click({ modifiers: ['Shift'] });
   await page.getByRole('button', { name: /Crea area \(2\)/ }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('Vendite');
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Vendite');
   await page.getByRole('dialog').getByRole('button', { name: 'OK' }).click();
   await expect(page.locator('.area')).toHaveCount(1);
   await page.getByRole('button', { name: 'Area Vendite' }).click();
@@ -423,6 +426,33 @@ test('the diagram exports as PNG and SVG where the user chooses', async ({ page 
   expect(exports[1].svg).toContain('customer');
 });
 
+test('the diagram exports as a real PDF and as an HTML page of that diagram', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await page.getByRole('button', { name: 'Esporta' }).click();
+  await page.getByRole('menuitem', { name: 'Documento PDF' }).click();
+  await expect(page.getByRole('status')).toContainText('/tmp/export.pdf');
+  const pdf = (await calls(page)).filter((c) => c.cmd === 'export_diagram').at(-1)!.args as unknown as { pdfBase64: string; pngBase64: string | null };
+  const bytes = Buffer.from(pdf.pdfBase64, 'base64');
+  expect(bytes.subarray(0, 5).toString()).toBe('%PDF-');
+  expect(bytes.subarray(-6).toString()).toContain('%%EOF');
+  expect(bytes.includes(Buffer.from('/DCTDecode'))).toBe(true);
+  expect(pdf.pngBase64).toBeNull();
+
+  await page.getByRole('button', { name: 'Esporta' }).click();
+  await page.getByRole('menuitem', { name: 'Pagina HTML esplorabile' }).click();
+  await expect(page.getByRole('status')).toContainText('/tmp/export.html');
+  expect((await calls(page)).find((c) => c.cmd === 'diagram_html_export')?.args).toEqual({ diagram: 'diagrams/main.yaml', name: 'tutte-le-tabelle' });
+
+  // The same menu carries the Project-wide exports.
+  await page.getByRole('button', { name: 'Esporta' }).click();
+  await page.getByRole('menuitem', { name: 'Documentazione HTML' }).click();
+  expect((await calls(page)).some((c) => c.cmd === 'docs_export')).toBe(true);
+  await page.getByRole('button', { name: 'Esporta' }).click();
+  await page.getByRole('menuitem', { name: 'DDL completo' }).click();
+  await expect(page.getByRole('dialog', { name: 'DDL completo' })).toBeVisible();
+});
+
 
 
 const ISSUES = [
@@ -476,9 +506,8 @@ test('annotations of a table and of a column are edited from the inspector', asy
 test('a table joins a diagram, shows only some columns, and leaves it', async ({ page }) => {
   await boot(page);
   await openProject(page);
-  const nav = page.getByRole('navigation', { name: 'Diagrammi' });
-  await nav.getByRole('button', { name: 'Nuovo diagramma' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('Clienti');
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Clienti');
   await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
   await page.getByRole('button', { name: 'customer', exact: true }).click();
   const region = page.getByRole('region', { name: 'Nel diagramma' });
@@ -547,9 +576,8 @@ test('review: picked tables belong to their diagram', async ({ page }) => {
   await openProject(page);
   await page.locator('.tnode').nth(0).click({ modifiers: ['Shift'] });
   await expect(page.getByRole('button', { name: /Crea area/ })).toBeVisible();
-  const nav = page.getByRole('navigation', { name: 'Diagrammi' });
-  await nav.getByRole('button', { name: 'Nuovo diagramma' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('X');
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('X');
   await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
   await expect(page.getByRole('button', { name: /Crea area/ })).toHaveCount(0);
 });
@@ -612,7 +640,7 @@ test('agent activity: diff, accept, restore, accept all; the feed goes when empt
   await expect(feed.getByText('aggiunta')).toBeVisible();
   await expect(page.locator('.tnode', { hasText: 'customer' }).locator('.ai-badge')).toBeVisible();
   await feed.getByRole('button', { name: 'Differenze di store.legacy' }).click();
-  await expect(feed.getByLabel('Prima')).toContainText('CREATE TABLE store.legacy');
+  await expect(feed.getByRole('group', { name: 'Differenze' })).toContainText('CREATE TABLE store.legacy');
   await feed.getByRole('button', { name: 'Ripristina' }).click();
   await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Reject', targets: [reviewItems[1].target] });
   await expect(feed.getByText('store.legacy')).toHaveCount(0);
@@ -645,7 +673,7 @@ const preview = [
 test('collega coding agent: preselection, preview, write, approval steps', async ({ page }) => {
   await boot(page, { agents, preview });
   await openProject(page);
-  await page.getByRole('button', { name: 'Collega coding agent' }).click();
+  await viaMore(page, 'Collega coding agent');
   const dlg = page.getByRole('dialog');
   await expect(dlg.getByRole('checkbox', { name: /Claude Code/ })).toBeChecked();
   await expect(dlg.getByRole('checkbox', { name: /Codex/ })).toBeChecked();
@@ -678,7 +706,7 @@ test('collega coding agent: preselection, preview, write, approval steps', async
 test('scollega previews the removal first', async ({ page }) => {
   await boot(page, { agents, preview: [{ path: '.codex/config.toml', before: 'x', after: null, error: null }] });
   await openProject(page);
-  await page.getByRole('button', { name: 'Collega coding agent' }).click();
+  await viaMore(page, 'Collega coding agent');
   await page.getByRole('button', { name: 'Scollega…' }).click();
   await expect(page.getByText('eliminato')).toBeVisible();
   await page.getByRole('dialog').getByRole('button', { name: 'Scollega', exact: true }).click();
@@ -777,7 +805,7 @@ test('panels resize with the mouse and keep their size', async ({ page }) => {
 test('an agent already connected can still be started from Collega', async ({ page }) => {
   await boot(page, { agents, preview: [] });
   await openProject(page);
-  await page.getByRole('button', { name: 'Collega coding agent' }).click();
+  await viaMore(page, 'Collega coding agent');
   await page.getByRole('button', { name: 'Anteprima' }).click();
   await expect(page.getByText('Niente da cambiare.')).toBeVisible();
   await page.getByRole('button', { name: 'Avvia' }).click();
@@ -883,7 +911,7 @@ test('right click on the canvas, a table and a note opens their menus', async ({
   // The note: edit its text, then delete it.
   await page.locator('.note').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Modifica testo…' }).click();
-  await page.getByRole('dialog').getByRole('textbox').fill('Rivedere');
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Rivedere');
   await page.getByRole('dialog').getByRole('button', { name: 'OK' }).click();
   await expect(page.locator('.note')).toContainText('Rivedere');
   await page.locator('.note').click({ button: 'right' });
@@ -918,27 +946,28 @@ test('right click on the canvas, a table and a note opens their menus', async ({
   await expect(canvasMenu).toHaveCount(0);
 });
 
-test('Aspetto: theme and pop-over style are chosen from a menu and remembered', async ({ page }) => {
+test('Aspetto: theme and pop-over style are chosen from "Altre azioni" and remembered', async ({ page }) => {
   await boot(page);
   await openProject(page);
   const root = page.locator('html');
   await expect(root).not.toHaveAttribute('data-pop');
-  await page.getByRole('button', { name: 'Aspetto' }).click();
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
   await page.getByRole('menuitemradio', { name: 'Menu Liquid' }).click();
   await expect(root).toHaveAttribute('data-pop', 'liquid');
   // Menus, dialogs and the edge tooltip turn to glass.
-  await page.getByRole('button', { name: 'Aspetto' }).click();
-  const menu = page.getByRole('menu', { name: 'Aspetto' });
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
+  const menu = page.getByRole('menu', { name: 'Altre azioni' });
   expect(await menu.evaluate((e) => getComputedStyle(e).backdropFilter)).toContain('blur');
   await menu.getByRole('menuitemradio', { name: 'Tema chiaro' }).click();
   await expect(root).toHaveAttribute('data-theme', 'light');
-  await page.getByRole('button', { name: 'DDL completo' }).click();
+  await viaSync(page, 'DDL completo');
   expect(await page.locator('.dialog').evaluate((e) => getComputedStyle(e).backdropFilter)).toContain('blur');
   await page.getByRole('button', { name: 'Chiudi' }).last().click();
   await page.reload();
+  await openProject(page);
   await expect(root).toHaveAttribute('data-pop', 'liquid');
   await expect(root).toHaveAttribute('data-theme', 'light');
-  await page.getByRole('button', { name: 'Aspetto' }).click();
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
   await page.getByRole('menuitemradio', { name: 'Menu opachi' }).click();
   await expect(root).not.toHaveAttribute('data-pop');
 });
@@ -1095,4 +1124,199 @@ test('creating a Project says so while it works', async ({ page }) => {
   await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Creazione del Progetto' })).toBeVisible();
   await expect(page.locator('.tnode')).toHaveCount(2);
+});
+
+test('a big Project opens at a readable zoom, not squeezed to fit', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await boot(page, { view: bigView(300) });
+  await page.getByRole('button', { name: /Apri Progetto/ }).click();
+  await page.locator('.tnode').first().waitFor();
+  await page.waitForTimeout(400);
+  const scale = await page.evaluate(() => Number(/scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)?.[1]));
+  expect(scale).toBeGreaterThanOrEqual(0.44);
+  // A table sits in the middle of the canvas, whole.
+  const c = (await page.locator('.react-flow__pane').boundingBox())!;
+  const hit = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.tnode'), { x: c.x + c.width / 2, y: c.y + c.height / 2 });
+  expect(hit).toBe(true);
+  // "Adatta alla vista" still shows everything.
+  await page.getByRole('button', { name: 'Adatta alla vista' }).first().click();
+  await page.waitForTimeout(400);
+  const all = await page.evaluate(() => Number(/scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)?.[1]));
+  expect(all).toBeLessThan(scale);
+});
+
+test('the start screen lists the Projects opened before: open one, forget one', async ({ page }) => {
+  await page.addInitScript(() => { if (!localStorage.getItem('recentProjects')) localStorage.setItem('recentProjects', JSON.stringify(['/work/shop', '/work/crm'])); });
+  await boot(page);
+  const list = page.getByRole('list', { name: 'Progetti recenti' });
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+  await page.getByRole('button', { name: "Togli crm dall'elenco" }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Apri shop' }).click();
+  await expect(page.locator('.tnode')).toHaveCount(2);
+  expect((await calls(page)).find((c) => c.cmd === 'project_open')?.args).toEqual({ path: '/work/shop' });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('recentProjects')!))).toEqual(['/tmp/progetto', '/work/shop']);
+});
+
+test('a table of the sidebar is dragged into a diagram; the wheel scrolls up and down, Shift+wheel left and right, Ctrl+wheel zooms', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Vendite');
+  await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
+  await expect(page.locator('.tnode')).toHaveCount(0);
+
+  const row = page.locator('.tree-row', { hasText: 'customer' });
+  const rb = (await row.boundingBox())!;
+  const cb = (await page.locator('.react-flow__pane').boundingBox())!;
+  await page.mouse.move(rb.x + 20, rb.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(cb.x + 300, cb.y + 200, { steps: 8 });
+  await expect(page.locator('.drag-ghost')).toHaveText('customer');
+  await page.mouse.up();
+  await expect(page.locator('.drag-ghost')).toHaveCount(0);
+  await expect(page.locator('.tnode')).toHaveCount(1);
+  const add = (await ops(page)).find((o) => o.op === 'AddEntities') as unknown as { path: string; entities: { ref: string; x: number; y: number }[] };
+  expect(add.path).toBe('diagrams/vendite.yaml');
+  expect(add.entities.map((e) => e.ref)).toContain('public.customer');
+
+  // Wheel: plain = vertical scroll, Shift = horizontal scroll, Ctrl = zoom.
+  const vp = () => page.evaluate(() => /translate\((-?[\d.]+)px, (-?[\d.]+)px\) scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)!.slice(1).map(Number));
+  await page.mouse.move(cb.x + 600, cb.y + 400);
+  const [x0, y0, z0] = await vp();
+  await page.mouse.wheel(0, 100);
+  await page.waitForTimeout(100);
+  const [x1, y1, z1] = await vp();
+  expect([x1, y1 < y0, z1]).toEqual([x0, true, z0]);
+  await page.keyboard.down('Shift');
+  await page.mouse.wheel(0, 100);
+  await page.keyboard.up('Shift');
+  await page.waitForTimeout(100);
+  const [x2, y2, z2] = await vp();
+  expect([x2 < x1, y2, z2]).toEqual([true, y1, z1]);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, -100);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(100);
+  expect((await vp())[2]).toBeGreaterThan(z2); // wheel up with Ctrl zooms in
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, 300);
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(100);
+  expect((await vp())[2]).toBeLessThan(z2); // and down zooms out
+});
+
+test('diagrams live in folders: create inside one, move by drag and drop or from the rename dialog', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  const nav = page.getByRole('navigation', { name: 'Diagrammi' });
+  const create = async (name: string, folder: string) => {
+    await newDiagramMenu(page);
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill(name);
+    await page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' }).fill(folder);
+    await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
+  };
+  await create('Scans', 'shipments');
+  await create('Contatti', 'masterdata');
+  await create('Extentions', '');
+  const created = (await ops(page)).filter((o) => o.op === 'CreateDiagram') as unknown as { path: string }[];
+  expect(created.map((o) => o.path)).toEqual(['diagrams/shipments/scans.yaml', 'diagrams/masterdata/contatti.yaml', 'diagrams/extentions.yaml']);
+  await expect(nav.getByText('shipments/')).toBeVisible();
+
+  // A bad folder is refused before it reaches the core.
+  await newDiagramMenu(page);
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('X');
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' }).fill('../etc');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Crea' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+
+  // The "+" of a folder pre-fills it.
+  await nav.getByRole('button', { name: 'Nuovo diagramma in shipments' }).click();
+  await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' })).toHaveValue('shipments');
+  await page.keyboard.press('Escape');
+
+  // Drag "Extentions" (root) into shipments/.
+  const drag = async (name: string, target: ReturnType<typeof page.locator>) => {
+    const from = (await nav.locator('.tree-row', { hasText: name }).boundingBox())!;
+    const to = (await target.boundingBox())!;
+    await page.mouse.move(from.x + 30, from.y + 8);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 40, to.y + to.height / 2, { steps: 8 });
+    await expect(page.locator('.drag-ghost')).toHaveText(name);
+    await page.mouse.up();
+  };
+  await drag('Extentions', nav.locator('.tree-row', { hasText: 'Scans' }));
+  const moves = (await ops(page)).filter((o) => o.op === 'RenameDiagram') as unknown as { path: string; new_path: string; name: string }[];
+  expect(moves.at(-1)).toMatchObject({ path: 'diagrams/extentions.yaml', new_path: 'diagrams/shipments/extentions.yaml', name: 'Extentions' });
+  await expect(nav.locator('[data-drop-folder="shipments"] .tree-row')).toHaveCount(2);
+
+  // Drag it out again, onto the root, with "Tutte le tabelle" as the target.
+  await drag('Extentions', nav.locator('.tree-row', { hasText: 'Tutte le tabelle' }));
+  expect((await ops(page)).filter((o) => o.op === 'RenameDiagram').at(-1)).toMatchObject({ path: 'diagrams/shipments/extentions.yaml', new_path: 'diagrams/extentions.yaml' });
+
+  // The rename dialog moves too.
+  await nav.getByRole('button', { name: 'Rinomina Contatti' }).click();
+  await page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' }).fill('erp');
+  await page.getByRole('dialog').getByRole('button', { name: 'Salva' }).click();
+  expect((await ops(page)).filter((o) => o.op === 'RenameDiagram').at(-1)).toMatchObject({ path: 'diagrams/masterdata/contatti.yaml', new_path: 'diagrams/erp/contatti.yaml' });
+  await expect(nav.getByText('masterdata/')).toHaveCount(0); // an emptied folder disappears
+  await expect(nav.getByText('erp/')).toBeVisible();
+});
+
+test('folder context menu: rename a folder and empty it into the root', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  const nav = page.getByRole('navigation', { name: 'Diagrammi' });
+  for (const [name, folder] of [['Scans', 'shipments'], ['Labels', 'shipments']]) {
+    await newDiagramMenu(page);
+    await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill(name);
+    await page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' }).fill(folder);
+    await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
+  }
+  const renames = async () => (await ops(page)).filter((o) => o.op === 'RenameDiagram') as unknown as { path: string; new_path: string }[];
+
+  await nav.getByText('shipments/').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Rinomina cartella…' }).click();
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome della cartella' }).fill('logistica');
+  await page.getByRole('dialog').getByRole('button', { name: 'Salva' }).click();
+  expect((await renames()).map((o) => [o.path, o.new_path]).sort()).toEqual([
+    ['diagrams/shipments/labels.yaml', 'diagrams/logistica/labels.yaml'], ['diagrams/shipments/scans.yaml', 'diagrams/logistica/scans.yaml']]);
+  await expect(nav.getByText('logistica/')).toBeVisible();
+  await expect(nav.getByText('shipments/')).toHaveCount(0);
+
+  await nav.getByText('logistica/').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Sposta nella radice' }).click();
+  expect((await renames()).slice(-2).map((o) => o.new_path).sort()).toEqual(['diagrams/labels.yaml', 'diagrams/scans.yaml']);
+  await expect(nav.getByText('logistica/')).toHaveCount(0);
+});
+
+test('"+" of Diagrammi offers a new diagram or a new folder; the folder appears with its first diagram', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await newDiagramMenu(page, 'Nuova cartella…');
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome della cartella' }).fill('../x');
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Continua' })).toBeDisabled();
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome della cartella' }).fill('vendite');
+  await page.getByRole('dialog').getByRole('button', { name: 'Continua' }).click();
+  // The next dialog is the new diagram, with the folder filled in.
+  await expect(page.getByRole('dialog').getByRole('combobox', { name: 'Cartella' })).toHaveValue('vendite');
+  await page.getByRole('dialog').getByRole('textbox', { name: 'Nome' }).fill('Ordini');
+  await page.getByRole('dialog').getByRole('button', { name: 'Crea' }).click();
+  expect((await ops(page)).find((o) => o.op === 'CreateDiagram')).toMatchObject({ path: 'diagrams/vendite/ordini.yaml' });
+  await expect(page.getByRole('navigation', { name: 'Diagrammi' }).getByText('vendite/')).toBeVisible();
+});
+
+test('the diagram has its tools on the left and the zoom in the bottom left corner', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  const tools = page.getByRole('toolbar', { name: 'Strumenti' });
+  for (const name of ['Tabella', 'Nota', 'Disponi', 'Vista', 'Esporta']) await expect(tools.getByRole('button', { name, exact: true })).toBeVisible();
+  const zoom = page.getByRole('group', { name: 'Zoom' });
+  await expect(zoom).toContainText('%');
+  const before = await zoom.locator('.zoom-val').textContent();
+  await zoom.getByRole('button', { name: 'Aumenta zoom' }).click();
+  await expect(zoom.locator('.zoom-val')).not.toHaveText(before!);
+  // The legend lives in the Vista menu now.
+  await tools.getByRole('button', { name: 'Vista', exact: true }).click();
+  await expect(page.getByRole('menu', { name: 'Vista' })).toContainText('chiave primaria');
 });

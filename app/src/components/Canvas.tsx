@@ -4,13 +4,15 @@ import {
   type Edge, type EdgeProps, type FinalConnectionState, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Download, Group, KeyRound, LayoutTemplate, Link2, Plus, Sparkles, StickyNote, Table2, X } from 'lucide-react';
-import { toPng, toSvg } from 'html-to-image';
+import { Download, Eye, Group, KeyRound, LayoutTemplate, Link2, Maximize, Minus, Plus, Sparkles, StickyNote, Table2, X } from 'lucide-react';
+import { toJpeg, toPng, toSvg } from 'html-to-image';
+import { fromBase64, jpegPdf, toBase64 } from '../lib/pdf';
 import type { Diagram, ForeignKey, Op, Show, Table } from '../api/bindings';
-import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, pkColumns, qkey, refColumns, tkey, visibleColumns, type Pos } from '../lib/model';
+import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, pkColumns, qkey, refColumns, schemaColor, tkey, visibleColumns, type Pos } from '../lib/model';
 import { ContextMenu, Menu, type MenuItem } from './ui';
 import { cardinality, cardinalityLock, optional, type Cardinality, type LinkKind } from '../lib/links';
 import { looksLikeDdl } from '../lib/importing';
+import { DROP_TABLE, type DropTable } from '../lib/tableDrag';
 
 export type TableData = { table: Table; cols: string[]; selected: boolean; hl: Set<string>; bad: boolean; ai?: boolean; ghost?: 'new' | 'conflict' };
 type AreaData = { name: string; color: string; onRename: () => void; onColor: (c: string) => void; onDelete: () => void };
@@ -33,7 +35,7 @@ export const TableNode = memo(({ data }: NodeProps<Node<TableData>>) => {
   const fk = new Set(fkColumns(t));
   const pk = new Set(pkColumns(t));
   return (
-    <div className={`tnode${data.selected ? ' sel' : ''}${data.bad ? ' bad' : ''}${data.ghost ? ` ghost ${data.ghost}` : ''}`}>
+    <div className={`tnode${data.selected ? ' sel' : ''}${data.bad ? ' bad' : ''}${data.ghost ? ` ghost ${data.ghost}` : ''}`} style={{ '--sc': schemaColor(t.name.schema) } as React.CSSProperties}>
       <div className="tnode-h"><Table2 size={13} className="muted" />{t.name.name}{data.ai && <span className="ai-badge" title="Modifiche da revisionare">AI</span>}</div>
       {t.columns.filter((c) => data.cols.includes(c.name)).map((c) => (
         <div key={c.name} className={`trow${data.hl.has(c.name) ? ' hl' : ''}`}>
@@ -161,22 +163,47 @@ interface Props {
   onCardinality: (table: string, fk: string, want: Cardinality) => void;
   onDropFk: (table: string, fk: string) => void;
   onDeleteTable: (key: string) => void;
+  /** Reads rows of a table from the database of the environment. */
+  onReadData?: (key: string) => void;
   /** Present when a coding agent is linked: analysis of the diagram, or of one table. */
   onAnalyze?: (table?: string) => void;
   /** Main control of the Analyze button (split with the agent choice), drawn by the caller. */
   analyzeButton?: React.ReactNode;
   onAutoLayout: () => void;
   /** The finished image: PNG as a data URL, SVG as text. */
-  onExport: (image: { png: string } | { svg: string }) => void;
+  onExport: (image: { png: string } | { svg: string } | { pdf: string }) => void;
+  /** The diagram as an explorable HTML page with its tables' documentation. */
+  onExportHtml: () => void;
+  /** Project-wide exports, offered in the same menu. */
+  onExportDocs?: () => void;
+  onShowDdl?: () => void;
   /** Centers the view on a table (a quick search result); `n` changes each time. */
   focus?: { key: string; n: number };
   /** Called once the focus is done, so it is not applied again (e.g. when the canvas remounts). */
   onFocused: () => void;
 }
 
+/** Below this zoom the tables are unreadable: a bigger diagram opens centred on one table instead of squeezed. */
+const MIN_FIT_ZOOM = 0.45;
+
+/** Zoom out, level, zoom in, fit: the bottom-left corner of the diagram. */
+function ZoomControls() {
+  const rf = useReactFlow();
+  const zoom = useStore((st) => st.transform[2]);
+  return (
+    <div className="zoom" role="group" aria-label="Zoom">
+      <button className="icon-btn" aria-label="Riduci zoom" onClick={() => void rf.zoomOut()}><Minus size={14} /></button>
+      <span className="zoom-val">{Math.round(zoom * 100)}%</span>
+      <button className="icon-btn" aria-label="Aumenta zoom" onClick={() => void rf.zoomIn()}><Plus size={14} /></button>
+      <span className="vsep" style={{ height: 16 }} />
+      <button className="icon-btn" aria-label="Adatta alla vista" onClick={() => void rf.fitView({ padding: 0.1 })}><Maximize size={14} /></button>
+    </div>
+  );
+}
+
 const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
-export function Canvas({ tables, layout, bad, review, selected, onSelect, onMoved, onAddTable, ghosts, onDdl, diagram, path, onDiagramOps, onAskName, onLink, onCardinality, onDropFk, onDeleteTable, onAnalyze, analyzeButton, onAutoLayout, onExport, focus, onFocused }: Props) {
+export function Canvas({ tables, layout, bad, review, selected, onSelect, onMoved, onAddTable, ghosts, onDdl, diagram, path, onDiagramOps, onAskName, onLink, onCardinality, onDropFk, onDeleteTable, onReadData, onAnalyze, analyzeButton, onAutoLayout, onExport, onExportHtml, onExportDocs, onShowDdl, focus, onFocused }: Props) {
   const show: Show = diagram?.show ?? 'columns';
   const entities = useMemo(() => new Map((diagram?.entities ?? []).map((e) => [e.ref, e])), [diagram]);
   // Tables shift-clicked together, for the diagram they were picked on.
@@ -197,8 +224,34 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
     onAddTable({ x: Math.round(p.x - 100), y: Math.round(p.y) });
   };
 
-  const pointer = useRef<{ x: number; y: number }>(undefined); // last mouse position on the canvas
   const flowAt = (x: number, y: number): Pos => { const p = rf.screenToFlowPosition({ x, y }); return { x: Math.round(p.x), y: Math.round(p.y) }; };
+  // A table dragged from the sidebar lands where it is dropped (added to the diagram, or moved there).
+  useEffect(() => {
+    const on = (e: Event) => {
+      const { key, x, y } = (e as CustomEvent<DropTable>).detail;
+      const p = flowAt(x, y);
+      onMoved(key, { x: p.x - 100, y: p.y - 20 });
+    };
+    window.addEventListener(DROP_TABLE, on);
+    return () => window.removeEventListener(DROP_TABLE, on);
+  });
+  // The wheel scrolls up and down, Shift+wheel left and right; Ctrl+wheel (and a trackpad pinch) is left to the flow: zoom.
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const el = main.current;
+    if (!el) return;
+    const on = (e: WheelEvent) => {
+      if (e.ctrlKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const v = rf.getViewport();
+      void rf.setViewport(e.shiftKey ? { ...v, x: v.x - (e.deltaX || e.deltaY) } : { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY });
+    };
+    el.addEventListener('wheel', on, { capture: true, passive: false });
+    return () => el.removeEventListener('wheel', on, { capture: true });
+  }, [rf]);
+
+  const pointer = useRef<{ x: number; y: number }>(undefined); // last mouse position on the canvas
   useEffect(() => {
     if (!onDdl) return;
     const onPaste = (e: ClipboardEvent) => {
@@ -218,7 +271,19 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
     if (fitted.current.has(path) || tables.length === 0) return;
     fitted.current.add(path);
     if (focus) return; // arriving to show one table: the focus centers it instead
-    requestAnimationFrame(() => void rf.fitView({ padding: 0.08, maxZoom: 1 }));
+    requestAnimationFrame(() => {
+      const el = main.current;
+      const boxes = tables.map((t) => ({ key: tkey(t), p: layout.get(tkey(t)) ?? { x: 0, y: 0 }, s: nodeSize(t) }));
+      if (!el || !boxes.length) return void rf.fitView({ padding: 0.08, maxZoom: 1 });
+      const x0 = Math.min(...boxes.map((b) => b.p.x)), y0 = Math.min(...boxes.map((b) => b.p.y));
+      const x1 = Math.max(...boxes.map((b) => b.p.x + b.s.w)), y1 = Math.max(...boxes.map((b) => b.p.y + b.s.h));
+      const { zoom } = getViewportForBounds({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, el.clientWidth, el.clientHeight, 0.01, 1, 0.08);
+      if (zoom >= MIN_FIT_ZOOM) return void rf.fitView({ padding: 0.08, maxZoom: 1 });
+      // Too big to fit legibly: show one table (the one nearest the middle) at a readable size; "Adatta alla vista" fits all.
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      const near = boxes.reduce((a, b) => (Math.hypot(b.p.x + b.s.w / 2 - cx, b.p.y + b.s.h / 2 - cy) < Math.hypot(a.p.x + a.s.w / 2 - cx, a.p.y + a.s.h / 2 - cy) ? b : a));
+      void rf.setCenter(near.p.x + near.s.w / 2, near.p.y + near.s.h / 2, { zoom: MIN_FIT_ZOOM });
+    });
     // The focus is read once, when the diagram is first shown.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, tables.length, rf]);
@@ -235,7 +300,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
 
   /** The whole diagram as an image: every node is put on screen first (only visible ones render). */
   const [exporting, setExporting] = useState(false);
-  const exportImage = async (kind: 'png' | 'svg') => {
+  const exportImage = async (kind: 'png' | 'svg' | 'pdf') => {
     setExporting(true); // every node, rows included, whatever the zoom
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const bounds = getNodesBounds(rf.getNodes());
@@ -245,6 +310,11 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
     const opts = { backgroundColor: getComputedStyle(document.body).backgroundColor, width: w, height: h, style: { width: `${w}px`, height: `${h}px`, transform: `translate(${vp.x}px, ${vp.y}px) scale(${vp.zoom})` } };
     try {
       if (kind === 'png') onExport({ png: await toPng(el, opts) });
+      else if (kind === 'pdf') {
+        // A picture on one page the size of the diagram; sharper (2x) while it stays reasonably small.
+        const jpeg = fromBase64((await toJpeg(el, { ...opts, quality: 0.92, pixelRatio: w <= 4000 && h <= 4000 ? 2 : 1 })).split(',')[1]);
+        onExport({ pdf: toBase64(jpegPdf(jpeg, w, h)) });
+      }
       else onExport({ svg: decodeURIComponent((await toSvg(el, opts)).split(',').slice(1).join(',')) });
     } finally {
       setExporting(false);
@@ -393,6 +463,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
       setCtx({
         ...at, label: `Tabella ${k}`, items: [
           { label: "Apri nell'Inspector", onClick: () => onSelect(k) },
+          ...(onReadData ? [{ label: 'Leggi dati…', onClick: () => onReadData(k) }] : []),
           ...(onAnalyze ? [{ label: <><Sparkles size={13} />Analizza questa tabella</>, onClick: () => onAnalyze(k) }] : []),
           'sep', mode('columns'), mode('keys'), mode('names'), 'sep',
           ...(path === MAIN_DIAGRAM ? [] : [{ label: 'Togli dal diagramma', onClick: () => void onDiagramOps([d({ op: 'RemoveEntities', tables: [k] })]) }]),
@@ -444,7 +515,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
   };
 
   return (
-    <main className="canvas" onMouseMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }}
+    <main className="canvas" ref={main} onMouseMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }}
       onDragOver={(e) => { if (onDdl && e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={onDrop}>
       <CrowMarkers />
       <Exporting.Provider value={exporting}>
@@ -465,27 +536,31 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
         <MiniMap pannable zoomable position="bottom-right" nodeBorderRadius={3} nodeColor="var(--raised)" nodeStrokeColor="var(--border-strong)" maskColor="var(--mask)" />
       </ReactFlow>
       </Exporting.Provider>
-      <div className="canvas-tools">
-        <button className="btn" onClick={addAtCentre} title="Nuova tabella (N)"><Plus size={14} />Tabella</button>
-        <button className="btn" title="Disponi le tabelle automaticamente (si annulla con Ctrl+Z)" onClick={onAutoLayout}><LayoutTemplate size={14} />Disponi</button>
-        {analyzeButton}
-        <Menu align="right" trigger={(open) => <button className="btn" onClick={open} aria-haspopup="menu"><Download size={14} />Esporta</button>}
-          items={[{ label: 'Immagine PNG', onClick: () => void exportImage('png') }, { label: 'Immagine SVG', onClick: () => void exportImage('svg') }]} />
-        <button className="btn" title="Nuova nota" onClick={() => {
+      <div className="canvas-tools" role="toolbar" aria-label="Strumenti" aria-orientation="vertical">
+        <button className="tool primary" onClick={addAtCentre} aria-label="Tabella" title="Nuova tabella (N)"><Plus size={18} /></button>
+        <button className="tool" aria-label="Nota" title="Nuova nota" onClick={() => {
           const r = document.querySelector('.canvas')!.getBoundingClientRect();
           void newNote(flowAt(r.left + r.width / 2, r.top + r.height / 4));
-        }}><StickyNote size={14} />Nota</button>
-        {picked.length > 0 && (
-          <button className="btn" title="Raggruppa le tabelle selezionate in un'area" onClick={newArea}>
-            <Group size={14} />Crea area ({picked.length})
-          </button>
-        )}
-        <div className="seg" role="radiogroup" aria-label="Mostra">
-          {([['columns', 'Colonne'], ['keys', 'Chiavi'], ['names', 'Nomi']] as const).map(([v, label]) => (
-            <button key={v} role="radio" aria-checked={show === v} className={show === v ? 'on' : ''} onClick={() => onDiagramOps([d({ op: 'SetShow', show: v })])}>{label}</button>
-          ))}
-        </div>
+        }}><StickyNote size={17} /></button>
+        {picked.length > 0 && <button className="tool" aria-label={`Crea area (${picked.length})`} title={`Raggruppa le ${picked.length} tabelle selezionate in un'area`} onClick={newArea}><Group size={17} /></button>}
+        <span className="tool-sep" />
+        <button className="tool" aria-label="Disponi" title="Disponi le tabelle automaticamente (si annulla con Ctrl+Z)" onClick={onAutoLayout}><LayoutTemplate size={17} /></button>
+        <Menu label="Vista" trigger={(open) => <button className="tool" aria-label="Vista" title="Cosa mostrare nelle tabelle" aria-haspopup="menu" onClick={open}><Eye size={17} /></button>}
+          items={[
+            { heading: 'Mostra nelle tabelle' },
+            ...([['columns', 'Colonne'], ['keys', 'Solo chiavi'], ['names', 'Solo nomi']] as const).map(([v, label]) => ({ label, checked: show === v, onClick: () => onDiagramOps([d({ op: 'SetShow', show: v })]) })),
+            'sep', { heading: 'Legenda' },
+            { label: <span className="legend-item"><b>PK</b> chiave primaria · <b>FK</b> chiave esterna · <b>NN</b> not null · <b>UQ</b> unique · <b>DF</b> default</span>, disabled: true, onClick: () => {} },
+          ]} />
+        {analyzeButton}
+        <Menu label="Esporta" trigger={(open) => <button className="tool" aria-label="Esporta" title="Esporta" aria-haspopup="menu" onClick={open}><Download size={17} /></button>}
+          items={[{ heading: 'Diagramma' }, { label: 'Immagine PNG', onClick: () => void exportImage('png') }, { label: 'Immagine SVG', onClick: () => void exportImage('svg') }, { label: 'Documento PDF', onClick: () => void exportImage('pdf') },
+            { label: 'Pagina HTML esplorabile', title: 'Il diagramma con zoom e spostamento, e sotto la documentazione delle sue tabelle', onClick: onExportHtml },
+            ...(onExportDocs || onShowDdl ? ['sep' as const, { heading: 'Progetto' }] : []),
+            ...(onExportDocs ? [{ label: 'Documentazione HTML', title: 'Un solo file HTML da aprire offline', onClick: onExportDocs }] : []),
+            ...(onShowDdl ? [{ label: 'DDL completo', title: 'Lo script .sql dell’intero schema', onClick: onShowDdl }] : [])]} />
       </div>
+      <ZoomControls />
       {tables.length === 0 && (
         <div className="canvas-hint">
           <div>
@@ -496,10 +571,6 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
         </div>
       )}
       {ctx && <ContextMenu {...ctx} onClose={closeCtx} />}
-      <div className="legend">
-        <span><KeyRound size={11} />PK</span><span><Link2 size={11} />FK</span>
-        <span><span className="flag">NN</span>not null</span><span><span className="flag">UQ</span>unique</span><span><span className="flag">DF</span>default</span>
-      </div>
     </main>
   );
 }

@@ -46,7 +46,7 @@ const nodeTypes = { table: TableNode, area: AreaNode, note: NoteNode };
 const edgeTypes = { fk: FkEdge };
 
 /** One diagram of the documentation, read-only: a click on a table opens its page. */
-export function ExportDiagram({ diagram, tables, onOpen }: { diagram: Diagram; tables: Table[]; onOpen: (key: string) => void }) {
+export function ExportDiagram({ diagram, tables, onOpen, heightPx }: { diagram: Diagram; tables: Table[]; onOpen: (key: string) => void; /** Height of the block when the diagram is not the whole page. */ heightPx?: number }) {
   const byKey = new Map(tables.map((t) => [tkey(t), t]));
   const entities = new Map(diagram.entities.map((e) => [e.ref, e]));
   const shown = tables.filter((t) => entities.has(tkey(t)));
@@ -100,9 +100,9 @@ export function ExportDiagram({ diagram, tables, onOpen }: { diagram: Diagram; t
 
   // The first render already has the fitted zoom: at a low zoom the rows are skipped (see TableNode),
   // while fitting after a render at 100% would first draw every row of every table.
-  const viewport = nodes.length ? getViewportForBounds(getNodesBounds(nodes), window.innerWidth, window.innerHeight - 44, 0.1, 2, 0.1) : undefined;
+  const viewport = nodes.length ? getViewportForBounds(getNodesBounds(nodes), window.innerWidth, heightPx ?? window.innerHeight - 44, 0.1, 2, 0.1) : undefined;
   return (
-    <div className="canvas">
+    <div className="canvas" style={heightPx ? { flex: 'none', height: heightPx } : undefined}>
       <CrowMarkers />
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}

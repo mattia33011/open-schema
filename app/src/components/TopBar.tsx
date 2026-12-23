@@ -1,6 +1,5 @@
-import { ArrowDownToLine, Bot, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Maximize, Minus, Moon, Plus, Redo2, Sun, SquareTerminal, Undo2, FileDown } from 'lucide-react';
+import { Bot, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, SquareTerminal, Undo2, FileDown } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { useReactFlow, useViewport } from '@xyflow/react';
 import { Logo } from './Logo';
 import { Menu } from './ui';
 import { POP_STYLES, type PopStyle } from '../lib/appearance';
@@ -42,20 +41,6 @@ interface Props {
   onExportDocs?: () => void;
 }
 
-function Zoom() {
-  const rf = useReactFlow();
-  const { zoom } = useViewport();
-  return (
-    <div className="zoom">
-      <button className="icon-btn" aria-label="Riduci zoom" onClick={() => rf.zoomOut()}><Minus size={14} /></button>
-      <span className="zoom-val">{Math.round(zoom * 100)}%</span>
-      <button className="icon-btn" aria-label="Aumenta zoom" onClick={() => rf.zoomIn()}><Plus size={14} /></button>
-      <span className="vsep" style={{ height: 16 }} />
-      <button className="icon-btn" aria-label="Adatta alla vista" onClick={() => rf.fitView({ padding: 0.1 })}><Maximize size={14} /></button>
-    </div>
-  );
-}
-
 export function TopBar(p: Props) {
   return (
     <header className="topbar" data-tauri-drag-region>
@@ -80,27 +65,15 @@ export function TopBar(p: Props) {
         </>
       )}
       <div className="spacer" data-tauri-drag-region />
-      <Menu align="right" label="Aspetto" trigger={(open) => (
-        <button className="icon-btn" aria-label="Aspetto" title="Tema e stile dei menu" aria-haspopup="menu" onClick={open}>{p.theme === 'dark' ? <Moon size={15} /> : <Sun size={15} />}</button>
-      )} items={[
-        { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
-        { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
-        'sep',
-        ...POP_STYLES.map(([v, label]) => ({ label: `Menu ${label}`, checked: p.popStyle === v, onClick: () => p.onPopStyle(v) })),
-      ]} />
       {p.projectName && (
         <>
           <div style={{ display: 'flex', gap: 2 }}>
             <button className="icon-btn" aria-label="Annulla" title="Annulla (Ctrl+Z)" disabled={!p.canUndo} onClick={p.onUndo}><Undo2 size={15} /></button>
             <button className="icon-btn" aria-label="Ripeti" title="Ripeti (Ctrl+Shift+Z)" disabled={!p.canRedo} onClick={p.onRedo}><Redo2 size={15} /></button>
           </div>
-          <Zoom />
           <span className="vsep" />
-          <button className="btn tb-wide" aria-label="Importa" onClick={p.onImport} title="DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma."><FileInput size={14} /><span className="lbl">Importa</span></button>
-          <button className="btn tb-wide" aria-label="DDL completo" title="DDL completo" onClick={p.onDdl}><FileCode2 size={14} /><span className="lbl">DDL completo</span></button>
-          {p.mode === 'docs' && p.onExportDocs && <button className="btn tb-wide" onClick={p.onExportDocs} title="Un solo file HTML da aprire offline"><FileDown size={14} />Esporta HTML</button>}
+          {p.mode === 'docs' && p.onExportDocs && <button className="btn" onClick={p.onExportDocs} title="Un solo file HTML da aprire offline"><FileDown size={14} />Esporta HTML</button>}
           {p.git}
-          <span className="vsep" />
           <Menu label="Ambiente" trigger={(open) => (
             <button className="btn env-chip" aria-haspopup="menu" aria-label="Ambiente" onClick={open}>
               {p.env && <span className="dot" style={{ background: envDot(p.env) }} aria-hidden />}
@@ -113,23 +86,24 @@ export function TopBar(p: Props) {
             ...(p.envs?.length ? ['sep' as const] : []),
             { label: 'Datasource…', onClick: () => p.onDatasources?.() },
           ]} />
-          {([['Sincronizza', 'Sincronizza Progetto e database, in una delle due direzioni', ArrowDownToLine, p.onSync], ['Confronta', 'Mostra le differenze tra Progetto e database', GitCompareArrows, p.onDiff]] as const).map(([name, tip, Icon, on]) => (
-            <button key={name} className="btn" aria-label={name} disabled={!p.env?.datasource} title={p.env?.datasource ? tip : 'Collega un datasource a questo ambiente (Datasource…)'} onClick={on}><Icon size={14} /><span className="lbl-sm">{name}</span></button>
-          ))}
-          <button className="icon-btn tb-wide" aria-label="Datasource" title="Datasource…" onClick={p.onDatasources}><Database size={15} /></button>
-          <span className="vsep" />
-          {/* Narrow windows: the less used actions move here instead of being cut off. */}
-          <span className="tb-more">
-            <Menu align="right" label="Altre azioni" trigger={(open) => <button className="icon-btn" aria-label="Altre azioni" title="Altre azioni" aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
+          <span className="split">
+            <button className="btn primary" aria-label="Sincronizza" disabled={!p.env?.datasource} title={p.env?.datasource ? 'Sincronizza Progetto e database, in una delle due direzioni' : 'Collega un datasource a questo ambiente (Datasource…)'} onClick={p.onSync}><RefreshCw size={14} />Sincronizza</button>
+            <Menu align="right" label="Opzioni di sincronizzazione" trigger={(open) => <button className="btn primary split-more" aria-label="Opzioni di sincronizzazione" aria-haspopup="menu" onClick={open}><ChevronDown size={14} /></button>}
               items={[
-                ...(p.onImport ? [{ label: <><FileInput size={13} />Importa…</>, onClick: p.onImport }] : []),
+                { label: <><GitCompareArrows size={13} />Confronta con il database</>, disabled: !p.env?.datasource, title: p.env?.datasource ? 'Mostra le differenze tra Progetto e database' : 'Collega un datasource a questo ambiente (Datasource…)', onClick: () => p.onDiff?.() },
                 ...(p.onDdl ? [{ label: <><FileCode2 size={13} />DDL completo</>, onClick: p.onDdl }] : []),
-                ...(p.mode === 'docs' && p.onExportDocs ? [{ label: <><FileDown size={13} />Esporta HTML</>, onClick: p.onExportDocs }] : []),
-                ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
-                ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent</>, onClick: p.onAgents }] : []),
               ]} />
           </span>
-          <button className="btn tb-wide" aria-label="Collega coding agent" onClick={p.onAgents} title="Configura Claude Code, Codex, Gemini, Cursor, opencode o Copilot per usare open-schema"><Bot size={14} /><span className="lbl">Collega coding agent</span></button>
+          <Menu align="right" label="Altre azioni" trigger={(open) => <button className="icon-btn" aria-label="Altre azioni" title="Altre azioni" aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
+            items={[
+              { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
+              { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
+              ...POP_STYLES.map(([v, label]) => ({ label: `Menu ${label}`, checked: p.popStyle === v, onClick: () => p.onPopStyle(v) })),
+              'sep',
+              ...(p.onImport ? [{ label: <><FileInput size={13} />Importa DDL…</>, title: 'DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma.', onClick: p.onImport }] : []),
+              ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
+              ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent</>, onClick: p.onAgents }] : []),
+            ]} />
           <button className={`icon-btn${p.terminalOn ? ' on' : ''}`} aria-pressed={!!p.terminalOn} aria-label="Terminale" title="Terminale" onClick={p.onTerminal}><SquareTerminal size={15} /></button>
         </>
       )}

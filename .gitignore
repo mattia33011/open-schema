@@ -24,4 +24,8 @@ pgpass.conf
 .vscode/
 .idea/
 *.log
+*.profraw
 .DS_Store
+
+# local design mockups: not published
+design/

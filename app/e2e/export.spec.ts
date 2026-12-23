@@ -55,3 +55,32 @@ test('the exported page: read-only documentation and diagram, hostile text stays
   await expect(page.getByRole('heading', { name: 'orders' })).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test('one diagram exported alone: explorable on top, the documentation of its tables below, a click goes to the table', async ({ page }) => {
+  await page.setViewportSize({ width: 1300, height: 800 });
+  const doc: ExportDoc = { ...DOC, single: 'diagrams/main.yaml', views: {} };
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await load(page, doc);
+  await expect(page.locator('.tnode')).toHaveCount(2);
+  const sec = (name: string) => page.getByRole('region', { name: `Tabella public.${name}` });
+  await expect(sec('users')).toHaveCount(1);
+  await expect(sec('orders')).toHaveCount(1);
+  expect(await page.getByRole('link', { name: 'Diagrammi' }).count()).toBe(0); // no multi-page navigation
+
+  // Zoom with the controls, like in the app.
+  const scale = () => page.evaluate(() => Number(/scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform)![1]));
+  const z0 = await scale();
+  await page.getByRole('button', { name: /zoom in/i }).click();
+  await expect.poll(scale).toBeGreaterThan(z0);
+
+  // Click a table of the diagram: its documentation scrolls into view.
+  await page.locator('.tnode', { hasText: 'orders' }).click();
+  await expect.poll(async () => (await sec('orders').boundingBox())!.y).toBeLessThan(200);
+  // A link inside the documentation goes to the other table; "Torna al diagramma" goes back up.
+  await sec('orders').getByRole('button', { name: 'public.users' }).first().click();
+  await expect.poll(async () => { const b = (await sec('users').boundingBox())!; return b.y >= 0 && b.y < 600; }).toBe(true); // the last section cannot reach the top: the page ends
+  await sec('users').getByRole('link', { name: /Torna al diagramma/ }).click();
+  await expect.poll(async () => (await page.locator('.tnode').first().boundingBox())!.y).toBeGreaterThan(0);
+  expect(errors).toEqual([]);
+});

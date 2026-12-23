@@ -73,7 +73,7 @@ export function useGit({ root, reviewCount, onError, onNotice, onOpen }: {
   const close = () => setDlg(null);
   const dialogs = (
     <>
-      {dlg === 'clone' && <UrlDialog title="Clona da Git" label="URL del repository" confirmLabel="Scegli la cartella…" onClose={close}
+      {dlg === 'clone' && <UrlDialog title="Clona da Git" label="URL del repository" confirmLabel="Scegli la cartella…" probe={core.gitProbe} onClose={close}
         onConfirm={(url) => void run(async () => {
           const into = await pickFolder('Cartella di destinazione (vuota)');
           if (!into) return;

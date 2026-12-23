@@ -20,8 +20,12 @@ export interface CompareView {
   changes: CompareChange[]; ignored: number; unnamed: number; warnings: string[]; uncommitted: string[];
 }
 /** A schema Sync can read: tables in the database and in the Project. */
+/** Rows of a table, every value as text (`null` = NULL). */
+export interface RowsView { columns: string[]; rows: (string | null)[][] }
 export interface SchemaView { name: string; db_tables: number; project_tables: number }
 /** `scan_clone` (not generated): the Project of a cloned folder, or else its `.dbs` files (absolute paths). */
+/** `git_probe` (not generated): what a remote repository holds. */
+export interface RemoteScan { project: boolean; projects: string[]; dbs: number }
 export interface CloneScan { project: string | null; dbs: string[]; projects: string[] }
 export interface PlanView { token: number; plan: Plan; script: string; database: string; protected: boolean; read_only: boolean }
 export type Status = 'Ok' | 'Failed' | 'Skipped' | 'RolledBack';
@@ -54,6 +58,7 @@ export const core = {
   dsPassword: (id: string, password: string | null) => invoke<DatasourcesView>('ds_password', { id, password }),
   dsTest: (ds: Datasource, password: string | null) => invoke<TestReport>('ds_test', { ds, password }),
   targetSet: (env: string, id: string | null) => invoke<DatasourcesView>('target_set', { env, id }),
+  tableRead: (id: string, schema: string, name: string, filter: string, limit: number) => invoke<RowsView>('table_read', { id, schema, name, filter, limit }),
   schemas: (id: string) => invoke<SchemaView[]>('schemas_list', { id }),
   /** `schemas`: the ones to read ([] = all). */
   compare: (id: string, schemas: string[]) => invoke<CompareView>('compare_run', { id, schemas }),
@@ -88,10 +93,13 @@ export const core = {
   gitDiff: (rev: string) => invoke<ReviewItem[]>('git_diff', { rev }),
   gitInit: (remote: string | null) => invoke<void>('git_init', { remote }),
   cloneScan: (path: string) => invoke<CloneScan>('clone_scan', { path }),
+  gitProbe: (url: string) => invoke<RemoteScan>('git_probe', { url }),
   gitClone: (url: string, into: string) => invoke<void>('git_clone', { url, into }),
   /** Asks where to save (dialog shown by the core) and writes; resolves to the path, or null if cancelled. */
-  exportDiagram: (name: string, image: { png: string } | { svg: string }) =>
-    invoke<string | null>('export_diagram', { name, pngBase64: 'png' in image ? image.png : null, svg: 'svg' in image ? image.svg : null }),
+  exportDiagram: (name: string, image: { png: string } | { svg: string } | { pdf: string }) =>
+    invoke<string | null>('export_diagram', { name, pngBase64: 'png' in image ? image.png : null, svg: 'svg' in image ? image.svg : null, pdfBase64: 'pdf' in image ? image.pdf : null }),
+  /** One diagram as an HTML page with its tables' documentation; asks where to save. */
+  exportDiagramHtml: (diagram: string, name: string) => invoke<string | null>('diagram_html_export', { diagram, name }),
 };
 
 export async function pickFolder(title: string): Promise<string | null> {

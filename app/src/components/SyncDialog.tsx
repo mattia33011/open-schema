@@ -5,7 +5,7 @@ import { bySchema, clock, conflicts as conflictsOf, counters, defaultSelection, 
 import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
-import { Dialog } from './ui';
+import { Dialog, Steps } from './ui';
 
 const PICKS: [Pick, string][] = [['db', 'Prendi il DB'], ['project', 'Tieni il Progetto'], ['skip', 'Ignora per ora']];
 
@@ -50,9 +50,11 @@ export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: 
 
   return (
     <Dialog width={880} title="Sincronizza dal datasource" onClose={onClose}
-      sub={cv && <>Differenze tra il database <b>{cv.database}</b> (PostgreSQL {cv.version}) e il Progetto <b>{project}</b>. Seleziona cosa importare nel Progetto.</>}
+      sub={<>{cv && <>Differenze tra il database <b>{cv.database}</b> (PostgreSQL {cv.version}) e il Progetto <b>{project}</b>. Seleziona cosa importare nel Progetto.</>}
+        <Steps labels={['Direzione', 'Scegli gli oggetti', 'Importa']} current={1} route={cv && <>{cv.database} → {project}</>} /></>}
       footer={<>
         <span className="muted" role="status">{n} di {list.length + clashes.length} selezionate</span>
+        <span className="faint"> · cambia solo il Progetto</span>
         <span className="spacer" />
         <button className="btn" onClick={onClose}>Annulla</button>
         <button className="btn primary" disabled={busy || !cv || (n === 0 && !choice?.keep_project.length && !ignored.size)} onClick={run}>Importa {n} {n === 1 ? 'modifica' : 'modifiche'}</button>

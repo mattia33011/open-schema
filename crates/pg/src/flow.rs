@@ -113,6 +113,41 @@ pub async fn list_schemas(project: &Project, target: &Target, secrets: &Secrets<
     Ok(out.into_values().collect())
 }
 
+/// Rows of one table, every value as text (`None` = NULL).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TableRows {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+}
+
+/// The most rows `read_table` returns.
+pub const MAX_ROWS: u32 = 1000;
+
+/// Reads up to `limit` rows of `table`, those matching the SQL condition `filter` (may be empty).
+/// READ ONLY transaction, one statement, 15 s limit: a condition cannot change anything.
+pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, filter: &str, limit: u32) -> Result<TableRows, String> {
+    let mut conn = connect(ds, secrets).await?;
+    let tx = conn.read_only().await?;
+    tx.batch_execute("SET LOCAL statement_timeout = '15s'").await.map_err(|e| e.to_string())?;
+    let name = open_schema_core::sql::pg::quote_qname(table);
+    let cols = tx
+        .query("SELECT attname::text FROM pg_attribute WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum", &[&name])
+        .await
+        .map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()))?;
+    let columns: Vec<String> = cols.iter().map(|r| r.get(0)).collect();
+    if columns.is_empty() {
+        return Err(format!("{table} non ha colonne leggibili"));
+    }
+    let list = columns.iter().map(|c| format!("{}::text", open_schema_core::sql::pg::quote_ident(c))).collect::<Vec<_>>().join(", ");
+    let filter = filter.trim();
+    // The newline keeps a trailing `--` comment in the condition from swallowing the parenthesis.
+    let wher = if filter.is_empty() { String::new() } else { format!(" WHERE ({filter}\n)") };
+    let sql = format!("SELECT {list} FROM {name}{wher} LIMIT {}", limit.clamp(1, MAX_ROWS));
+    let rows = tx.query(&sql, &[]).await.map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()))?;
+    let rows = rows.iter().map(|r| (0..columns.len()).map(|i| r.get::<_, Option<String>>(i)).collect()).collect();
+    Ok(TableRows { columns, rows })
+}
+
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
 pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
     let start = Instant::now();
