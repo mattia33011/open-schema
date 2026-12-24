@@ -60,13 +60,32 @@ fn decode(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
     out
 }
 
+#[cfg(all(unix, not(target_os = "macos")))]
+fn kill_session(sid: libc::pid_t) {
+    let _ = std::process::Command::new("pkill").args(["-KILL", "-s", &sid.to_string()]).output();
+}
+
+/// The `pkill` of macOS cannot select a session: look for its processes one by one.
+#[cfg(target_os = "macos")]
+fn kill_session(sid: libc::pid_t) {
+    let Ok(out) = std::process::Command::new("/bin/ps").args(["-axo", "pid="]).output() else { return };
+    for pid in String::from_utf8_lossy(&out.stdout).split_whitespace().filter_map(|p| p.parse::<libc::pid_t>().ok()) {
+        // SAFETY: plain system calls; a process that is already gone gives -1 and is skipped.
+        unsafe {
+            if libc::getsid(pid) == sid {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
     if let Some(pid) = child.process_id() {
         #[cfg(unix)]
         {
             // The shell leads its own session (setsid). Jobs started from an interactive shell get
             // process groups of their own, so the whole session goes, not only the shell's group.
-            let _ = std::process::Command::new("pkill").args(["-KILL", "-s", &pid.to_string()]).output();
+            kill_session(pid as libc::pid_t);
             // SAFETY: plain signal to the shell's process group; harmless if it is already gone.
             unsafe {
                 libc::killpg(pid as libc::pid_t, libc::SIGKILL);
@@ -207,7 +226,7 @@ mod tests {
         })
         .unwrap();
         t.resize(id, 100, 30).unwrap();
-        t.write(id, "pwd; echo \"secret=[$OPEN_SCHEMA_SECRET]\"; printf 'p=[%s]\\n' \"$OPEN_SCHEMA_ANALYZE\"; sleep 300 & echo \"bg=$!\"\n").unwrap();
+        t.write(id, "pwd; echo \"secret=[$OPEN_SCHEMA_SECRET]\"; printf 'p=[%s]\\n' \"$OPEN_SCHEMA_ANALYZE\"; sleep 300 & echo bg=$!\n").unwrap();
         let out = collect(&rx, |o| o.lines().any(|l| l.starts_with("bg=") && l.trim().len() > 3));
         let real = dir.path().canonicalize().unwrap();
         assert!(out.contains(real.to_str().unwrap()), "{out}");

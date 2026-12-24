@@ -1275,3 +1275,37 @@ fn table_and_column_renamed_in_one_ui_batch_keep_the_pending_change() {
     let t = &s.project.schema.tables[&q("client")];
     assert_eq!((t.columns[1].name.as_str(), t.columns[1].data_type.as_str()), ("mail", "text"));
 }
+
+/// What the app does when files change outside it: reload, then mark after a quiet time. Returns
+/// whether it wrote files, which wakes the other windows on the same Project.
+fn watcher(s: &mut Session) -> bool {
+    s.reload_from_disk().unwrap();
+    let wrote = s.mark_external().unwrap().is_some();
+    if wrote {
+        s.save().unwrap();
+    }
+    wrote
+}
+
+#[test]
+fn accepting_in_one_window_settles_in_the_others() {
+    let (dir, mut a) = setup();
+    let open = || Session::with_review(Project::open(dir.path()).unwrap()).unwrap();
+    let (mut b, mut mcp) = (open(), open());
+    let table = Table { columns: vec![col("id", "bigint")], ..Table::new(q("coupon")) };
+    mcp.apply_marked(vec![m(ModelOp::CreateTable { table })], &agent()).unwrap();
+    mcp.save().unwrap();
+    assert!(!watcher(&mut a) && !watcher(&mut b), "the agent's mark is kept");
+    let targets: Vec<Target> = a.review().into_iter().map(|i| i.target).collect();
+    assert_eq!(targets, [Target::Table { table: q("coupon") }]);
+    a.apply(vec![Op::Review(ReviewOp::Accept { targets })], None).unwrap();
+    a.save().unwrap();
+    // The other window used to mark the table again, the first one to clear it, forever.
+    assert!(!watcher(&mut b), "the other window writes nothing");
+    assert!(!watcher(&mut a));
+    assert!(a.review().is_empty() && b.review().is_empty(), "{:?} {:?}", a.review(), b.review());
+    // A real external change is still marked.
+    fs::write(dir.path().join("schema/new.sql"), "CREATE TABLE public.extra (id int);\n").unwrap();
+    assert!(watcher(&mut b));
+    assert_eq!(b.review().len(), 1);
+}

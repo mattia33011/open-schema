@@ -172,6 +172,19 @@ impl Session {
         Ok(())
     }
 
+    /// Takes the Accepted state another window on this Project may have saved: with an old one, this
+    /// session would mark again what was accepted there, and the two would undo each other forever.
+    /// Ours wins while it waits to be saved; an unreadable one is ignored. Returns whether it changed.
+    fn refresh_accepted(&mut self) -> Result<bool, String> {
+        let Some(acc) = self.accepted.as_ref().filter(|_| !self.accepted_dirty) else { return Ok(false) };
+        let Some(stored) = review::store::load(&self.project.root)? else { return Ok(false) };
+        let changed = !Delta::between(acc, &stored).is_empty();
+        if changed {
+            self.accepted = Some(stored);
+        }
+        Ok(changed)
+    }
+
     /// The Changes to review.
     pub fn review(&self) -> Vec<ReviewItem> {
         self.accepted.as_ref().map(|a| review::items(&self.state(), a)).unwrap_or_default()
@@ -299,6 +312,7 @@ impl Session {
     /// Marks `esterna` the changes found in the files that nobody marked (SPEC §7.4: the app does
     /// it after 2 s of quiet). Not an undo step. `None` when nothing needed a mark.
     pub fn mark_external(&mut self) -> Result<Option<Patch>, String> {
+        self.refresh_accepted()?;
         let Some(acc) = &self.accepted else { return Ok(None) };
         let before = self.state();
         let mut next = before.clone();
@@ -490,7 +504,8 @@ impl Session {
             diagrams: diff(&self.project.diagrams, &fresh.diagrams),
             opaque: (!same_objects(&fresh.schema.opaque, &self.project.schema.opaque)).then(|| (self.project.schema.opaque.clone(), fresh.schema.opaque.clone())),
         };
-        let changed = !delta.is_empty() || fresh.issues != self.project.issues;
+        let accepted = self.refresh_accepted()?;
+        let changed = !delta.is_empty() || accepted || fresh.issues != self.project.issues;
         self.project = fresh;
         self.dirty = false;
         if changed {

@@ -116,6 +116,11 @@ export function onReloaded(cb: (v: ProjectView) => void): Promise<UnlistenFn> {
   return listen<ProjectView>('project://reloaded', (e) => cb(e.payload));
 }
 
+/** An agent is reading these tables (`schema.name`), each for the given milliseconds from now. */
+export function onReading(cb: (tables: Record<string, number>) => void): Promise<UnlistenFn> {
+  return listen<Record<string, number>>('project://reading', (e) => cb(e.payload));
+}
+
 export function onBackgroundError(cb: (msg: string) => void): Promise<UnlistenFn[]> {
   return Promise.all(['project://save-failed', 'project://reload-failed', 'project://conflicts'].map((ev) => listen<string>(ev, (e) => cb(e.payload))));
 }

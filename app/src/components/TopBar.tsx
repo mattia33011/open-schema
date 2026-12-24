@@ -1,11 +1,11 @@
-import { Bot, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, SquareTerminal, Undo2, FileDown } from 'lucide-react';
+import { Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Logo } from './Logo';
-import { Menu } from './ui';
-import { POP_STYLES, type PopStyle } from '../lib/appearance';
+import { Menu, type MenuItem } from './ui';
 import { WindowControls } from './WindowControls';
-import type { EnvView } from '../api/core';
+import type { AgentRow, EnvView } from '../api/core';
 import { envDot } from '../lib/datasource';
+import { startable } from '../lib/agents';
 
 interface Props {
   projectName?: string;
@@ -22,11 +22,17 @@ interface Props {
   onCloseProject?: () => void;
   theme: 'dark' | 'light';
   onTheme: (t: 'dark' | 'light') => void;
-  /** Look of menus, dialogs and tooltips (SPEC §11). */
-  popStyle: PopStyle;
-  onPopStyle: (s: PopStyle) => void;
-  onTerminal?: () => void;
-  terminalOn?: boolean;
+  /** Agent panel: undefined = nothing in it, so the button asks which agent to start. */
+  agentPanel?: 'shown' | 'hidden';
+  onAgentPanel: () => void;
+  agentBusy?: boolean;
+  /** Changes waiting for a review. */
+  toReview?: number;
+  agents: AgentRow[];
+  /** Reads again which agents are installed, when the list opens. */
+  onAgentList: () => void;
+  onAgentStart: (a: AgentRow) => void;
+  onShell: () => void;
   onAgents?: () => void;
   /** Project environments with their datasource; `datasources` maps an id to its label. */
   envs?: EnvView[];
@@ -39,15 +45,20 @@ interface Props {
   /** The Git menu (components/Git.tsx). */
   git?: ReactNode;
   onExportDocs?: () => void;
+  /** What "Esporta" offers in the "..." menu. */
+  exports?: MenuItem[];
+  /** Analysis by a coding agent: absent when none is linked; `agents` empty when none can start it. */
+  analysis?: { label: string; agents: { id: string; name: string }[]; last?: string; onStart: (id: string) => void };
 }
 
 export function TopBar(p: Props) {
+  const runnable = p.agents.filter(startable), analysis = p.analysis;
+  const status = p.toReview ? `${p.toReview} da rivedere` : p.agentBusy ? 'Al lavoro' : undefined;
   return (
     <header className="topbar" data-tauri-drag-region>
-      <div className="brand" data-tauri-drag-region><Logo size={22} /><span className="brand-t">open-schema</span></div>
+      <div className="brand" data-tauri-drag-region><Logo size={22} />{!p.projectName && <span className="brand-t">open-schema</span>}</div>
       {p.projectName && (
         <>
-          <span className="faint">/</span>
           <Menu trigger={(open) => (
             <button className="link" style={{ color: 'var(--text)', fontSize: 12.5 }} onClick={open} aria-haspopup="menu">
               <span className="proj-name">{p.projectName}</span><ChevronDown size={13} className="faint" />
@@ -56,7 +67,7 @@ export function TopBar(p: Props) {
             ...(p.onOpenOther ? [{ label: 'Apri un altro Progetto…', onClick: p.onOpenOther }] : []),
             ...(p.onCloseProject ? [{ label: 'Chiudi Progetto', onClick: p.onCloseProject }] : []),
           ]} />
-          <span className="faint saved" style={{ fontSize: 11.5 }} aria-live="polite">{p.saving ? 'Salvataggio…' : 'Salvato'}</span>
+          <span className="faint saved" style={{ fontSize: 11.5 }} aria-live="polite">{p.saving && 'Salvataggio…'}</span>
           <div className="seg" role="tablist" aria-label="Vista" style={{ marginLeft: 8 }}>
             {([['diagram', 'Diagramma'], ['docs', 'Documentazione']] as const).map(([v, label]) => (
               <button key={v} role="tab" aria-selected={p.mode === v} className={p.mode === v ? 'on' : ''} onClick={() => p.onMode(v)}>{label}</button>
@@ -94,17 +105,35 @@ export function TopBar(p: Props) {
                 ...(p.onDdl ? [{ label: <><FileCode2 size={13} />DDL completo</>, onClick: p.onDdl }] : []),
               ]} />
           </span>
+          <Menu align="right" label="Quale agente?" trigger={(open) => p.agentPanel ? (
+            <button className={`btn agent-btn${p.agentPanel === 'shown' || status ? ' on' : ''}`} aria-label={status ? `Agente: ${status}` : 'Agente'} aria-pressed={p.agentPanel === 'shown'} title={p.agentPanel === 'shown' ? "Nascondi l'agente (continua a lavorare)" : "Mostra l'agente"} onClick={p.onAgentPanel}><Sparkles size={14} /><span className="agent-t">{status ?? 'Agente'}</span></button>
+          ) : (
+            <button className="btn agent-btn" aria-label="Agente" aria-haspopup="menu" title="Avvia un agente AI sul Progetto" onClick={() => { p.onAgentList(); open(); }}><Sparkles size={14} /><span className="agent-t">Agente</span></button>
+          )} items={[
+            { heading: 'Quale agente?' },
+            ...(runnable.length ? runnable.map((a) => ({
+              label: <>{a.name}{!a.linked && <span className="faint agent-off">non collegato</span>}</>,
+              title: a.linked ? undefined : 'Si avvia, ma senza gli strumenti di open-schema. Usa "Collega coding agent" per darglieli.',
+              onClick: () => p.onAgentStart(a),
+            })) : [{ label: 'Nessun coding agent trovato nel PATH', onClick: () => {}, disabled: true }]),
+            'sep',
+            ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent…</>, onClick: p.onAgents }] : []),
+            { label: <><SquareTerminal size={13} />Solo terminale</>, onClick: p.onShell },
+          ]} />
           <Menu align="right" label="Altre azioni" trigger={(open) => <button className="icon-btn" aria-label="Altre azioni" title="Altre azioni" aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
             items={[
-              { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
-              { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
-              ...POP_STYLES.map(([v, label]) => ({ label: `Menu ${label}`, checked: p.popStyle === v, onClick: () => p.onPopStyle(v) })),
-              'sep',
+              ...(p.exports?.length ? [{ sub: 'Esporta', icon: <Download size={13} />, items: p.exports }] : []),
               ...(p.onImport ? [{ label: <><FileInput size={13} />Importa DDL…</>, title: 'DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma.', onClick: p.onImport }] : []),
+              ...(analysis ? [analysis.agents.length > 1
+                ? { sub: analysis.label, icon: <Sparkles size={13} />, items: [{ heading: 'Con quale agente?' }, ...analysis.agents.map((a) => ({ label: a.name, checked: a.id === analysis.last, onClick: () => analysis.onStart(a.id) }))] }
+                : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? `Chiedi a ${analysis.agents[0].name} come migliorare le prestazioni` : 'Nessun agente collegato è installato o accetta un prompt iniziale', onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
+              'sep',
               ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
               ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent</>, onClick: p.onAgents }] : []),
+              'sep',
+              { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
+              { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
             ]} />
-          <button className={`icon-btn${p.terminalOn ? ' on' : ''}`} aria-pressed={!!p.terminalOn} aria-label="Terminale" title="Terminale" onClick={p.onTerminal}><SquareTerminal size={15} /></button>
         </>
       )}
       <WindowControls />

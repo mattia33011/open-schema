@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { newDiagramMenu, viaMore, viaSync } from './menus';
+import { newDiagramMenu, viaExport, viaMore, viaSync } from './menus';
 import type { ProjectView, Table } from '../src/api/bindings';
 import { bigView } from './perf-data';
 
@@ -416,8 +416,7 @@ test('the diagram exports as PNG and SVG where the user chooses', async ({ page 
   await boot(page);
   await openProject(page);
   for (const [item, ext] of [['Immagine PNG', 'png'], ['Immagine SVG', 'svg']] as const) {
-    await page.getByRole('button', { name: 'Esporta' }).click();
-    await page.getByRole('menuitem', { name: item }).click();
+    await viaExport(page, item);
     await expect(page.getByRole('status')).toContainText(`/tmp/export.${ext}`);
   }
   const exports = (await calls(page)).filter((c) => c.cmd === 'export_diagram').map((c) => c.args as unknown as { name: string; pngBase64: string | null; svg: string | null });
@@ -429,8 +428,7 @@ test('the diagram exports as PNG and SVG where the user chooses', async ({ page 
 test('the diagram exports as a real PDF and as an HTML page of that diagram', async ({ page }) => {
   await boot(page);
   await openProject(page);
-  await page.getByRole('button', { name: 'Esporta' }).click();
-  await page.getByRole('menuitem', { name: 'Documento PDF' }).click();
+  await viaExport(page, 'Documento PDF');
   await expect(page.getByRole('status')).toContainText('/tmp/export.pdf');
   const pdf = (await calls(page)).filter((c) => c.cmd === 'export_diagram').at(-1)!.args as unknown as { pdfBase64: string; pngBase64: string | null };
   const bytes = Buffer.from(pdf.pdfBase64, 'base64');
@@ -439,17 +437,14 @@ test('the diagram exports as a real PDF and as an HTML page of that diagram', as
   expect(bytes.includes(Buffer.from('/DCTDecode'))).toBe(true);
   expect(pdf.pngBase64).toBeNull();
 
-  await page.getByRole('button', { name: 'Esporta' }).click();
-  await page.getByRole('menuitem', { name: 'Pagina HTML esplorabile' }).click();
+  await viaExport(page, 'Pagina HTML esplorabile');
   await expect(page.getByRole('status')).toContainText('/tmp/export.html');
   expect((await calls(page)).find((c) => c.cmd === 'diagram_html_export')?.args).toEqual({ diagram: 'diagrams/main.yaml', name: 'tutte-le-tabelle' });
 
   // The same menu carries the Project-wide exports.
-  await page.getByRole('button', { name: 'Esporta' }).click();
-  await page.getByRole('menuitem', { name: 'Documentazione HTML' }).click();
+  await viaExport(page, 'Documentazione HTML');
   expect((await calls(page)).some((c) => c.cmd === 'docs_export')).toBe(true);
-  await page.getByRole('button', { name: 'Esporta' }).click();
-  await page.getByRole('menuitem', { name: 'DDL completo' }).click();
+  await viaExport(page, 'DDL completo');
   await expect(page.getByRole('dialog', { name: 'DDL completo' })).toBeVisible();
 });
 
@@ -476,6 +471,7 @@ test('the inspector shows problems with fixes, usages, and asks before a rename 
   expect([ann.column, ann.annotations.map((a) => a.raw)]).toEqual([null, ['@lint-ignore no-primary-key']]);
 
   const used = page.getByRole('region', { name: 'Usato da' });
+  await used.getByRole('button', { name: /^Usato da/ }).click();
   await expect(used).toContainText('store.v_totals');
   await expect(used).toContainText('Chiave esterna da');
 
@@ -488,11 +484,37 @@ test('the inspector shows problems with fixes, usages, and asks before a rename 
   await expect.poll(async () => (await ops(page)).map((o) => o.op)).toContain('RenameTable');
 });
 
+test('the table panel is short: details open on demand, stay open for the next table, and the panel closes', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer', exact: true }).click();
+  const panel = page.locator('.inspector');
+  for (const name of ['Vincoli', 'Indici', 'Annotazioni', 'Usato da']) await expect(panel.getByRole('region', { name }).getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+  // Default, identity and delete of a column are one click away.
+  await expect(panel.getByLabel('Default email')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Altro su email' }).click();
+  await panel.getByLabel('Default email').fill("'x'");
+  await panel.getByLabel('Default email').press('Enter');
+  await expect.poll(async () => (await ops(page)).at(-1)).toMatchObject({ op: 'AlterColumn', column: 'email', update: { default: { kind: 'Set', value: "'x'" } } });
+  await panel.getByLabel('Identity email').click();
+  await expect.poll(async () => (await ops(page)).at(-1)).toMatchObject({ update: { identity: { kind: 'Set', value: 'ByDefault' } } });
+  await panel.getByRole('button', { name: 'Elimina colonna email' }).click();
+  await expect.poll(async () => (await ops(page)).at(-1)).toMatchObject({ op: 'DropColumn', column: 'email' });
+  // An open section is still open on another table.
+  await panel.getByRole('button', { name: /^Vincoli/ }).click();
+  await expect(panel).toContainText('customer_pkey');
+  await page.getByRole('button', { name: 'orders', exact: true }).click();
+  await expect(panel).toContainText('orders_pkey');
+  await panel.getByRole('button', { name: 'Chiudi pannello' }).click();
+  await expect(panel).toHaveCount(0);
+});
+
 test('annotations of a table and of a column are edited from the inspector', async ({ page }) => {
   await boot(page);
   await openProject(page);
   await page.getByRole('button', { name: 'customer', exact: true }).click();
   const box = page.getByRole('region', { name: 'Annotazioni' });
+  await box.getByRole('button', { name: /^Annotazioni/ }).click();
   await choose(page, box.getByRole('combobox', { name: 'Annotazioni di' }), 'colonna email');
   await box.getByLabel('Nuova annotazione').fill('@flag red Verificare');
   await box.getByRole('button', { name: 'Aggiungi' }).click();
@@ -513,6 +535,7 @@ test('a table joins a diagram, shows only some columns, and leaves it', async ({
   const region = page.getByRole('region', { name: 'Nel diagramma' });
   await region.getByRole('button', { name: 'Aggiungi al diagramma' }).click();
   await expect(page.locator('.tnode')).toHaveCount(1);
+  await region.getByRole('button', { name: /^Nel diagramma/ }).click();
   await region.getByRole('checkbox', { name: 'email' }).uncheck();
   await expect(page.locator('.tnode .trow')).toHaveCount(1);
   await region.getByRole('button', { name: 'Tutte' }).click();
@@ -546,14 +569,15 @@ test('Documentazione: index with coverage and filter, pages with editable commen
   await expect(page.locator('.tnode.sel')).toContainText('customer');
 });
 
-test('the inspector documentation tab links to related tables', async ({ page }) => {
+test('the inspector documentation links to related tables', async ({ page }) => {
   await boot(page);
   await openProject(page);
   await page.getByRole('button', { name: 'orders', exact: true }).click();
-  await page.getByRole('tablist', { name: 'Pannello' }).getByRole('tab', { name: 'Documentazione' }).click();
+  await page.locator('.inspector').getByRole('button', { name: 'Altre azioni' }).click();
+  await page.getByRole('menuitem', { name: 'Documentazione' }).click();
   const chips = page.getByLabel('Collegata a');
   await chips.getByRole('button', { name: 'public.customer' }).click();
-  await expect(page.locator('.insp-h')).toContainText('public.customer');
+  await expect(page.getByLabel('Nome tabella')).toHaveValue('customer');
 });
 
 
@@ -610,8 +634,7 @@ test('review: an export far zoomed out still has every column name', async ({ pa
   await openProject(page);
   for (let i = 0; i < 8; i++) await page.getByRole('button', { name: 'Riduci zoom' }).click();
   await expect(page.locator('.tnode .trow span').first()).toHaveCount(0); // rows are empty this far out
-  await page.getByRole('button', { name: 'Esporta' }).click();
-  await page.getByRole('menuitem', { name: 'Immagine SVG' }).click();
+  await viaExport(page, 'Immagine SVG');
   await expect(page.getByRole('status')).toContainText('/tmp/export.svg');
   const svg = ((await calls(page)).find((c) => c.cmd === 'export_diagram')!.args as unknown as { svg: string }).svg;
   expect(svg).toContain('email');
@@ -627,33 +650,98 @@ const reviewItems = [
   { target: { kind: 'Table', table: { schema: 'store', name: 'legacy' } }, change: 'Removed', mark: null, before: 'CREATE TABLE store.legacy (\n  id bigint\n);\n', after: null },
 ];
 
-test('agent activity: diff, accept, restore, accept all; the feed goes when empty', async ({ page }) => {
-  await boot(page, { view: { ...VIEW, review: reviewItems } });
+const twoOnCustomer = [...reviewItems, { target: { kind: 'Column', table: customer.name, name: 'email' }, change: 'Modified', mark: { from: 'mcp:claude-code', at: '2026-11-14T10:04:00Z' }, before: 'email text', after: 'email citext' }];
+
+test('review: grouped by table in the agent panel, marked on the diagram; read, accept one, restore, accept all', async ({ page }) => {
+  await boot(page, { view: { ...VIEW, review: twoOnCustomer } });
   await openProject(page);
-  const feed = page.getByRole('region', { name: "Attività dell'agente" });
-  await expect(feed).toBeVisible();
-  await expect(feed.locator('.origin', { hasText: 'AI · claude-code' })).toBeVisible();
+  const list = page.getByRole('region', { name: 'Modifiche da rivedere' });
+  await expect(list).toContainText('3 modifiche da rivedere');
+  await expect(page.getByRole('button', { name: 'Agente: 3 da rivedere' })).toBeVisible();
+  const node = page.locator('.react-flow__node[data-id="public.customer"]');
+  await expect(node.locator('.tmark')).toHaveText('2 modifiche');
+  await expect(node.locator('.trow.touched')).toContainText('email');
   // Filter by origin: only deletions (no origin), then all again.
-  await feed.getByRole('tab', { name: '—' }).click();
-  await expect(feed.getByText('public.customer.coupon')).toHaveCount(0);
-  await feed.getByRole('tab', { name: 'Tutte' }).click();
-  await expect(feed.getByText('aggiunta')).toBeVisible();
-  await expect(page.locator('.tnode', { hasText: 'customer' }).locator('.ai-badge')).toBeVisible();
-  await feed.getByRole('button', { name: 'Differenze di store.legacy' }).click();
-  await expect(feed.getByRole('group', { name: 'Differenze' })).toContainText('CREATE TABLE store.legacy');
-  await feed.getByRole('button', { name: 'Ripristina' }).click();
+  await list.getByRole('tab', { name: '—' }).click();
+  await expect(list.getByText('public.customer')).toHaveCount(0);
+  await list.getByRole('tab', { name: 'Tutte' }).click();
+  // One change of a table on its own.
+  await list.getByRole('button', { name: 'Differenze di public.customer' }).click();
+  await expect(list).toContainText('AI · claude-code');
+  await list.getByRole('button', { name: 'Accetta colonna email' }).click();
+  await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Accept', targets: [twoOnCustomer[2].target] });
+  await expect(node.locator('.tmark')).toHaveText('1 modifica');
+  await list.getByRole('button', { name: 'Differenze di store.legacy' }).click();
+  await expect(list.getByRole('group', { name: 'Differenze' })).toContainText('CREATE TABLE store.legacy');
+  await list.getByRole('button', { name: 'Ripristina' }).click();
   await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Reject', targets: [reviewItems[1].target] });
-  await expect(feed.getByText('store.legacy')).toHaveCount(0);
-  await feed.getByRole('button', { name: 'Accetta tutto' }).click();
+  await expect(list.getByText('store.legacy')).toHaveCount(0);
+  await list.getByRole('button', { name: 'Accetta tutte' }).click();
   await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Accept', targets: [reviewItems[0].target] });
-  await expect(feed).toHaveCount(0);
-  await expect(page.locator('.ai-badge')).toHaveCount(0);
+  // Nothing left and nothing running: the panel goes, and so do the marks.
+  await expect(page.getByRole('region', { name: 'Agente' })).toHaveCount(0);
+  await expect(page.locator('.tmark')).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Revisione sul diagramma' })).toHaveCount(0);
 });
 
-test('no feed without changes to review', async ({ page }) => {
+test('review on the diagram: the bar goes through the tables, answers, and works with the panel hidden', async ({ page }) => {
+  await boot(page, { view: { ...VIEW, review: [...twoOnCustomer, { target: { kind: 'Table', table: orders.name }, change: 'Added', mark: { from: 'mcp:claude-code', at: '2026-11-14T10:00:00Z' }, before: null, after: 'CREATE TABLE store.orders ();' }] } });
+  await openProject(page);
+  const bar = page.getByRole('group', { name: 'Revisione sul diagramma' });
+  await expect(page.locator('.react-flow__node[data-id="store.orders"] .tmark')).toHaveText('Nuova');
+  await page.getByRole('button', { name: 'Nascondi agente' }).click();
+  await expect(page.getByRole('region', { name: 'Agente' })).toBeHidden();
+  await expect(bar).toContainText('public.customer1 di 3');
+  await bar.getByRole('button', { name: 'Modifica successiva' }).click();
+  await expect(page.locator('.react-flow__node[data-id="public.customer"] .tnode')).toHaveClass(/ at/);
+  await bar.getByRole('button', { name: 'Modifica successiva' }).click();
+  await expect(bar).toContainText('store.orders2 di 3');
+  await bar.getByRole('button', { name: 'Modifica precedente' }).click();
+  await bar.getByRole('button', { name: 'Accetta' }).click(); // the whole table at once
+  await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Accept', targets: [twoOnCustomer[0].target, twoOnCustomer[2].target] });
+  await expect(bar).toContainText('store.orders1 di 2'); // on to the next one
+  await expect(page.locator('.react-flow__node[data-id="store.orders"] .tnode')).toHaveClass(/ at/);
+  // The button brings the panel back, on the same change.
+  await page.getByRole('button', { name: /^Agente: 2 da rivedere/ }).click();
+  await expect(page.getByRole('button', { name: 'Differenze di store.orders' })).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('with the agent on the right the table is a card on the diagram; without it, the right panel', async ({ page }) => {
+  await boot(page, { agents });
+  await openProject(page);
+  const width = () => page.locator('.canvas').evaluate((e) => Math.round(e.getBoundingClientRect().width));
+  await page.getByRole('button', { name: 'customer', exact: true }).click();
+  await expect(page.locator('.inspector:not(.float)')).toBeVisible();
+  await page.getByRole('button', { name: 'Agente', exact: true }).click();
+  await page.getByRole('menuitem', { name: /Claude Code/ }).click();
+  await expect(page.locator('.inspector.float')).toBeVisible();
+  const withCard = await width();
+  await page.getByRole('button', { name: 'Chiudi pannello' }).click();
+  expect(await width()).toBe(withCard); // the card takes no room from the diagram
+  await page.getByRole('button', { name: 'customer', exact: true }).click();
+  await page.getByRole('button', { name: 'Nascondi agente' }).click();
+  await expect(page.locator('.inspector:not(.float)')).toBeVisible();
+});
+
+test('tables an agent is reading are outlined for a while', async ({ page }) => {
   await boot(page);
   await openProject(page);
-  await expect(page.getByRole('region', { name: "Attività dell'agente" })).toHaveCount(0);
+  const read = (tables: Record<string, number>) => page.evaluate((payload) =>
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'project://reading', payload }), tables);
+  const node = (k: string) => page.locator(`.react-flow__node[data-id="${k}"]`);
+  await read({ 'store.orders': 1500, 'public.customer': 60_000, 'public.gone': 60_000 });
+  await expect(node('store.orders').getByText('In lettura')).toBeVisible();
+  await expect(node('public.customer').locator('.tnode')).toHaveCSS('border-top-style', 'dashed');
+  await expect(page.locator('.topbar .agent-btn')).toHaveText('Agente'); // it runs in another terminal: the button still starts one here
+  await expect(node('store.orders').getByText('In lettura')).toHaveCount(0);
+  await expect(node('public.customer').getByText('In lettura')).toBeVisible();
+});
+
+test('no agent panel without an agent or changes to review', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await expect(page.getByRole('region', { name: 'Agente' })).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Revisione sul diagramma' })).toHaveCount(0);
 });
 
 const agents = {
@@ -691,10 +779,10 @@ test('collega coding agent: preselection, preview, write, approval steps', async
   await dlg.getByRole('button', { name: 'Scrivi i file' }).click();
   await expect(dlg.getByText('Approva il server.')).toBeVisible();
   // The connected agent (found on the PATH) starts in the terminal, docked right.
-  const term = page.getByRole('region', { name: 'Terminale' });
-  await expect(term.getByRole('tab', { name: /Claude Code/ })).toHaveAttribute('aria-selected', 'true');
-  await expect(term.getByRole('tab')).toHaveCount(1);
-  await expect(page.locator('.workspace.dock-right.term-on')).toBeVisible();
+  const term = page.getByRole('region', { name: 'Agente' });
+  await expect(term.locator('.term-view')).toHaveCount(1);
+  await expect(chip(page)).toHaveText('Claude Code');
+  await expect(page.locator('.workspace.dock-right')).toBeVisible();
   await expect.poll(async () => (await calls(page)).filter((c) => c.cmd === 'term_open').map((c) => (c.args as unknown as { launch: string | null }).launch)).toContain('claude');
   await expect(dlg.getByText('.mcp.json, AGENTS.md')).toBeVisible();
   const apply = (await calls(page)).find((c) => c.cmd === 'agents_apply')!.args as unknown as { ids: string[]; unlink: boolean; preview: unknown[] };
@@ -713,18 +801,102 @@ test('scollega previews the removal first', async ({ page }) => {
   await expect.poll(async () => ((await calls(page)).find((c) => c.cmd === 'agents_apply')?.args as unknown as { unlink: boolean })?.unlink).toBe(true);
 });
 
-test('terminal: closed by default, tabs, agents, dock, hide keeps the shells', async ({ page }) => {
+/** What is on screen in the agent panel, and its menu. */
+const chip = (page: Page) => page.getByRole('button', { name: 'Agenti e terminali' });
+async function viaChip(page: Page, item: string | RegExp) { await chip(page).click(); await page.getByRole('menu', { name: 'Agenti e terminali' }).getByRole('menuitem', { name: item }).click(); }
+
+/** The top bar button asks what to start; "Solo terminale" is a plain shell. */
+async function openShell(page: Page) {
+  await page.getByRole('button', { name: 'Agente', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Solo terminale' }).click();
+}
+
+test('agent button: asks which agent, starts it on the right, then shows and hides it', async ({ page }) => {
   await boot(page, { agents });
   await openProject(page);
-  const panel = page.getByRole('region', { name: 'Terminale' });
+  const button = page.locator('.topbar .agent-btn');
+  const panel = page.getByRole('region', { name: 'Agente' });
+  const launched = async () => (await calls(page)).filter((c) => c.cmd === 'term_open').map((c) => (c.args as unknown as { launch: string | null }).launch);
+  await button.click();
+  const menu = page.getByRole('menu', { name: 'Quale agente?' });
+  await expect(menu.getByRole('menuitem', { name: /Codex/ })).toHaveCount(0); // not on the PATH
+  await expect(panel).toHaveCount(0); // nothing starts before the choice
+  await menu.getByRole('menuitem', { name: /Claude Code/ }).click();
+  await expect(chip(page)).toHaveText('Claude Code');
+  await expect(page.locator('.workspace.dock-right')).toBeVisible();
+  await expect(panel.locator('.term-view:not([hidden]) .xterm-helper-textarea')).toBeFocused();
+  expect(new Set(await launched())).toEqual(new Set(['claude']));
+  // Running: the button hides and shows the same agent, without asking or starting another.
+  const starts = (await launched()).length;
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await button.click();
+  await expect(panel).toBeHidden();
+  await button.click();
+  await expect(chip(page)).toHaveText('Claude Code');
+  expect((await launched()).length).toBe(starts);
+  // Closed: the button asks again, and a plain shell does not bring the old agent back.
+  await viaChip(page, 'Chiudi Claude Code');
   await expect(panel).toHaveCount(0);
-  await page.getByRole('button', { name: 'Terminale' }).click();
+  await openShell(page);
+  await expect(chip(page)).toHaveText('Shell');
+});
+
+test('menus and drop-downs close on a click anywhere else', async ({ page }) => {
+  await boot(page, { agents });
+  await openProject(page);
+  await openShell(page);
+  await page.locator('.sidebar .tree-row', { hasText: 'orders' }).first().click();
+  const popup = page.locator('[role=menu], .select-list');
+  const center = async (sel: string, dx = 0.5, dy = 0.5) => { const b = (await page.locator(sel).first().boundingBox())!; return [b.x + b.width * dx, b.y + b.height * dy] as const; };
+  const places = {
+    canvas: await center('.canvas', 0.5, 0.03), 'top bar': await center('.topbar > .spacer'), 'panel edge': await center('.workspace > .resizer.term', 0.3),
+    terminal: await center('.xterm-screen', 0.6, 0.8), inspector: await center('.inspector', 0.01, 0.6),
+  };
+  const triggers = page.locator('[aria-haspopup]:visible:not(:disabled)');
+  const n = await triggers.count();
+  expect(n).toBeGreaterThan(6);
+  const stuck: string[] = [];
+  for (let i = 0; i < n; i++) {
+    const name = await triggers.nth(i).evaluate((e) => e.getAttribute('aria-label') ?? e.textContent);
+    for (const [place, [x, y]] of Object.entries(places)) {
+      await triggers.nth(i).click();
+      await expect(popup, `${name} opens`).toHaveCount(1);
+      await page.mouse.click(x, y);
+      if (await popup.count()) { stuck.push(`${name} / ${place}`); await page.keyboard.press('Escape'); if (await popup.count()) await triggers.nth(i).click(); }
+      if (!(await page.locator('.inspector').count())) await page.locator('.sidebar .tree-row', { hasText: 'orders' }).first().click();
+    }
+  }
+  expect(stuck).toEqual([]);
+});
+
+test('terminal: closed by default, several at once, agents, dock, hide keeps the shells', async ({ page }) => {
+  await boot(page, { agents });
+  await openProject(page);
+  const panel = page.getByRole('region', { name: 'Agente' });
+  await expect(panel).toHaveCount(0);
+  await openShell(page);
   await expect(panel).toBeVisible();
   await expect(panel.locator('.xterm')).toBeVisible();
   await expect(panel.locator('.xterm-rows, canvas').first()).toBeAttached();
-  await panel.getByRole('button', { name: 'Nuovo terminale' }).click();
+  // The keyboard goes to the shell, not to the button just pressed: a Space there would close the panel.
+  const typed = async () => (await calls(page)).filter((c) => c.cmd === 'term_write').map((c) => (c.args as unknown as { data: string }).data).join('');
+  await expect(panel.locator('.xterm-helper-textarea')).toBeFocused();
+  await page.keyboard.type('ls -la');
+  await page.keyboard.press('Enter');
+  await expect.poll(typed).toBe('ls -la\r');
+  // A click on the edge of the panel, on the tab bar or on the tab gives it back the keyboard.
+  const box = (await panel.boundingBox())!;
+  for (const [x, y] of [[box.x + 4, box.y + 80], [box.x + box.width / 2, box.y + 20], [box.x + 25, box.y + 20], [box.x + 80, box.y + 80]]) {
+    await page.getByPlaceholder('Cerca oggetti…').click();
+    await expect(panel.locator('.xterm-helper-textarea')).not.toBeFocused();
+    await page.mouse.click(x, y);
+    await expect(panel.locator('.xterm-helper-textarea')).toBeFocused();
+  }
+  await expect(panel).toBeVisible();
+  await viaChip(page, 'Nuovo terminale');
   await expect(panel.getByRole('tab')).toHaveCount(2);
-  await panel.getByRole('button', { name: 'Avvia agente…' }).click();
+  await expect(panel.locator('.term-view:not([hidden]) .xterm-helper-textarea')).toBeFocused();
+  await chip(page).click();
   await expect(page.getByRole('menuitem', { name: 'Codex' })).toHaveCount(0); // not on the PATH
   await page.getByRole('menuitem', { name: 'Claude Code' }).click();
   await expect(panel.getByRole('tab', { name: /Claude Code/ })).toHaveAttribute('aria-selected', 'true');
@@ -732,30 +904,31 @@ test('terminal: closed by default, tabs, agents, dock, hide keeps the shells', a
   const live = async () => { const c = await calls(page); return c.filter((x) => x.cmd === 'term_open').length - c.filter((x) => x.cmd === 'term_close').length; };
   await expect.poll(live).toBe(3);
   expect((await calls(page)).filter((c) => c.cmd === 'term_open').map((c) => (c.args as unknown as { launch: string | null }).launch)).toContain('claude');
-  await panel.getByRole('button', { name: 'Sposta a destra' }).click();
+  await page.getByRole('button', { name: 'Sposta a destra' }).click();
   await expect(page.locator('.workspace.dock-right')).toBeVisible();
   await panel.getByRole('button', { name: 'Chiudi Claude Code' }).click();
   await expect.poll(live).toBe(2);
-  await panel.getByRole('button', { name: 'Nascondi terminale' }).click();
+  await panel.getByRole('button', { name: 'Nascondi agente' }).click();
   await expect(panel).toBeHidden();
-  await page.getByRole('button', { name: 'Terminale' }).click();
+  await page.locator('.topbar .agent-btn').click();
   await expect(panel.getByRole('tab')).toHaveCount(2);
+  await expect(panel.locator('.term-view:not([hidden]) .xterm-helper-textarea')).toBeFocused();
   expect(await live()).toBe(2);
 });
 
-test('rifiuta tutto rejects what the origin filter shows', async ({ page }) => {
+test('rifiuta tutte rejects what the origin filter shows', async ({ page }) => {
   await boot(page, { view: { ...VIEW, review: reviewItems } });
   await openProject(page);
-  const feed = page.getByRole('region', { name: "Attività dell'agente" });
+  const feed = page.getByRole('region', { name: 'Modifiche da rivedere' });
   await feed.getByRole('tab', { name: 'AI · claude-code' }).click();
-  await feed.getByRole('button', { name: 'Rifiuta tutto' }).click();
+  await feed.getByRole('button', { name: 'Rifiuta tutte' }).click();
   await expect.poll(async () => (await ops(page)).at(-1)).toEqual({ kind: 'Review', op: 'Reject', targets: [reviewItems[0].target] });
   // Its origin is gone: the filter falls back to everything.
   await expect(feed.getByText('store.legacy')).toBeVisible();
 });
 
 test('panels resize with the mouse and keep their size', async ({ page }) => {
-  await boot(page, { view: { ...VIEW, review: reviewItems } });
+  await boot(page);
   await openProject(page);
   const width = (sel: string) => page.locator(sel).first().evaluate((e) => e.getBoundingClientRect().width);
   const drag = async (name: string, dx: number, dy = 0) => {
@@ -775,31 +948,28 @@ test('panels resize with the mouse and keep their size', async ({ page }) => {
   expect(tools!.x).toBeGreaterThanOrEqual(bar!.x + bar!.width);
   await drag('Larghezza della barra laterale', -1000);
   expect(await width('.sidebar')).toBe(170);
-  const feed0 = await width('.feed');
-  await drag('Larghezza della colonna destra', -60);
-  expect(await width('.feed')).toBe(feed0 + 60);
-  await page.getByRole('separator', { name: 'Larghezza della colonna destra' }).focus();
-  await page.keyboard.press('ArrowLeft');
-  expect(await width('.feed')).toBe(feed0 + 76);
   await page.locator('.sidebar').getByRole('button', { name: 'customer', exact: true }).click();
   const insp0 = await width('.inspector');
   await drag('Larghezza del pannello proprietà', -50);
   expect(await width('.inspector')).toBe(insp0 + 50);
-  await page.getByRole('button', { name: 'Terminale' }).click();
+  await openShell(page);
   const h = () => page.locator('.term-panel').evaluate((e) => e.getBoundingClientRect().height);
   const h0 = await h();
   await drag("Altezza del terminale", 0, -80);
   expect(await h()).toBe(h0 + 80);
-  // Terminal on the right, under the feed: the split between them moves too.
-  await page.getByRole('region', { name: 'Terminale' }).getByRole('button', { name: 'Sposta a destra' }).click();
-  const fh = () => page.locator('.feed').evaluate((e) => e.getBoundingClientRect().height);
-  const f0 = await fh();
-  await drag("Altezza dell'attività dell'agente", 0, 70);
-  expect(await fh()).toBe(f0 + 70);
+  // On the right: the column of the agent.
+  await page.getByRole('button', { name: 'Sposta a destra' }).click();
+  const panel0 = await width('.term-panel');
+  await drag('Larghezza della colonna destra', -60);
+  expect(await width('.term-panel')).toBe(panel0 + 60);
+  await page.getByRole('separator', { name: 'Larghezza della colonna destra' }).focus();
+  await page.keyboard.press('ArrowLeft');
+  expect(await width('.term-panel')).toBe(panel0 + 76);
   await page.reload();
   await openProject(page);
   expect(await width('.sidebar')).toBe(170);
-  expect(await width('.feed')).toBe(feed0 + 76);
+  await openShell(page);
+  expect(await width('.term-panel')).toBe(panel0 + 76);
 });
 
 test('an agent already connected can still be started from Collega', async ({ page }) => {
@@ -809,10 +979,10 @@ test('an agent already connected can still be started from Collega', async ({ pa
   await page.getByRole('button', { name: 'Anteprima' }).click();
   await expect(page.getByText('Niente da cambiare.')).toBeVisible();
   await page.getByRole('button', { name: 'Avvia' }).click();
-  await expect(page.getByRole('region', { name: 'Terminale' }).getByRole('tab', { name: /Claude Code/ })).toBeVisible();
+  await expect(chip(page)).toHaveText('Claude Code');
 });
 
-// ---- Milestone 4.5: Cardinality, right-click menus, pop-over styles, Select, Analizza ----
+// ---- Milestone 4.5: Cardinality, right-click menus, Select, Analizza ----
 
 type AnyOp = { op: string; table?: { name: string }; column?: { name: string; data_type: string }; foreign_key?: { name: string; columns: string[]; ref_table: { name: string }; ref_columns: string[] }; constraint?: { name: string; kind: unknown }; name?: string };
 const allOps = async (page: Page) => (await ops(page)) as unknown as AnyOp[];
@@ -887,6 +1057,7 @@ test('arcs show Cardinality and optionality; right click and the Inspector switc
   expect((await allOps(page)).at(-1)).toMatchObject({ op: 'AddConstraint', constraint: { name: 'orders_customer_id_key', kind: { Unique: { columns: ['customer_id'] } } } });
   // The Inspector shows it and switches back to N:1 (the UNIQUE goes).
   await page.locator('.tnode', { hasText: 'orders' }).click();
+  await page.getByRole('button', { name: 'Relazione orders_customer_id_fkey' }).click();
   const seg = page.getByRole('radiogroup', { name: 'Cardinalità di orders_customer_id_fkey' });
   await expect(seg.getByRole('radio', { name: '1:1' })).toHaveAttribute('aria-checked', 'true');
   await seg.getByRole('radio', { name: 'N:1' }).click();
@@ -946,36 +1117,34 @@ test('right click on the canvas, a table and a note opens their menus', async ({
   await expect(canvasMenu).toHaveCount(0);
 });
 
-test('Aspetto: theme and pop-over style are chosen from "Altre azioni" and remembered', async ({ page }) => {
+test('the theme is dark or light, chosen from "Altre azioni" and remembered', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('popStyle', 'smoke')); // left by an older version: no effect
   await boot(page);
   await openProject(page);
   const root = page.locator('html');
-  await expect(root).not.toHaveAttribute('data-pop');
   await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
-  await page.getByRole('menuitemradio', { name: 'Menu Liquid' }).click();
-  await expect(root).toHaveAttribute('data-pop', 'liquid');
-  // Menus, dialogs and the edge tooltip turn to glass.
-  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
-  const menu = page.getByRole('menu', { name: 'Altre azioni' });
-  expect(await menu.evaluate((e) => getComputedStyle(e).backdropFilter)).toContain('blur');
-  await menu.getByRole('menuitemradio', { name: 'Tema chiaro' }).click();
+  await expect(page.getByRole('menuitemradio')).toHaveText(['Tema scuro', 'Tema chiaro']);
+  await page.getByRole('menuitemradio', { name: 'Tema chiaro' }).click();
   await expect(root).toHaveAttribute('data-theme', 'light');
-  await viaSync(page, 'DDL completo');
-  expect(await page.locator('.dialog').evaluate((e) => getComputedStyle(e).backdropFilter)).toContain('blur');
-  await page.getByRole('button', { name: 'Chiudi' }).last().click();
+  await expect(root).not.toHaveAttribute('data-pop');
+  // A running terminal follows the switch.
+  await openShell(page);
+  const paper = () => page.locator('.term-view .xterm-scrollable-element').first().evaluate((e) => getComputedStyle(e).backgroundColor);
+  const light = await paper();
+  await viaMore(page, 'Tema scuro', 'menuitemradio');
+  await expect.poll(paper).not.toBe(light);
+  await viaMore(page, 'Tema chiaro', 'menuitemradio');
+  await expect.poll(paper).toBe(light);
   await page.reload();
   await openProject(page);
-  await expect(root).toHaveAttribute('data-pop', 'liquid');
   await expect(root).toHaveAttribute('data-theme', 'light');
-  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
-  await page.getByRole('menuitemradio', { name: 'Menu opachi' }).click();
-  await expect(root).not.toHaveAttribute('data-pop');
 });
 
 test('the app drop-down lists work with the keyboard', async ({ page }) => {
   await boot(page);
   await openProject(page);
   await page.locator('.tnode', { hasText: 'orders' }).click();
+  await page.getByRole('button', { name: 'Relazione orders_customer_id_fkey' }).click();
   const list = page.getByRole('combobox', { name: 'ON DELETE di orders_customer_id_fkey' });
   await expect(list).toHaveText('CASCADE');
   await list.focus();
@@ -1008,18 +1177,18 @@ test('Analizza: only with a linked agent; opens an agent tab with the analysis o
   const diagram = (name: string, refs: string[]) => ({ diagram: name, show: 'columns', entities: refs.map((ref, i) => ({ ref, x: i * 300, y: 0 })), areas: [], notes: [] });
   await boot(page, { agents: linked, view: { ...VIEW, diagrams: { 'diagrams/vendite.yaml': diagram('Vendite', ['store.orders']), 'diagrams/vuoto.yaml': diagram('Vuoto', []) } } });
   await openProject(page);
-  const analyze = page.getByRole('group', { name: 'Analizza' });
-  await expect(analyze.getByRole('button', { name: 'Analizza' })).toHaveAttribute('title', /Claude Code.*del Progetto/);
   // Codex is linked but not installed: not offered.
-  await analyze.getByRole('button', { name: "Scegli l'agent per l'analisi" }).click();
+  await viaMore(page, 'Analizza il Progetto');
+  await expect(page.getByRole('menuitemradio', { name: 'Claude Code' })).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('menuitemradio')).toHaveText(['Claude Code', 'Gemini CLI']);
   await page.getByRole('menuitemradio', { name: 'Gemini CLI' }).click();
-  const panel = page.getByRole('region', { name: 'Terminale' });
-  await expect(panel.getByRole('tab', { name: /Analisi · Gemini CLI/ })).toBeVisible();
+  await expect(chip(page)).toHaveText('Analisi · Gemini CLI');
   const opened = async () => (await calls(page)).filter((c) => c.cmd === 'term_open').map((c) => c.args as unknown as { launch: string; analyze: string[] | null });
   await expect.poll(async () => (await opened()).at(-1)).toEqual(expect.objectContaining({ launch: 'gemini', analyze: [] }));
   // The last agent used is remembered; one table from its menu.
-  await expect(analyze.getByRole('button', { name: 'Analizza' })).toHaveAttribute('title', /Gemini CLI/);
+  await viaMore(page, 'Analizza il Progetto');
+  await expect(page.getByRole('menuitemradio', { name: 'Gemini CLI' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
   await page.locator('.react-flow__node[data-id="store.orders"] .tnode').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Analizza questa tabella' }).click();
   await expect.poll(async () => (await opened()).at(-1)?.analyze).toEqual(['store.orders']);
@@ -1028,7 +1197,8 @@ test('Analizza: only with a linked agent; opens an agent tab with the analysis o
   await page.keyboard.press('Escape');
   // On a diagram: only its tables; an empty diagram is refused (empty = whole Project).
   await page.getByRole('navigation', { name: 'Diagrammi' }).getByRole('button', { name: 'Vendite', exact: true }).click();
-  await analyze.getByRole('button', { name: 'Analizza' }).click();
+  await viaMore(page, 'Analizza il diagramma');
+  await page.getByRole('menuitemradio', { name: 'Gemini CLI' }).click();
   await expect.poll(async () => (await opened()).at(-1)?.analyze).toEqual(['store.orders']);
   const before = (await opened()).length;
   await page.getByRole('navigation', { name: 'Diagrammi' }).getByRole('button', { name: 'Vuoto', exact: true }).click();
@@ -1041,13 +1211,17 @@ test('Analizza: only with a linked agent; opens an agent tab with the analysis o
 test('Analizza: hidden without linked agents, disabled when the linked one is not installed', async ({ page }) => {
   await boot(page);
   await openProject(page);
-  await expect(page.getByRole('group', { name: 'Analizza' })).toHaveCount(0);
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Collega coding agent' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Analizza/ })).toHaveCount(0);
 });
 
-test('Analizza: a linked agent that is not installed leaves the button disabled', async ({ page }) => {
+test('Analizza: a linked agent that is not installed leaves the command disabled', async ({ page }) => {
   await boot(page, { agents }); // codex is linked but not on the PATH
   await openProject(page);
-  await expect(page.getByRole('group', { name: 'Analizza' }).getByRole('button', { name: 'Analizza' })).toBeDisabled();
+  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Analizza il Progetto' })).toBeDisabled();
+  await page.keyboard.press('Escape');
   await page.locator('.react-flow__node[data-id="store.orders"] .tnode').click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Analizza questa tabella' })).toHaveCount(0);
 });
@@ -1056,6 +1230,7 @@ test('keys typed in a drop-down list or a menu are not canvas shortcuts; Tab clo
   await boot(page);
   await openProject(page);
   await page.locator('.react-flow__node[data-id="store.orders"] .tnode').click();
+  await page.getByRole('button', { name: 'Relazione orders_customer_id_fkey' }).click();
   const list = page.getByRole('combobox', { name: 'ON DELETE di orders_customer_id_fkey' });
   await list.focus();
   await page.keyboard.press('n'); // type-ahead in the list, not "new table"
@@ -1124,6 +1299,29 @@ test('creating a Project says so while it works', async ({ page }) => {
   await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Creazione del Progetto' })).toBeVisible();
   await expect(page.locator('.tnode')).toHaveCount(2);
+});
+
+test('zoomed out, tables become cards with their name; zoomed in, the rows come back', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  const card = page.locator('.react-flow__node[data-id="store.orders"]');
+  await expect(card.locator('.sk-in')).toHaveCount(0);
+  const before = await card.evaluate((e) => [(e as HTMLElement).offsetWidth, (e as HTMLElement).offsetHeight]);
+  const out = page.getByRole('button', { name: 'Riduci zoom' });
+  while (Number.parseInt((await page.locator('.zoom-val').textContent())!) > 40) { await out.click(); await page.waitForTimeout(80); }
+  await expect(card.locator('.sk-name')).toHaveText('orders');
+  await expect(card.locator('.sk-name')).toBeVisible();
+  await expect(card.getByText('customer_id')).toHaveCount(0);
+  // The block keeps its place and size; the name is as big as text elsewhere in the app, not shrunk with the zoom.
+  expect(await card.evaluate((e) => [(e as HTMLElement).offsetWidth, (e as HTMLElement).offsetHeight])).toEqual(before);
+  expect((await card.locator('.sk-name').boundingBox())!.height).toBeGreaterThan(10);
+  await expect(page.locator('.react-flow__edge')).toHaveCount(1); // the relation is still drawn
+  await card.click();
+  await expect(card.locator('.tnode')).toHaveClass(/sel/);
+  const zin = page.getByRole('button', { name: 'Aumenta zoom' });
+  while (Number.parseInt((await page.locator('.zoom-val').textContent())!) < 50) { await zin.click(); await page.waitForTimeout(80); }
+  await expect(card.locator('.sk-in')).toHaveCount(0);
+  await expect(card.getByText('customer_id')).toBeVisible();
 });
 
 test('a big Project opens at a readable zoom, not squeezed to fit', async ({ page }) => {
@@ -1310,7 +1508,7 @@ test('the diagram has its tools on the left and the zoom in the bottom left corn
   await boot(page);
   await openProject(page);
   const tools = page.getByRole('toolbar', { name: 'Strumenti' });
-  for (const name of ['Tabella', 'Nota', 'Disponi', 'Vista', 'Esporta']) await expect(tools.getByRole('button', { name, exact: true })).toBeVisible();
+  for (const name of ['Tabella', 'Nota', 'Disponi', 'Vista']) await expect(tools.getByRole('button', { name, exact: true })).toBeVisible();
   const zoom = page.getByRole('group', { name: 'Zoom' });
   await expect(zoom).toContainText('%');
   const before = await zoom.locator('.zoom-val').textContent();

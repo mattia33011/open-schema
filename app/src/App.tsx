@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
 import type { ApplyResult, DbsImport, NameStyle, Op, ProjectView, QName, SourceDialect, Usage } from './api/bindings';
-import { core, errorText, onBackgroundError, onNotice, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
+import { core, errorText, onBackgroundError, onNotice, onReading, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
 import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
 import { parseRecent, pushRecent } from './lib/recent';
 import { applyPatch, autoLayout, createOps, diagramFolders, diagramList, folderError, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, movedPath, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
 import { TopBar } from './components/TopBar';
-import { POP_STYLES, type PopStyle } from './lib/appearance';
 import { Sidebar } from './components/Sidebar';
 import { Canvas } from './components/Canvas';
 import { Inspector } from './components/Inspector';
@@ -21,13 +20,13 @@ import { ImportPanel } from './components/ImportPanel';
 import { ImportDialog } from './components/ImportDialog';
 import type { ReviewState } from './components/ImportReview';
 import { acceptedSql, conflicts as conflictsOf, freeSpot as spotRightOf, ghostLayout, resolutionsFor, sameStatements } from './lib/importing';
-import { ConfirmDialog, Loading, Menu, PromptDialog, Resizer } from './components/ui';
-import { ChevronDown, Sparkles } from 'lucide-react';
-import { ReviewFeed } from './components/ReviewFeed';
+import { ConfirmDialog, Loading, PromptDialog, Resizer, type MenuItem } from './components/ui';
+import { ReviewBar, ReviewList } from './components/ReviewList';
 import { useGit } from './components/useGit';
 import { TerminalPanel, type Dock, type Launch } from './components/TerminalPanel';
 import { AgentsDialog } from './components/AgentsDialog';
-import { tablesToReview } from './lib/review';
+import { mergeReading, nextEnd, type Reading } from './lib/reading';
+import { reviewGroups, reviewMarks, type ReviewGroup } from './lib/review';
 import { pickEnv } from './lib/datasource';
 import { DatasourceDialog } from './components/DatasourceDialog';
 import { SyncDialog } from './components/SyncDialog';
@@ -53,7 +52,6 @@ const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (store.get('theme') === 'light' ? 'light' : 'dark'));
-  const [popStyle, setPopStyle] = useState<PopStyle>(() => POP_STYLES.find(([v]) => v === store.get('popStyle'))?.[0] ?? 'plain');
   const [view, setView] = useState<ProjectView | null>(null);
   const [selected, setSelected] = useState<string>();
   const [justAdded, setJustAdded] = useState<string>();
@@ -81,12 +79,16 @@ export default function App() {
     try { return saved ? (JSON.parse(saved) as NameStyle) : { lowercase: true, snake_case: true }; } catch { return { lowercase: true, snake_case: true }; }
   });
   const savingTimer = useRef<number>(undefined);
-  // Terminal: closed by default; once opened it stays mounted (its shells keep running) while hidden.
-  const [term, setTerm] = useState<{ shown: boolean } | null>(null);
+  // The agent's panel: there when something runs in it or there are changes to review; what runs goes on while it is hidden.
+  const [running, setRunning] = useState(false);
+  const [panelHidden, setPanelHidden] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [reviewKey, setReviewKey] = useState<string>();
   const [dock, setDock] = useState<Dock>(() => (store.get('termDock') === 'right' ? 'right' : 'bottom'));
   const [agentsOpen, setAgentsOpen] = useState(false);
   const [agents, setAgents] = useState<AgentRow[]>([]);
   const [launch, setLaunch] = useState<Launch>();
+  const launches = useRef(0);
   // Datasources (SPEC §5): the environments of the Project, the chosen one, and the open dialog.
   const [dsState, setDsState] = useState<{ root: string; view: DatasourcesView }>();
   const [envName, setEnvName] = useState(() => store.get('environment'));
@@ -97,7 +99,7 @@ export default function App() {
   const [lastAgent, setLastAgent] = useState(() => store.get('lastAgent'));
   // Panel sizes, dragged with the mouse and kept for the next start.
   const [sizes, setSizes] = useState(() => {
-    const def = { sidebar: 240, inspector: 420, side: 440, term: 280, feed: 320, diagrams: 180 };
+    const def = { sidebar: 240, inspector: 420, side: 440, term: 280, diagrams: 0 };
     try { return { ...def, ...JSON.parse(store.get('panelSizes') ?? '{}') } as typeof def; } catch { return def; }
   });
   const resize = (k: keyof typeof sizes) => (v: number) => setSizes((s) => { const n = { ...s, [k]: v }; store.set('panelSizes', JSON.stringify(n)); return n; });
@@ -107,15 +109,17 @@ export default function App() {
     document.documentElement.dataset.theme = theme;
     store.set('theme', theme);
   }, [theme]);
+  // Tables an agent is reading, each outlined for a few seconds.
+  const [agentReading, setAgentReading] = useState<Reading>(() => new Map());
   useEffect(() => {
-    if (popStyle === 'plain') delete document.documentElement.dataset.pop;
-    else document.documentElement.dataset.pop = popStyle;
-    store.set('popStyle', popStyle);
-  }, [popStyle]);
-
+    const wait = nextEnd(agentReading, Date.now());
+    if (wait === undefined) return undefined;
+    const timer = window.setTimeout(() => setAgentReading((r) => mergeReading(r, Date.now())), wait + 20);
+    return () => window.clearTimeout(timer);
+  }, [agentReading]);
   // External changes (an editor, git, an agent) arrive as a full reload of the view.
   useEffect(() => {
-    const subs = [onReloaded((v) => setView(v)), onBackgroundError((m) => setError(m)), onNotice((m) => setNotice(m))];
+    const subs = [onReloaded((v) => setView(v)), onBackgroundError((m) => setError(m)), onNotice((m) => setNotice(m)), onReading((t) => setAgentReading((r) => mergeReading(r, Date.now(), t)))];
     return () => { subs.forEach((p) => p.then((u) => (Array.isArray(u) ? u.forEach((f) => f()) : u()))); };
   }, []);
 
@@ -209,10 +213,24 @@ export default function App() {
   const exportDocs = async () => {
     try { const p = await core.exportDocs(); if (p) setNotice(`Documentazione esportata in ${p}`); } catch (e) { setError(errorText(e)); }
   };
-  const toReview = useMemo(() => tablesToReview(review), [review]);
-  const toggleTerminal = () => {
-    if (!term) void core.agentsStatus().then((s) => setAgents(s.agents), () => {});
-    setTerm({ shown: !term?.shown });
+  const groups = useMemo(() => reviewGroups(review), [review]);
+  const marks = useMemo(() => reviewMarks(groups), [groups]);
+  const hasPanel = running || review.length > 0, panelOn = hasPanel && !panelHidden;
+  if (!hasPanel && panelHidden) setPanelHidden(false); // hidden once, not for the next agent or the next changes
+  const side: Dock = running ? dock : 'right';
+  const readAgents = () => void core.agentsStatus().then((s) => setAgents(s.agents), () => {});
+  /** Closed for good (nothing left running, or another Project): the next opening starts from nothing. */
+  const endTerminal = () => { setRunning(false); setLaunch(undefined); };
+  const startAgents = (list: Launch['list']) => {
+    setRunning(true);
+    setPanelHidden(false);
+    const n = ++launches.current;
+    setLaunch({ n, list });
+  };
+  const startAgent = (a: AgentRow) => {
+    // On the right, next to the diagram, unless the user chose a side.
+    if (!store.get('termDock')) moveDock('right');
+    startAgents([{ title: a.name, launch: a.launch }]);
   };
   const moveDock = (d: Dock) => { setDock(d); store.set('termDock', d); };
   // Linked agents are read when a Project opens: the "Analizza" button depends on them.
@@ -380,6 +398,22 @@ export default function App() {
     setFocus((f) => ({ key: h.table, n: (f?.n ?? 0) + 1 }));
   };
 
+  const accept = (g: ReviewGroup['items'], op: 'Accept' | 'Reject' = 'Accept') => apply([{ kind: 'Review', op, targets: g.map((i) => i.target) }]);
+  /** Opens a group of changes in the panel and brings its table on screen. */
+  const showChange = (key?: string) => {
+    setReviewKey(key);
+    const k = groups.find((g) => g.key === key)?.table;
+    if (mode !== 'diagram' || !k || !tables.some((t) => tkey(t) === k)) return;
+    if (diagramPath !== MAIN_DIAGRAM && !shown.some((t) => tkey(t) === k)) setCurrent(MAIN_DIAGRAM);
+    setSelected(undefined);
+    setFocus((f) => ({ key: k, n: (f?.n ?? 0) + 1 }));
+  };
+  /** From the bar on the diagram: answers, then goes to the next one. */
+  const answer = async (g: ReviewGroup, op: 'Accept' | 'Reject') => {
+    const i = groups.indexOf(g), next = groups[i + 1] ?? groups[i - 1];
+    if (!(await accept(g.items, op)) && next) showChange(next.key);
+  };
+
   // "Analizza" (SPEC §7.2): a new agent tab with the analyze prompt, on the diagram, the Project or one table.
   const analyzers = agents.filter((a) => a.linked && a.found && a.prompt_arg !== null);
   const analyzer = analyzers.find((a) => a.id === lastAgent) ?? analyzers[0];
@@ -391,24 +425,14 @@ export default function App() {
     const scope = table ? [table] : diagramPath === MAIN_DIAGRAM ? [] : shown.map(tkey);
     // An empty list means the whole Project: an empty diagram has nothing to analyze.
     if (!table && diagramPath !== MAIN_DIAGRAM && !scope.length) return setError('Il diagramma è vuoto: aggiungi delle tabelle o analizza da "Tutte le tabelle".');
-    setTerm({ shown: true });
-    setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: [{ title: `Analisi · ${a.name}`, launch: a.launch, analyze: scope }] }));
+    startAgents([{ title: `Analisi · ${a.name}`, launch: a.launch, analyze: scope }]);
   };
-  const analyzeButton = agents.some((a) => a.linked) ? (
-    <div className="tool-split" role="group" aria-label="Analizza">
-      <button className="tool" aria-label="Analizza" disabled={!analyzer} onClick={() => analyze()}
-        title={analyzer ? `Chiedi a ${analyzer.name} come migliorare le prestazioni ${diagramPath === MAIN_DIAGRAM ? 'del Progetto' : 'di questo diagramma'}` : 'Nessun agent collegato è installato o accetta un prompt iniziale'}>
-        <Sparkles size={17} />
-      </button>
-      <Menu align="right" label="Agent per l'analisi" trigger={(open) => (
-        <button className="tool mini" aria-label="Scegli l'agent per l'analisi" aria-haspopup="menu" disabled={analyzers.length < 2} onClick={open}><ChevronDown size={12} /></button>
-      )} items={analyzers.map((a) => ({ label: a.name, checked: a.id === analyzer?.id, onClick: () => analyze(undefined, a.id) }))} />
-    </div>
-  ) : undefined;
+  const analysis = agents.some((a) => a.linked) ? { label: diagramPath === MAIN_DIAGRAM ? 'Analizza il Progetto' : 'Analizza il diagramma', agents: analyzers, last: analyzer?.id, onStart: (id: string) => analyze(undefined, id) } : undefined;
+  const exporter = useRef<(kind: 'png' | 'svg' | 'pdf') => void>(null);
 
   const closeProject = async () => {
     await core.close().catch((e) => setError(errorText(e)));
-    setTerm(null); // its shells were in the closed Project
+    endTerminal(); // its shells were in the closed Project
     setView(null);
     setSelected(undefined);
   };
@@ -486,6 +510,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', on);
   }, []);
 
+  const exportItems: MenuItem[] = [
+    ...(mode === 'diagram' ? [
+      { heading: 'Diagramma' },
+{ label: 'Immagine PNG', onClick: () => exporter.current?.('png') },
+      { label: 'Immagine SVG', onClick: () => exporter.current?.('svg') },
+      { label: 'Documento PDF', onClick: () => exporter.current?.('pdf') },
+      { label: 'Pagina HTML esplorabile', title: 'Il diagramma con zoom e spostamento, e sotto la documentazione delle sue tabelle', onClick: () => void exportDiagramHtml() },
+      'sep' as const,
+    ] : []),
+    { heading: 'Progetto' },
+    { label: 'Documentazione HTML', title: 'Un solo file HTML da aprire offline', onClick: () => void exportDocs() },
+    { label: 'DDL completo', title: 'Lo script .sql dell’intero schema', onClick: () => void showDdl() },
+  ];
+  // Until it is resized, the Diagrammi section is as tall as its list (180 was the old fixed default, kept in saved sizes).
+  const diagramRows = view ? diagramList(view) : [];
+  const diagramsHeight = sizes.diagrams && sizes.diagrams !== 180 ? sizes.diagrams : Math.min(240, 48 + 26 * (diagramRows.length + new Set(diagramRows.map((d) => d.folder).filter(Boolean)).size));
+
+  const floating = panelOn && side === 'right'; // the table is a card on the diagram: the right side is the agent's
   const selTable = tables.find((t) => tkey(t) === selected);
   const errors = view?.issues.filter((i) => i.severity === 'Error').length ?? 0;
   const warnings = view?.issues.filter((i) => i.severity === 'Warning').length ?? 0;
@@ -493,7 +535,7 @@ export default function App() {
 
   return (
     <ReactFlowProvider>
-      <div className="app" aria-busy={!!loading} style={{ '--sidebar-w': `${sizes.sidebar}px`, '--inspector-w': `${sizes.inspector}px`, '--side-w': `${sizes.side}px`, '--term-h': `${sizes.term}px`, '--feed-h': `${sizes.feed}px` } as React.CSSProperties}>
+      <div className="app" aria-busy={!!loading} style={{ '--sidebar-w': `${sizes.sidebar}px`, '--inspector-w': `${sizes.inspector}px`, '--side-w': `${sizes.side}px`, '--term-h': `${sizes.term}px` } as React.CSSProperties}>
         {loading && <Loading label={loading} />}
         <TopBar
           projectName={view?.name} saving={saving} canUndo={!!view?.can_undo} canRedo={!!view?.can_redo}
@@ -501,14 +543,15 @@ export default function App() {
           onImport={() => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
           mode={mode} onMode={setMode}
           onOpenOther={openProject} onCloseProject={view ? closeProject : undefined}
-          theme={theme} onTheme={setTheme} popStyle={popStyle} onPopStyle={setPopStyle}
-          onTerminal={toggleTerminal} terminalOn={!!term?.shown} onAgents={() => setAgentsOpen(true)}
+          theme={theme} onTheme={setTheme}
+          agentPanel={hasPanel ? (panelOn ? 'shown' : 'hidden') : undefined} onAgentPanel={() => setPanelHidden(panelOn)} agentBusy={busy || agentReading.size > 0} toReview={review.length}
+          agents={agents} onAgentList={readAgents} onAgentStart={startAgent} onShell={() => startAgents([{ title: 'Shell', launch: null }])} onAgents={() => setAgentsOpen(true)}
           envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
           onDatasources={() => setDsDialog('config')} onSync={() => setDsDialog('choose')} onDiff={() => setDsDialog('diff')}
-          git={git.menu} onExportDocs={exportDocs}
+          git={git.menu} onExportDocs={exportDocs} exports={view ? exportItems : undefined} analysis={analysis}
         />
         {view && git.banner}
-        <div className={`workspace dock-${dock}${term?.shown ? ' term-on' : ''}${review.length ? ' feed-on' : ''}`}>
+        <div className={`workspace dock-${side}`}>
         <div className="body">
           {view && mode === 'docs' ? (
             <DocsView view={view} selected={selected} usages={selected ? usagesOf(selected) : undefined} onSelect={setSelected}
@@ -523,9 +566,11 @@ export default function App() {
                 { label: 'Allinea modello e database', done: !!ds && Object.keys(ds.baselines).length > 0, go: env?.datasource ? () => setDsDialog('choose') : undefined },
               ]} view={view} selected={selected} bad={bad} onSelect={setSelected} onAddTable={(s) => addTable(s)}
                 diagram={diagramPath} onDiagram={(p) => { setCurrent(p); setSelected(undefined); }} onNewDiagram={newDiagram} onMoveDiagram={(p, f) => void moveDiagram(p, f)} onMoveFolder={folderMenu} onNewFolder={newFolder} onRenameDiagram={renameDiagram} onDeleteDiagram={deleteDiagram}
-                diagramsHeight={sizes.diagrams} onDiagramsHeight={resize('diagrams')} />
+                diagramsHeight={diagramsHeight} onDiagramsHeight={resize('diagrams')} />
               <Resizer edge="right" label="Larghezza della barra laterale" value={sizes.sidebar} min={170} max={600} onChange={resize('sidebar')} />
-              <Canvas tables={shown} layout={layout} bad={bad} review={toReview} selected={selected} onSelect={setSelected}
+              <Canvas tables={shown} layout={layout} bad={bad} review={marks} reading={agentReading} reviewAt={groups.find((g) => g.key === reviewKey)?.table}
+                reviewBar={groups.length > 0 && !pending && <ReviewBar groups={groups} at={reviewKey} onGo={(g) => showChange(g.key)} onAccept={(g) => void answer(g, 'Accept')} onReject={(g) => void answer(g, 'Reject')} />}
+                selected={selected} onSelect={setSelected}
                 onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected).schema : 'public', at)}
                 ghosts={ghosts} onDdl={pending?.mode === 'dialog' ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
                 diagram={diagram} path={diagramPath}
@@ -533,9 +578,9 @@ export default function App() {
                 onAskName={(title, initial, done) => setPrompt({ title, label: 'Nome', initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
                 onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable} onReadData={readData}
                 onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table), name }])}
-                onAnalyze={analyzeButton && analyzer ? analyze : undefined} analyzeButton={analyzeButton}
-                onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} onExportHtml={() => void exportDiagramHtml()} onExportDocs={() => void exportDocs()} onShowDdl={showDdl} focus={focus} onFocused={() => setFocus(undefined)} />
-              {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending)) && (
+                onAnalyze={analyzer ? analyze : undefined}
+                onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} exporter={exporter} focus={focus} onFocused={() => setFocus(undefined)} />
+              {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending && !floating)) && (
                 <Resizer edge="left" label="Larghezza del pannello proprietà" value={sizes.inspector} min={340} max={big()} onChange={resize('inspector')} />
               )}
               {pending?.mode === 'canvas' && pending.review && (
@@ -543,7 +588,7 @@ export default function App() {
                   onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onCancel={() => setPending(null)} />
               )}
               {selTable && !pending && (
-                <Inspector key={selected} table={selTable} onReadData={readData && (() => readData(selected!))} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
+                <Inspector key={selected} floating={floating} table={selTable} onReadData={readData && (() => readData(selected!))} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
                   onOps={async (ops, key) => {
                     const err = await apply(ops, key);
                     // A rename changes the key: follow the table.
@@ -552,6 +597,7 @@ export default function App() {
                     setJustAdded(undefined);
                     return err;
                   }}
+                  onClose={() => setSelected(undefined)}
                   onDelete={() => selected && askDeleteTable(selected)}
                   onRename={(to) => renameTable(selected!, to)}
                   onGo={(k) => goTo({ table: k, label: k })}
@@ -571,21 +617,14 @@ export default function App() {
               recent={recents.map((path) => ({ path, name: basename(path) }))} onReopen={(p) => void tryOpen(() => core.open(p))} onForget={(p) => remember(recents.filter((x) => x !== p))} />
           )}
         </div>
-        {view && review.length > 0 && (
-          <ReviewFeed items={review}
-            onAccept={(targets) => void apply([{ kind: 'Review', op: 'Accept', targets }])}
-            onReject={(targets) => void apply([{ kind: 'Review', op: 'Reject', targets }])} />
+        {view && hasPanel && (
+          <TerminalPanel key={view.root} visible={panelOn} dock={side} onDock={moveDock} onHide={() => setPanelHidden(true)} onEmpty={endTerminal} onError={setError} onBusy={setBusy} agents={agents} request={launch} project={view.name}
+            review={review.length > 0 && <ReviewList items={review} open={reviewKey} onOpen={showChange}
+              onAccept={(targets) => void apply([{ kind: 'Review', op: 'Accept', targets }])} onReject={(targets) => void apply([{ kind: 'Review', op: 'Reject', targets }])} />} />
         )}
-        {view && term && <TerminalPanel visible={term.shown} dock={dock} onDock={moveDock} onHide={() => setTerm({ shown: false })} onError={setError} agents={agents} request={launch} />}
-        {view && (review.length > 0 || (term?.shown && dock === 'right')) && (
-          <Resizer edge="left" className="side" label="Larghezza della colonna destra" value={sizes.side} min={340} max={big()} onChange={resize('side')} />
-        )}
-        {view && term?.shown && dock === 'right' && review.length > 0 && (
-          <Resizer edge="bottom" className="feed-split" label="Altezza dell'attività dell'agente" value={sizes.feed} min={100} max={Math.round(window.innerHeight * 0.8)} onChange={resize('feed')} />
-        )}
-        {view && term?.shown && dock === 'bottom' && (
-          <Resizer edge="top" className="term" label="Altezza del terminale" value={sizes.term} min={120} max={Math.round(window.innerHeight * 0.7)} onChange={resize('term')} />
-        )}
+        {view && panelOn && (side === 'right'
+          ? <Resizer edge="left" className="side" label="Larghezza della colonna destra" value={sizes.side} min={340} max={big()} onChange={resize('side')} />
+          : <Resizer edge="top" className="term" label="Altezza del terminale" value={sizes.term} min={120} max={Math.round(window.innerHeight * 0.7)} onChange={resize('term')} />)}
         </div>
         <footer className="statusbar">
           {view ? (
@@ -616,8 +655,7 @@ export default function App() {
             if (!list.length) return;
             // The connected agent starts on the right, in the Project folder.
             moveDock('right');
-            setTerm({ shown: true });
-            setLaunch((l) => ({ n: (l?.n ?? 0) + 1, list: list.map((a) => ({ title: a.name, launch: a.launch })) }));
+            startAgents(list.map((a) => ({ title: a.name, launch: a.launch })));
           }} />}
         {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading).schema} name={parseKey(reading).name} onClose={() => setReading(undefined)} />}
         {dsDialog === 'config' && ds && <DatasourceDialog view={ds} onChange={setDs} onClose={() => setDsDialog(undefined)} />}

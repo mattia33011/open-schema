@@ -13,6 +13,7 @@ use open_schema_core::import::plan::{plan, ImportApplied, Placement, Resolution}
 use open_schema_core::model::QName;
 use open_schema_core::ops::DiagramOp;
 use open_schema_core::project::Project;
+use open_schema_core::reading;
 use open_schema_core::session::{ApplyResult, Op, ProjectView, Session};
 use open_schema_core::sql::write_table;
 use std::collections::{BTreeMap, BTreeSet};
@@ -111,6 +112,13 @@ fn watch(app: &AppHandle, state: &AppState, root: PathBuf) -> Res<notify::Recomm
     let (app, state, r) = (app.clone(), state.clone(), root.clone());
     let mut w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else { return };
+        // An agent asked the MCP server about some tables: shown on the diagram, nothing to reload.
+        if ev.paths.iter().any(|p| p.ends_with(reading::FILE)) {
+            let tables = reading::current(&r, reading::now());
+            if !tables.is_empty() {
+                let _ = app.emit("project://reading", tables);
+            }
+        }
         let paths: Vec<PathBuf> = ev.paths.into_iter().filter(|p| relevant(&r, p)).collect();
         if paths.is_empty() {
             return;
@@ -722,8 +730,34 @@ mod tests {
         assert!(relevant(root, Path::new("/p/open-schema.yaml")));
         assert!(!relevant(root, Path::new("/p/schema/public/a.sql.open-schema-tmp")));
         assert!(!relevant(root, Path::new("/p/.open-schema/baseline/x.sql")));
+        assert!(!relevant(root, Path::new("/p/.open-schema/reading.json")));
         assert!(!relevant(root, Path::new("/p/.git/index")));
         assert!(!relevant(root, Path::new("/p/README.md")));
+    }
+}
+
+#[cfg(test)]
+mod reading_tests {
+    use notify::{RecursiveMode, Watcher};
+    use open_schema_core::{model::QName, reading};
+    use std::time::Duration;
+
+    /// The system's file events name the note by its final path, whatever the way it is written.
+    #[test]
+    fn a_note_of_the_mcp_server_reaches_the_watcher() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".open-schema")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut w = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            if e.is_ok_and(|e| e.paths.iter().any(|p| p.ends_with(reading::FILE))) {
+                let _ = tx.send(());
+            }
+        })
+        .unwrap();
+        w.watch(dir.path(), RecursiveMode::Recursive).unwrap();
+        reading::note(dir.path(), [&QName::new("public", "a")], reading::now());
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(reading::current(dir.path(), reading::now()).contains_key("public.a"));
     }
 }
 

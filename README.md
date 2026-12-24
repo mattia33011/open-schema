@@ -27,8 +27,7 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
   Arcs show it (crow's foot) and whether the key is optional (nullable); switch 1:1 / N:1 from the
   arc's right-click menu or the inspector.
 - **Right click** on the canvas, a table, an arc, an area or a note for its actions.
-- **Look.** The *Aspetto* menu switches dark / light theme and the style of menus, dialogs and
-  tooltips: opaque, or glass (Frosted, Liquid, Smoke).
+- **Look.** Dark or light theme, from the "…" menu.
 - **Lint.** Unknown types (with a suggested PostgreSQL type), missing references, FK type
   mismatches, duplicate names, tables without a key or comment, FKs without an index, redundant
   indexes, views left on a renamed table, and more. Levels go in `open-schema.yaml`:
@@ -99,11 +98,14 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
   database, accept reviews, see credentials or run Git.
 - **Review.** Every change not made in the app (by an agent through MCP, or by editing the files)
   is marked `-- @ai <origin> <time>` on the smallest object it touched (`ai:` in diagrams) and
-  listed in **Attività dell'agente**, with its diff, until you accept or reject it. Changes that
+  listed in the **Agente** panel, grouped by table and with its diff, until you accept or reject it.
+  The diagram marks the changed tables, and a bar goes through them one at a time. Changes that
   arrive with a Git pull or checkout are not marked.
-- The **terminal** panel (bottom or right) runs your shell in the Project folder and starts the
-  agents it finds on the PATH.
-- **Analizza** (with a linked agent) opens the agent in a new terminal tab, asking it how to improve
+- **In lettura.** The tables an agent asks the MCP server about are outlined on the diagram for a few
+  seconds. Files it opens by itself, without the MCP server, are not seen.
+- The **Agente** panel (right or bottom) works on the whole Project: it starts the agents it finds on
+  the PATH, or a plain shell, in the Project folder.
+- **Analizza** (with a linked agent) opens the agent in the Agente panel, asking it how to improve
   performance of the diagram on screen, the whole Project or one table (right click): indexes, keys,
   types. It reports first and changes the model only when you agree, through `edit`, so the changes
   land in the review. The same request is the MCP prompt `analyze`.
@@ -237,6 +239,14 @@ CREATE TABLE store.supplier (
 ```
 
 The app never rewrites a file it cannot parse: it reports the error and leaves the file alone.
+
+## Install
+
+Installers for macOS, Windows and Linux are on the repository's Releases page. They are not signed with a
+developer certificate, so macOS and Windows warn at the first start: the release notes say how to go on.
+
+To release: set the version in `app/src-tauri/tauri.conf.json`, write `docs/release-notes.md`, push the tag
+`v<version>`. The *Release* workflow builds the installers into a draft release, to check and publish by hand.
 
 ## Build and run
 

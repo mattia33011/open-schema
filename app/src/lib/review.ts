@@ -40,10 +40,51 @@ export function byTime(items: ReviewItem[]): ReviewItem[] {
   return [...items].sort((a, b) => (b.mark?.at ?? '').localeCompare(a.mark?.at ?? ''));
 }
 
-/** Tables (`schema.name`) with something to review, for the canvas badge. */
-export function tablesToReview(items: ReviewItem[]): Set<string> {
-  const out = new Set<string>();
-  for (const { target: t } of items) if ('table' in t && typeof t.table === 'object') out.add(q(t.table));
+/** The changes of one table, one diagram or one other object. */
+export interface ReviewGroup { key: string; label: string; /** `schema.name`, when it is a table. */ table?: string; kind: 'new' | 'changed' | 'removed'; note: string; items: ReviewItem[] }
+
+const count = (n: number) => `${n} ${n === 1 ? 'modifica' : 'modifiche'}`;
+
+/** Groups the changes by what they belong to, the most recently touched first. */
+export function reviewGroups(items: ReviewItem[]): ReviewGroup[] {
+  const out = new Map<string, ReviewGroup>();
+  for (const i of byTime(items)) {
+    const t = i.target;
+    const table = 'table' in t && typeof t.table === 'object' ? q(t.table) : undefined;
+    const label = table ?? ('path' in t ? `diagramma ${diagramName(t.path)}` : targetLabel(t));
+    const key = `${table ? 'table' : 'other'}:${label}`;
+    const g = out.get(key) ?? { key, label, table, kind: 'changed', note: '', items: [] };
+    g.items.push(i);
+    // The whole thing appeared or went away, not just a part of it.
+    if (['Table', 'Object', 'Diagram'].includes(t.kind) && i.change !== 'Modified') g.kind = i.change === 'Added' ? 'new' : 'removed';
+    out.set(key, g);
+  }
+  for (const g of out.values()) g.note = g.kind === 'changed' ? count(g.items.length) : g.table ? { new: 'tabella nuova', removed: 'tabella eliminata' }[g.kind] : { new: 'nuovo', removed: 'eliminato' }[g.kind];
+  return [...out.values()];
+}
+
+/** What a change is about, inside its group: the table or diagram is already named. */
+export function itemLabel(t: Target): string {
+  switch (t.kind) {
+    case 'Column': return `colonna ${t.name}`;
+    case 'Constraint': return `vincolo ${t.name}`;
+    case 'ForeignKey': return `relazione ${t.name}`;
+    case 'Index': return `indice ${t.name}`;
+    case 'Entity': return `tabella ${t.table}`;
+    case 'Area': return `area ${t.name}`;
+    case 'Note': return `nota «${t.text}»`;
+    default: return targetLabel(t);
+  }
+}
+
+/** How a changed table is marked on the diagram: a label above it, and its touched columns. */
+export interface Mark { kind: 'new' | 'changed'; label: string; cols: Set<string> }
+export function reviewMarks(groups: ReviewGroup[]): Map<string, Mark> {
+  const out = new Map<string, Mark>();
+  for (const g of groups) {
+    if (!g.table || g.kind === 'removed') continue;
+    out.set(g.table, { kind: g.kind, label: g.kind === 'new' ? 'Nuova' : g.note, cols: new Set(g.items.flatMap(({ target: t }) => (t.kind === 'Column' ? [t.name] : []))) });
+  }
   return out;
 }
 

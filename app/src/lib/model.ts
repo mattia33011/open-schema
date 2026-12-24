@@ -4,13 +4,14 @@ import type { Area, Column, Diagram, Entity, Op, Patch, ProjectView, QName, Show
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
 
-const SCHEMA_COLORS = ['#2DD4BF', '#F5A524', '#A78BFA', '#F472B6', '#38BDF8', '#A3E635'];
+/** `--schema-0…6` in styles.css, one set per theme; 0 is for `public`. */
+const SCHEMA_COLORS = 7;
 /** One stable colour per schema name (same schema, same colour, in every diagram and session). */
 export function schemaColor(schema: string): string {
-  if (schema === 'public') return SCHEMA_COLORS[0];
+  if (schema === 'public') return 'var(--schema-0)';
   let h = 0;
   for (const ch of schema) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return SCHEMA_COLORS[1 + (h % (SCHEMA_COLORS.length - 1))];
+  return `var(--schema-${1 + (h % (SCHEMA_COLORS - 1))})`;
 }
 
 export const qkey = (q: QName) => `${q.schema}.${q.name}`;
@@ -175,7 +176,7 @@ export function areaBox(area: Area, layout: Map<string, Pos>, size: (key: string
 // ── Layout ────────────────────────────────────────────────────────────────────────────────────
 
 export type Pos = { x: number; y: number };
-const CH = 6.6; // Geist Mono 11px advance width
+const CH = 6.6; // IBM Plex Mono 11px advance width
 const GAP = 40;
 
 /** Size of a table node; `shown` limits the rows (all columns by default). */

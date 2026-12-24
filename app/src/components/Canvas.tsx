@@ -1,10 +1,10 @@
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
-  Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MiniMap, Position, ReactFlow, getNodesBounds, getSmoothStepPath, getViewportForBounds, useReactFlow, useStore,
+  Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MiniMap, Position, ReactFlow, getNodesBounds, getSmoothStepPath, getViewportForBounds, useReactFlow, useStore, useStoreApi,
   type Edge, type EdgeProps, type FinalConnectionState, type Node, type NodeChange, type NodeProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Download, Eye, Group, KeyRound, LayoutTemplate, Link2, Maximize, Minus, Plus, Sparkles, StickyNote, Table2, X } from 'lucide-react';
+import { Eye, Group, KeyRound, LayoutTemplate, Link2, Maximize, Minus, Plus, Sparkles, StickyNote, Table2, X } from 'lucide-react';
 import { toJpeg, toPng, toSvg } from 'html-to-image';
 import { fromBase64, jpegPdf, toBase64 } from '../lib/pdf';
 import type { Diagram, ForeignKey, Op, Show, Table } from '../api/bindings';
@@ -13,8 +13,10 @@ import { ContextMenu, Menu, type MenuItem } from './ui';
 import { cardinality, cardinalityLock, optional, type Cardinality, type LinkKind } from '../lib/links';
 import { looksLikeDdl } from '../lib/importing';
 import { DROP_TABLE, type DropTable } from '../lib/tableDrag';
+import type { Mark } from '../lib/review';
+import { FAR_ZOOM, nameWidth, sketchAll, zoomStep, type Sketch, type SketchItem } from '../lib/sketch';
 
-export type TableData = { table: Table; cols: string[]; selected: boolean; hl: Set<string>; bad: boolean; ai?: boolean; ghost?: 'new' | 'conflict' };
+export type TableData = { table: Table; cols: string[]; selected: boolean; hl: Set<string>; bad: boolean; /** Changes to review. */ mark?: Mark; /** The one under review now. */ at?: boolean; /** An agent is reading it. */ reading?: boolean; ghost?: 'new' | 'conflict' };
 type AreaData = { name: string; color: string; onRename: () => void; onColor: (c: string) => void; onDelete: () => void };
 type NoteData = { text: string; color?: string; onEdit: (text: string) => void; onColor: (c: string) => void; onDelete: () => void };
 
@@ -23,46 +25,85 @@ export type FkData = { fk: ForeignKey; from: string; to: string; toCols: string[
 
 const ACTION: Record<ForeignKey['on_delete'], string> = { NoAction: 'NO ACTION', Restrict: 'RESTRICT', Cascade: 'CASCADE', SetNull: 'SET NULL', SetDefault: 'SET DEFAULT' };
 
-/** Below this zoom the rows are unreadable anyway: they render empty (same size, handles kept). */
-const LITE_ZOOM = 0.45;
-/** True while an image export renders every node in full. */
-const Exporting = createContext(false);
+/** How to draw the tables when the diagram is zoomed out (lib/sketch.ts); null when the rows are readable, or in an image export. */
+const Sketches = createContext<{ zoom: number; of: Map<string, Sketch> } | null>(null);
 
-export const TableNode = memo(({ data }: NodeProps<Node<TableData>>) => {
-  const { table: t } = data;
-  const exporting = useContext(Exporting);
-  const lite = useStore((s) => s.transform[2] < LITE_ZOOM) && !exporting;
+function SketchProvider({ items, off, children }: { items: SketchItem[]; off: boolean; children: React.ReactNode }) {
+  const store = useStoreApi();
+  const step = useStore((s) => zoomStep(s.transform[2]));
+  // Once the zoom has been still for a moment the sketch is redrawn for its exact value.
+  const [still, setStill] = useState<number>();
+  useEffect(() => {
+    let timer: number | undefined, last = store.getState().transform[2];
+    const stop = store.subscribe((s) => {
+      const z = s.transform[2];
+      if (z === last) return;
+      last = z;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setStill(z), 160);
+    });
+    return () => { stop(); window.clearTimeout(timer); };
+  }, [store]);
+  const zoom = off || step === null ? null : still !== undefined && zoomStep(still) === step ? still : step;
+  const value = useMemo(() => (zoom === null ? null : { zoom, of: sketchAll(items, zoom, nameWidth) }), [items, zoom]);
+  return <Sketches.Provider value={value}>{children}</Sketches.Provider>;
+}
+
+/** The rows of a table. Zoomed out they render empty: same size, handles kept for the edges. */
+const Rows = memo(({ t, cols, hl, touched, lite }: { t: Table; cols: string[]; hl: Set<string>; touched?: Set<string>; lite: boolean }) => {
   const fk = new Set(fkColumns(t));
   const pk = new Set(pkColumns(t));
-  return (
-    <div className={`tnode${data.selected ? ' sel' : ''}${data.bad ? ' bad' : ''}${data.ghost ? ` ghost ${data.ghost}` : ''}`} style={{ '--sc': schemaColor(t.name.schema) } as React.CSSProperties}>
-      <div className="tnode-h"><Table2 size={13} className="muted" />{t.name.name}{data.ai && <span className="ai-badge" title="Modifiche da revisionare">AI</span>}</div>
-      {t.columns.filter((c) => data.cols.includes(c.name)).map((c) => (
-        <div key={c.name} className={`trow${data.hl.has(c.name) ? ' hl' : ''}`}>
-          <Handle type="target" position={Position.Left} id={`${c.name}-l`} />
-          <Handle type="source" position={Position.Left} id={`${c.name}-ls`} />
-          <Handle type="target" position={Position.Right} id={`${c.name}-r`} />
-          <Handle type="source" position={Position.Right} id={`${c.name}-rs`} />
-          {!lite && <>
-          {pk.has(c.name) ? <KeyRound size={11} className="muted" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
-          <span>{c.name}</span>
-          <span style={{ display: 'flex', gap: 2 }}>{flagsOf(t, c.name).map((f) => <span key={f} className="flag">{f}</span>)}</span>
-          <span className="t">{c.data_type}</span>
-          </>}
-        </div>
-      ))}
+  return t.columns.filter((c) => cols.includes(c.name)).map((c) => (
+    <div key={c.name} className={`trow${hl.has(c.name) ? ' hl' : ''}${touched?.has(c.name) ? ' touched' : ''}`}>
+      <Handle type="target" position={Position.Left} id={`${c.name}-l`} />
+      <Handle type="source" position={Position.Left} id={`${c.name}-ls`} />
+      <Handle type="target" position={Position.Right} id={`${c.name}-r`} />
+      <Handle type="source" position={Position.Right} id={`${c.name}-rs`} />
+      {!lite && <>
+      {pk.has(c.name) ? <KeyRound size={11} className="muted" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
+      <span>{c.name}</span>
+      <span style={{ display: 'flex', gap: 2 }}>{flagsOf(t, c.name).map((f) => <span key={f} className="flag">{f}</span>)}</span>
+      <span className="t">{c.data_type}</span>
+      </>}
     </div>
-  );
+  ));
+});
+
+export const TableNode = memo(({ id, data }: NodeProps<Node<TableData>>) => {
+  const { table: t } = data;
+  const far = useContext(Sketches);
+  const sk = far?.of.get(id);
+  const n = t.columns.length;
+  return (<>
+    {data.mark && !far && <span className={`tmark ${data.mark.kind}`}>{data.mark.label}</span>}
+    {data.reading && !data.mark && !far && <span className="tmark">In lettura</span>}
+    <div className={`tnode${data.mark ? ` m-${data.mark.kind}` : ''}${data.at ? ' at' : ''}${data.reading ? ' reading' : ''}${data.selected ? ' sel' : ''}${data.bad ? ' bad' : ''}${data.ghost ? ` ghost ${data.ghost}` : ''}${far ? ` sk${far.zoom < FAR_ZOOM ? ' far' : ''}${data.hl.size ? ' linked' : ''}` : ''}`}
+      style={{ '--sc': schemaColor(t.name.schema), ...(far && { '--px': `${1 / far.zoom}px` }) } as React.CSSProperties}>
+      <div className="tnode-h"><Table2 size={13} className="muted" />{t.name.name}</div>
+      <Rows t={t} cols={data.cols} hl={data.hl} touched={data.mark?.cols} lite={!!far} />
+      {far && sk && (
+        <div className={`sk-in${sk.over ? ' over' : ''}${sk.hidden ? ' hid' : ''}`} style={{ transform: `translate(-50%, -50%) scale(${1 / far.zoom})`, marginTop: sk.dy / far.zoom }}>
+          {sk.tile && <span className="sk-tile"><Table2 size={11} /></span>}
+          <span className="sk-name" style={{ fontSize: sk.size }}>
+            {sk.lines.map((l, i) => <span key={i}>{l.split(/(_+)/).map((p, j) => (p.startsWith('_') ? <i key={j}>{p}</i> : p))}</span>)}
+          </span>
+          {sk.count && <span className="sk-count">{n} {n === 1 ? 'colonna' : 'colonne'}</span>}
+        </div>
+      )}
+      {far && data.mark && <span className="sk-ai" title={`Da rivedere: ${data.mark.label}`} />}
+    </div>
+  </>);
 });
 
 export function FkEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, data }: EdgeProps<Edge<FkData>>) {
-  const [path, lx, ly] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 0, offset: 20 });
+  const [path, lx, ly] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 14, offset: 20 });
   const on = data!.hovered || data!.active;
+  const far = useContext(Sketches); // zoomed out: thin lines of constant width, without the ends
   return (
     <>
       {/* Parent end: exactly one, or zero-or-one when the FK accepts NULL; child end: many, or one for 1:1. */}
-      <BaseEdge id={id} path={path} markerStart={`url(#crow-${data!.opt ? 'zero-one' : 'one'}${on ? '-on' : ''})`} markerEnd={`url(#crow-${data!.card === '1:1' ? 'one' : 'many'}${on ? '-on' : ''})`}
-        style={{ stroke: on ? 'var(--accent)' : 'var(--line)', strokeWidth: on ? 2 : 1.25 }} interactionWidth={14} />
+      <BaseEdge id={id} path={path} markerStart={far ? undefined : `url(#crow-${data!.opt ? 'zero-one' : 'one'}${on ? '-on' : ''})`} markerEnd={far ? undefined : `url(#crow-${data!.card === '1:1' ? 'one' : 'many'}${on ? '-on' : ''})`}
+        style={{ stroke: on ? 'var(--accent)' : far ? 'color-mix(in srgb, var(--line) 72%, var(--bg))' : 'var(--line)', strokeWidth: far ? (on ? 2 : 1) / far.zoom : on ? 2 : 1.25 }} interactionWidth={far ? 8 / far.zoom : 14} />
       {data!.hovered && (
         <EdgeLabelRenderer>
           <div className="edge-tip" style={{ transform: `translate(-50%, -120%) translate(${lx}px,${ly}px)` }}>
@@ -140,7 +181,12 @@ interface Props {
   /** Tables with errors (e.g. invalid file). */
   bad: Set<string>;
   /** Tables with Changes to review. */
-  review?: Set<string>;
+  review?: Map<string, Mark>;
+  /** Tables an agent is reading now. */
+  reading?: ReadonlyMap<string, unknown>;
+  /** The table under review now, and the bar that goes through them. */
+  reviewAt?: string;
+  reviewBar?: React.ReactNode;
   selected?: string;
   onSelect: (key?: string) => void;
   /** Called once when a drag ends; the local position is kept until it settles. */
@@ -167,16 +213,11 @@ interface Props {
   onReadData?: (key: string) => void;
   /** Present when a coding agent is linked: analysis of the diagram, or of one table. */
   onAnalyze?: (table?: string) => void;
-  /** Main control of the Analyze button (split with the agent choice), drawn by the caller. */
-  analyzeButton?: React.ReactNode;
   onAutoLayout: () => void;
   /** The finished image: PNG as a data URL, SVG as text. */
   onExport: (image: { png: string } | { svg: string } | { pdf: string }) => void;
-  /** The diagram as an explorable HTML page with its tables' documentation. */
-  onExportHtml: () => void;
-  /** Project-wide exports, offered in the same menu. */
-  onExportDocs?: () => void;
-  onShowDdl?: () => void;
+  /** Filled with the function that makes the image: the export menu is in the top bar. */
+  exporter: React.Ref<(kind: 'png' | 'svg' | 'pdf') => void>;
   /** Centers the view on a table (a quick search result); `n` changes each time. */
   focus?: { key: string; n: number };
   /** Called once the focus is done, so it is not applied again (e.g. when the canvas remounts). */
@@ -203,7 +244,7 @@ function ZoomControls() {
 
 const isTyping = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName));
 
-export function Canvas({ tables, layout, bad, review, selected, onSelect, onMoved, onAddTable, ghosts, onDdl, diagram, path, onDiagramOps, onAskName, onLink, onCardinality, onDropFk, onDeleteTable, onReadData, onAnalyze, analyzeButton, onAutoLayout, onExport, onExportHtml, onExportDocs, onShowDdl, focus, onFocused }: Props) {
+export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewBar, selected, onSelect, onMoved, onAddTable, ghosts, onDdl, diagram, path, onDiagramOps, onAskName, onLink, onCardinality, onDropFk, onDeleteTable, onReadData, onAnalyze, onAutoLayout, onExport, exporter, focus, onFocused }: Props) {
   const show: Show = diagram?.show ?? 'columns';
   const entities = useMemo(() => new Map((diagram?.entities ?? []).map((e) => [e.ref, e])), [diagram]);
   // Tables shift-clicked together, for the diagram they were picked on.
@@ -321,6 +362,8 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
     }
   };
 
+  useImperativeHandle(exporter, () => (kind) => void exportImage(kind));
+
   const onDrop = async (e: React.DragEvent) => {
     const f = [...e.dataTransfer.files].find((x) => /\.sql$/i.test(x.name));
     if (!f || !onDdl) return;
@@ -359,7 +402,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
       return {
         id: k, type: 'table', position: pos(k),
         width: s.w, height: s.h, measured: { width: s.w, height: s.h }, // fixed size: minimap and drag need it in a controlled flow
-        data: { table: t, cols: cols.get(k)!, selected: k === selected || picked.includes(k), hl: hl.get(k) ?? new Set(), bad: bad.has(k), ai: review?.has(k) } satisfies TableData,
+        data: { table: t, cols: cols.get(k)!, selected: k === selected || picked.includes(k), hl: hl.get(k) ?? new Set(), bad: bad.has(k), mark: review?.get(k), at: k === reviewAt, reading: reading?.has(k) } satisfies TableData,
       };
     });
     // Areas behind the tables, notes above them.
@@ -396,7 +439,13 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
       });
     }
     return { nodes, edges };
-  }, [tables, layout, dragging, bad, review, selected, hoverEdge, ghosts, diagram, entities, show, path, onDiagramOps, onAskName, picked]);
+  }, [tables, layout, dragging, bad, review, reading, reviewAt, selected, hoverEdge, ghosts, diagram, entities, show, path, onDiagramOps, onAskName, picked]);
+
+  // Positions as saved, not the ones of a drag in progress: names do not jump around while a table moves.
+  const sketchItems = useMemo((): SketchItem[] => [
+    ...tables.map((t) => ({ id: tkey(t), t, p: layout.get(tkey(t)), s: nodeSize(t, visibleColumns(t, entities.get(tkey(t)), show)) })),
+    ...(ghosts?.tables ?? []).map((t) => ({ id: `ghost:${tkey(t)}`, t, p: ghosts!.layout.get(tkey(t)), s: nodeSize(t) })),
+  ].map(({ id, t, p, s }) => ({ id, name: t.name.name, x: p?.x ?? 0, y: p?.y ?? 0, w: s.w, h: s.h })), [tables, layout, entities, show, ghosts]);
 
   const onNodesChange = (changes: NodeChange[]) => {
     for (const c of changes) {
@@ -518,7 +567,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
     <main className="canvas" ref={main} onMouseMove={(e) => { pointer.current = { x: e.clientX, y: e.clientY }; }}
       onDragOver={(e) => { if (onDdl && e.dataTransfer.types.includes('Files')) e.preventDefault(); }} onDrop={onDrop}>
       <CrowMarkers />
-      <Exporting.Provider value={exporting}>
+      <SketchProvider items={sketchItems} off={exporting}>
       <ReactFlow
         nodes={nodes} edges={edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
         onNodesChange={onNodesChange} onNodeClick={(e, n) => {
@@ -535,7 +584,7 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--grid)" />
         <MiniMap pannable zoomable position="bottom-right" nodeBorderRadius={3} nodeColor="var(--raised)" nodeStrokeColor="var(--border-strong)" maskColor="var(--mask)" />
       </ReactFlow>
-      </Exporting.Provider>
+      </SketchProvider>
       <div className="canvas-tools" role="toolbar" aria-label="Strumenti" aria-orientation="vertical">
         <button className="tool primary" onClick={addAtCentre} aria-label="Tabella" title="Nuova tabella (N)"><Plus size={18} /></button>
         <button className="tool" aria-label="Nota" title="Nuova nota" onClick={() => {
@@ -552,15 +601,9 @@ export function Canvas({ tables, layout, bad, review, selected, onSelect, onMove
             'sep', { heading: 'Legenda' },
             { label: <span className="legend-item"><b>PK</b> chiave primaria · <b>FK</b> chiave esterna · <b>NN</b> not null · <b>UQ</b> unique · <b>DF</b> default</span>, disabled: true, onClick: () => {} },
           ]} />
-        {analyzeButton}
-        <Menu label="Esporta" trigger={(open) => <button className="tool" aria-label="Esporta" title="Esporta" aria-haspopup="menu" onClick={open}><Download size={17} /></button>}
-          items={[{ heading: 'Diagramma' }, { label: 'Immagine PNG', onClick: () => void exportImage('png') }, { label: 'Immagine SVG', onClick: () => void exportImage('svg') }, { label: 'Documento PDF', onClick: () => void exportImage('pdf') },
-            { label: 'Pagina HTML esplorabile', title: 'Il diagramma con zoom e spostamento, e sotto la documentazione delle sue tabelle', onClick: onExportHtml },
-            ...(onExportDocs || onShowDdl ? ['sep' as const, { heading: 'Progetto' }] : []),
-            ...(onExportDocs ? [{ label: 'Documentazione HTML', title: 'Un solo file HTML da aprire offline', onClick: onExportDocs }] : []),
-            ...(onShowDdl ? [{ label: 'DDL completo', title: 'Lo script .sql dell’intero schema', onClick: onShowDdl }] : [])]} />
       </div>
       <ZoomControls />
+      {reviewBar}
       {tables.length === 0 && (
         <div className="canvas-hint">
           <div>

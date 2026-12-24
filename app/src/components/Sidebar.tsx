@@ -148,20 +148,18 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
           const objects = view.objects.filter((o) => o.name?.schema === s && match(o.name.name));
           if (q && !tables.length && !objects.length) return null;
           return (
-            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q}>
-              <Group label="Tabelle" count={tables.length} indent={24} open force={!!q} action={() => onAddTable(s)} actionLabel={`Nuova tabella in ${s}`}>
-                {tables.map((t) => {
-                  const k = tkey(t);
-                  return (
-                    <button key={k} className={`tree-row${k === selected ? ' on' : ''}`} style={{ paddingLeft: 42 }} onClick={() => onSelect(k)}
-                      title="Trascinala nel diagramma per aggiungerla o spostarla"
-                      onPointerDown={(e) => startTableDrag(e, k, t.name.name)}>
-                      <Table2 size={13} /><span className="grow mono">{t.name.name}</span>
-                      {bad.has(k) && <TriangleAlert size={12} color="var(--red)" aria-label="Errori" />}
-                    </button>
-                  );
-                })}
-              </Group>
+            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={`Nuova tabella in ${s}`}>
+              {tables.map((t) => {
+                const k = tkey(t);
+                return (
+                  <button key={k} className={`tree-row${k === selected ? ' on' : ''}`} style={{ paddingLeft: 26 }} onClick={() => onSelect(k)}
+                    title="Trascinala nel diagramma per aggiungerla o spostarla"
+                    onPointerDown={(e) => startTableDrag(e, k, t.name.name)}>
+                    <Table2 size={13} /><span className="grow mono">{t.name.name}</span>
+                    {bad.has(k) && <TriangleAlert size={12} color="var(--red)" aria-label="Errori" />}
+                  </button>
+                );
+              })}
               {KINDS.map(([kind, label, icon]) => {
                 const list = objects.filter((o) => o.kind === kind);
                 if (!list.length) return null;
@@ -185,12 +183,18 @@ const HIDE_KEY = 'onboardingHidden';
 /** First steps for people new to the app. Goes away when everything is done, or when dismissed (remembered on this machine). */
 function Checklist({ steps }: { steps: NonNullable<Props['steps']> }) {
   const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(HIDE_KEY) === '1'; } catch { return false; } });
+  const [open, setOpen] = useState(false);
   const done = steps.filter((s) => s.done).length;
   if (hidden || done === steps.length) return null;
+  if (!open) return (
+    <section className="checklist folded" aria-label="Per iniziare">
+      <button className="checklist-t" aria-expanded={false} onClick={() => setOpen(true)}>Per iniziare<span className="spacer" />{done} di {steps.length}<ChevronRight size={13} /></button>
+    </section>
+  );
   return (
     <section className="checklist" aria-label="Per iniziare">
-      <div className="checklist-h"><b>Per iniziare · {done} di {steps.length}</b>
-        <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label="Nascondi Per iniziare" onClick={() => { setHidden(true); try { localStorage.setItem(HIDE_KEY, '1'); } catch { /* storage unavailable */ } }}><X size={12} /></button></div>
+      <div className="checklist-h"><button className="checklist-t" aria-expanded onClick={() => setOpen(false)}><b>Per iniziare · {done} di {steps.length}</b><ChevronDown size={13} /></button>
+        <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label="Nascondi Per iniziare" title="Non mostrare più" onClick={() => { setHidden(true); try { localStorage.setItem(HIDE_KEY, '1'); } catch { /* storage unavailable */ } }}><X size={12} /></button></div>
       <div className="checklist-bar"><div style={{ width: `${(done / steps.length) * 100}%` }} /></div>
       {steps.map((st) => (
         <button key={st.label} className={`checklist-step${st.done ? ' done' : ''}`} disabled={st.done || !st.go} onClick={st.go}>

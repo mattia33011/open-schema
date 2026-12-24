@@ -44,6 +44,9 @@ test('500 tables: open, pan at a fluid frame rate, edit without re-laying out', 
 
   // One edit (a comment) must not re-run the auto-layout of 500 tables.
   await page.getByRole('button', { name: 'Adatta alla vista' }).click();
+  // The view is still moving for a moment: a position read now would be a click on nothing.
+  let last = '';
+  await expect.poll(async () => { const now = await page.locator('.react-flow__viewport').getAttribute('style') ?? ''; const still = now === last; last = now; return still; }, { intervals: [150] }).toBe(true);
   // A node well inside the canvas (the first one in the document can straddle its top edge, under the top bar).
   const pt = await page.evaluate(() => {
     const c = document.querySelector('.canvas')!.getBoundingClientRect();

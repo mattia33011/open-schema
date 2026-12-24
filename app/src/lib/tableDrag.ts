@@ -38,7 +38,9 @@ export function startDrag(down: { button: number; clientX: number; clientY: numb
     // Dropped elsewhere than where it was picked there is no click at all: the guard must not outlive this gesture.
     const stop = (c: Event) => c.stopPropagation();
     window.addEventListener('click', stop, { capture: true, once: true });
-    setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 50);
+    const free = () => { window.removeEventListener('click', stop, { capture: true }); window.removeEventListener('pointerdown', free, { capture: true }); };
+    setTimeout(free, 50);
+    window.addEventListener('pointerdown', free, { capture: true }); // a new press is a click of its own
     onDrop(target, e);
   };
   const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') end(); };

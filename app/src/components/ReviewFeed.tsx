@@ -1,18 +1,11 @@
 import { useState } from 'react';
-import { Bot, Check, ChevronDown, ChevronRight, Undo2 } from 'lucide-react';
-import type { ReviewItem, Target } from '../api/bindings';
+import { ChevronDown, ChevronRight, GitCompareArrows } from 'lucide-react';
+import type { ReviewItem } from '../api/bindings';
 import { LineDiff } from './LineDiff';
 import { byTime, CHANGE_LABEL, originLabel, origins, targetLabel, timeLabel } from '../lib/review';
 
-/** "Attività dell'agente" (SPEC §7.4): Changes made outside the UI, newest first, each with its diff,
- * Rifiuta (Ripristina for deletions) and Accetta. Shown only while there is something to review. */
-export function ReviewFeed({ items, onAccept, onReject, title = "Attività dell'agente" }: {
-  items: ReviewItem[];
-  /** Without both, the list is read-only (a comparison with a commit). */
-  onAccept?: (targets: Target[]) => void;
-  onReject?: (targets: Target[]) => void;
-  title?: string;
-}) {
+/** The differences with a commit, read-only, each with its diff. */
+export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: string }) {
   const [open, setOpen] = useState<string>();
   const [only, setOnly] = useState<string>();
   const all = origins(items);
@@ -22,12 +15,9 @@ export function ReviewFeed({ items, onAccept, onReject, title = "Attività dell'
   return (
     <section className="feed" aria-label={title}>
       <div className="feed-h">
-        <Bot size={14} />
+        <GitCompareArrows size={14} />
         <b>{title}</b>
         <span className="count">{items.length}</span>
-        <span className="spacer" />
-        {onReject && <button className="btn sm" onClick={() => onReject(sorted.map((i) => i.target))} title="Torna allo Stato accettato"><Undo2 size={13} />Rifiuta tutto</button>}
-        {onAccept && <button className="btn sm" onClick={() => onAccept(sorted.map((i) => i.target))}><Check size={13} />Accetta tutto</button>}
       </div>
       {all.length > 1 && (
         <div className="feed-filter seg" role="tablist" aria-label="Origine">
@@ -55,10 +45,6 @@ export function ReviewFeed({ items, onAccept, onReject, title = "Attività dell'
                     <span className={`tag ${i.change.toLowerCase()}`}>{CHANGE_LABEL[i.change]}</span>
                   </div>
                 </div>
-                {onReject && <button className="btn sm" onClick={() => onReject([i.target])} title="Torna allo Stato accettato">
-                  <Undo2 size={13} />{i.change === 'Removed' ? 'Ripristina' : 'Rifiuta'}
-                </button>}
-                {onAccept && <button className="btn sm primary" onClick={() => onAccept([i.target])}><Check size={13} />Accetta</button>}
               </div>
               {shown && (
                 <LineDiff before={i.before} after={i.after} />

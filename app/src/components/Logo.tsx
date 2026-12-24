@@ -1,11 +1,10 @@
-/** The open-schema symbol: two interlocking schemas, teal and amber (docs/logo.svg). */
+/** The open-schema symbol: two interlocking schemas in three teals. The app icon and docs/logo.svg are the same on a dark tile. */
 export function Logo({ size }: { size: number }) {
   return (
-    <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true">
-      <rect width="64" height="64" rx="15" fill="#0B0D12" />
-      <rect x="8" y="8" width="35" height="35" rx="10" fill="#2DD4BF" />
-      <rect x="21" y="21" width="35" height="35" rx="10" fill="#F5A524" />
-      <rect x="21" y="21" width="22" height="22" rx="6" fill="#0B0D12" />
+    <svg viewBox="4 4 56 56" width={size} height={size} aria-hidden="true">
+      <rect x="8" y="8" width="33" height="33" rx="9" fill="#12A594" />
+      <rect x="23" y="23" width="33" height="33" rx="9" fill="#6FE3D2" />
+      <path d="M23 32a9 9 0 0 1 9-9h9v9a9 9 0 0 1-9 9h-9Z" fill="#0A5F55" />
     </svg>
   );
 }

@@ -51,7 +51,7 @@ for (const size of SIZES) {
     expect(bar.page).toBeLessThanOrEqual(0);
     expect(bar.tabs).toBeGreaterThanOrEqual(190); // "Diagramma | Documentazione" was squeezed to a few pixels
     for (const n of [1, 2]) expect(await reachable(page, `header [role=tablist] button:nth-of-type(${n})`)).toBeNull();
-    expect(await reachable(page, 'button[aria-label="Terminale"]')).toBeNull();
+    expect(await reachable(page, 'button[aria-label="Agente"]')).toBeNull();
     expect(await reachable(page, 'button[aria-label="Ambiente"]')).toBeNull();
   });
 }
@@ -71,7 +71,7 @@ test('the top bar keeps few controls: the rest is in "Altre azioni" and in the S
   for (const gone of ['Importa', 'DDL completo', 'Collega coding agent', 'Confronta', 'Aspetto']) await expect(page.locator('.topbar').getByRole('button', { name: gone, exact: true })).toHaveCount(0);
   await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
   await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByRole('menuitem, menuitemradio')).toBeDefined();
-  for (const item of ['Importa DDL…', 'Datasource…', 'Collega coding agent', 'Tema chiaro']) await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByText(item)).toBeVisible();
+  for (const item of ['Esporta', 'Importa DDL…', 'Datasource…', 'Collega coding agent', 'Tema chiaro']) await expect(page.getByRole('menu', { name: 'Altre azioni' }).getByText(item)).toBeVisible();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Opzioni di sincronizzazione' }).click();
   await expect(page.getByRole('menu', { name: 'Opzioni di sincronizzazione' }).getByRole('menuitem')).toHaveText(['Confronta con il database', 'DDL completo']);
@@ -80,16 +80,17 @@ test('the top bar keeps few controls: the rest is in "Altre azioni" and in the S
 test('panels at the smallest window: every panel inside it, the diagram keeps room, buttons clickable', async ({ page }) => {
   await boot(page, [1100, 700], { view: { ...VIEW, review } });
   await page.locator('.tnode').first().click();
-  await page.getByRole('button', { name: 'Terminale' }).click();
-  await page.getByRole('button', { name: 'Sposta a destra' }).click();
-  await expect(page.getByRole('region', { name: "Attività dell'agente" })).toBeVisible();
-  for (const sel of ['.sidebar', '.inspector', '.feed', '.term-panel', '.canvas', '.statusbar']) expect(await reachable(page, sel), sel).toBeNull();
+  // The changes to review open the agent's panel on the right; a terminal started there joins them.
+  await page.getByRole('button', { name: 'Agenti e terminali' }).click();
+  await page.getByRole('menuitem', { name: 'Nuovo terminale' }).click();
+  await expect(page.getByRole('region', { name: 'Modifiche da rivedere' })).toBeVisible();
+  for (const sel of ['.sidebar', '.inspector', '.rev', '.rev-bar', '.term-panel', '.canvas', '.statusbar']) expect(await reachable(page, sel), sel).toBeNull();
   const canvas = await page.locator('.canvas').boundingBox();
   expect(canvas!.width).toBeGreaterThanOrEqual(200);
-  for (const name of ['Rifiuta tutto', 'Accetta tutto']) {
+  for (const name of ['Rifiuta tutte', 'Accetta tutte']) {
     const b = page.getByRole('button', { name, exact: true });
     const box = (await b.boundingBox())!;
-    expect(box.x + box.width).toBeLessThanOrEqual(1100); // the feed header wraps instead of cutting its buttons
+    expect(box.x + box.width).toBeLessThanOrEqual(1100); // the header wraps instead of cutting its buttons
     await expect(b).toBeVisible();
   }
 });

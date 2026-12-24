@@ -275,3 +275,27 @@ fn edit_reports_only_its_own_problems_and_overview_counts() {
     assert_eq!((o["to_review"].as_u64(), o["errors"].as_u64()), (Some(1), Some(0)));
     assert!(o["warnings"].as_u64().unwrap() > 0);
 }
+
+#[test]
+fn tables_asked_for_are_noted_for_the_app() {
+    use open_schema_core::reading::{current, now, FILE};
+    let dir = project();
+    let mut a = Agent::start(dir.path(), "test");
+    a.call("describe", json!({ "names": ["customer"] })).unwrap();
+    assert!(!dir.path().join(".open-schema").exists(), "a read creates nothing where the app was never used");
+
+    fs::create_dir(dir.path().join(".open-schema")).unwrap();
+    let seen = || current(dir.path(), now()).into_keys().collect::<Vec<_>>();
+    a.call("overview", json!({})).unwrap();
+    a.call("search", json!({ "query": "email" })).unwrap();
+    a.call("ddl", json!({})).unwrap();
+    a.call("describe", json!({ "names": ["big_orders", "nope"] })).unwrap();
+    assert!(!dir.path().join(FILE).exists(), "the whole Project, a view or a missing name is not a table being read");
+    a.call("describe", json!({ "names": ["customer", "nope"] })).unwrap();
+    assert_eq!(seen(), ["public.customer"]);
+    a.call("usages", json!({ "table": "public.orders" })).unwrap();
+    assert_eq!(seen(), ["public.customer", "public.orders"]);
+    fs::remove_file(dir.path().join(FILE)).unwrap();
+    a.call("ddl", json!({ "tables": ["orders"] })).unwrap();
+    assert_eq!(seen(), ["public.orders"]);
+}

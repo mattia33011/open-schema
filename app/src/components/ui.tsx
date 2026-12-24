@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { folderError } from '../lib/model';
 
 export function Dialog({ title, sub, width, onClose, children, footer }: {
@@ -97,6 +97,15 @@ export function PromptDialog({ title, label, initial = '', confirmLabel, check, 
   );
 }
 
+/** Calls `close` on a press outside `inside`, or when the window loses focus; returns the cleanup.
+ * `pointerdown`, captured: the diagram and the panel handles stop `mousedown` before it gets here. */
+function onAway(inside: () => (Node | null)[], close: () => void) {
+  const away = (e: Event) => { if (!inside().some((n) => n?.contains(e.target as Node))) close(); };
+  window.addEventListener('pointerdown', away, true);
+  window.addEventListener('blur', close);
+  return () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('blur', close); };
+}
+
 /** Small popover menu anchored to its trigger. */
 export function Menu({ trigger, items, align = 'left', label }: {
   trigger: (open: () => void) => ReactNode; items: MenuItem[]; align?: 'left' | 'right'; label?: string;
@@ -105,34 +114,43 @@ export function Menu({ trigger, items, align = 'left', label }: {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !ref.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', close);
-    return () => { window.removeEventListener('mousedown', close); window.removeEventListener('keydown', close); };
+    const off = onAway(() => [ref.current], () => setOpen(false));
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', key);
+    return () => { off(); window.removeEventListener('keydown', key); };
   }, [open]);
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       {trigger(() => setOpen((o) => !o))}
       {open && (
         <div className="menu" role="menu" aria-label={label} style={align === 'right' ? { right: 0 } : { left: 0 }} onKeyDown={menuKeys}>
-          {menuItems(items, () => setOpen(false))}
+          <MenuItems items={items} close={() => setOpen(false)} />
         </div>
       )}
     </div>
   );
 }
 
-export type MenuItem = { label: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; title?: string } | { heading: string } | 'sep';
+export type MenuItem = { label: ReactNode; onClick: () => void; danger?: boolean; disabled?: boolean; checked?: boolean; title?: string } | { heading: string } | { sub: string; icon?: ReactNode; items: MenuItem[] } | 'sep';
 
-function menuItems(items: MenuItem[], close: () => void) {
-  return items.map((it, i) => it === 'sep' ? <div key={i} className="menu-sep" role="separator" /> : 'heading' in it ? <div key={i} className="menu-heading" role="presentation">{it.heading}</div> : (
-    <button key={i} role={it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={it.checked} title={it.title}
-      className={`menu-item${it.danger ? ' danger' : ''}`} disabled={it.disabled} onClick={() => { close(); it.onClick(); }}>
-      {it.checked !== undefined && <span className="menu-check">{it.checked && <Check size={12} />}</span>}{it.label}
-    </button>
-  ));
+/** The items of a menu. One with `sub` opens its own list in the same place, with a way back. */
+function MenuItems({ items, close }: { items: MenuItem[]; close: () => void }) {
+  const [sub, setSub] = useState<string>();
+  const inside = items.find((it): it is Extract<MenuItem, { sub: string }> => it !== 'sep' && 'sub' in it && it.sub === sub);
+  const back = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (sub) back.current?.focus(); }, [sub]);
+  return (
+    <>
+      {inside && <button ref={back} role="menuitem" className="menu-item menu-back" aria-label={`Indietro da ${inside.sub}`} onClick={() => setSub(undefined)}><ChevronLeft size={13} />{inside.sub}</button>}
+      {(inside?.items ?? items).map((it, i) => it === 'sep' ? <div key={i} className="menu-sep" role="separator" /> : 'heading' in it ? <div key={i} className="menu-heading" role="presentation">{it.heading}</div>
+        : 'sub' in it ? <button key={i} role="menuitem" aria-haspopup="menu" className="menu-item" onClick={() => setSub(it.sub)}>{it.icon}{it.sub}<ChevronRight size={13} className="faint" style={{ marginLeft: 'auto' }} /></button> : (
+          <button key={i} role={it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={it.checked} title={it.title}
+            className={`menu-item${it.danger ? ' danger' : ''}`} disabled={it.disabled} onClick={() => { close(); it.onClick(); }}>
+            {it.checked !== undefined && <span className="menu-check">{it.checked && <Check size={12} />}</span>}{it.label}
+          </button>
+        ))}
+    </>
+  );
 }
 
 /** Moves focus among the enabled items of a menu with the arrow keys, Home and End. */
@@ -156,21 +174,19 @@ export function ContextMenu({ x, y, items, onClose, label }: { x: number; y: num
     ref.current!.querySelector<HTMLButtonElement>('[role^=menuitem]:not(:disabled)')?.focus();
   }, [x, y]);
   useEffect(() => {
-    const away = (e: Event) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    const off = onAway(() => [ref.current], onClose);
+    const wheel = (e: Event) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } else if (e.key === 'Tab') onClose(); };
-    window.addEventListener('mousedown', away, true);
-    window.addEventListener('wheel', away, true);
-    window.addEventListener('blur', onClose);
+    window.addEventListener('wheel', wheel, true);
     window.addEventListener('keydown', key, true);
     return () => {
-      window.removeEventListener('mousedown', away, true); window.removeEventListener('wheel', away, true);
-      window.removeEventListener('blur', onClose); window.removeEventListener('keydown', key, true);
+      off(); window.removeEventListener('wheel', wheel, true); window.removeEventListener('keydown', key, true);
     };
   }, [onClose]);
   return createPortal(
     <div ref={ref} className="menu ctx-menu" role="menu" aria-label={label} style={{ left: at.x, top: at.y }} onKeyDown={menuKeys}
       onContextMenu={(e) => e.preventDefault()}>
-      {menuItems(items, onClose)}
+      <MenuItems items={items} close={onClose} />
     </div>,
     document.body,
   );
@@ -201,7 +217,7 @@ export function Select<T extends string>({ value, options, onChange, label, clas
   const pick = (i: number) => { setOpen(false); btn.current?.focus(); if (options[i] && options[i].value !== value) onChange(options[i].value); };
   useEffect(() => {
     if (!open) return;
-    const away = (e: Event) => { if (!list.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false); };
+    const off = onAway(() => [list.current, btn.current], () => setOpen(false));
     // The page or a panel scrolling (also the browser bringing the focused button into view) moves
     // the button: the list follows it, and closes only when the button is out of the window.
     const follow = (e: Event) => {
@@ -210,10 +226,9 @@ export function Select<T extends string>({ value, options, onChange, label, clas
       if (r.bottom < 0 || r.top > window.innerHeight) setOpen(false);
       else setAt(place());
     };
-    window.addEventListener('mousedown', away, true);
     window.addEventListener('scroll', follow, true);
     window.addEventListener('resize', follow);
-    return () => { window.removeEventListener('mousedown', away, true); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
+    return () => { off(); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); };
     // `place` only reads the button and the number of options.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

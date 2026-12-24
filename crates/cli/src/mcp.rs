@@ -12,6 +12,7 @@ use open_schema_core::model::{Issue, QName, Schema, Severity, Table};
 use open_schema_core::ops::{DiagramOp, ModelOp};
 use open_schema_core::project::layout::stmt_rank;
 use open_schema_core::project::Project;
+use open_schema_core::reading;
 use open_schema_core::review::{self, agent_origin, AiMark, Change};
 use open_schema_core::session::{Op, Session};
 use open_schema_core::sql::{assemble, parse_file, write_opaque, write_table};
@@ -320,6 +321,11 @@ impl Server {
         Ok(Session::new(Project::open(&self.root)?))
     }
 
+    /// Tells the app, if it is open on the Project, which tables the agent is looking at.
+    fn reading<'a>(&self, tables: impl IntoIterator<Item = &'a QName>) {
+        reading::note(&self.root, tables, reading::now());
+    }
+
     /// Connects to the datasource of an environment, only if it allows agents (`ai_access: true`).
     /// Credentials are read from the keyring, pgpass or environment and never returned.
     async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::connect::Conn, open_schema_pg::flow::Compared), String> {
@@ -438,6 +444,7 @@ impl Server {
     pub async fn describe(&self, Parameters(p): Parameters<NamesParams>) -> Result<Json<Description>, String> {
         let s = self.open()?;
         let schema = &s.project.schema;
+        self.reading(p.names.iter().map(|n| qname(n)).filter(|q| schema.tables.contains_key(q)).collect::<Vec<_>>().iter());
         let (mut items, mut missing) = (vec![], vec![]);
         for n in p.names {
             let q = qname(&n);
@@ -487,6 +494,7 @@ impl Server {
         if !s.project.schema.tables.contains_key(&q) {
             return Err(format!("Tabella {q} inesistente"));
         }
+        self.reading([&q]);
         Ok(Json(Usages { usages: usages(&s.project.schema, &s.project.diagrams, &q, p.column.as_deref()) }))
     }
 
@@ -512,7 +520,11 @@ impl Server {
         let schema = &s.project.schema;
         let sql = match p.tables {
             None => open_schema_core::ddl::full_script(schema).join("\n\n") + "\n",
-            Some(names) => names.iter().map(|n| schema.tables.get(&qname(n)).map(write_table).ok_or_else(|| format!("Tabella {} inesistente", qname(n)))).collect::<Result<Vec<_>, _>>()?.join("\n"),
+            Some(names) => {
+                let tables = names.iter().map(|n| schema.tables.get(&qname(n)).ok_or_else(|| format!("Tabella {} inesistente", qname(n)))).collect::<Result<Vec<_>, _>>()?;
+                self.reading(tables.iter().map(|t| &t.name));
+                tables.into_iter().map(write_table).collect::<Vec<_>>().join("\n")
+            }
         };
         Ok(Json(Ddl { dialect, sql }))
     }
