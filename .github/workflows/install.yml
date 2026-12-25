@@ -16,7 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick desktop-file-utils
+      # libegl1 and the Mesa drivers: every desktop has them, this server does not.
+      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick desktop-file-utils libegl1 libgl1-mesa-dri
       - name: Install, then again over it
         run: |
           sh < install.sh
