@@ -13,7 +13,8 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
 
 > **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
 > export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
-> planned.
+> planned. The app's interface is in Italian for now: this page uses English names, and
+> [the table below](#interface-names) gives the Italian ones.
 
 ## Install
 
@@ -39,14 +40,14 @@ developer certificate, so macOS (for the `.dmg`) and Windows warn at the first s
 how to go on.
 
 The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
-about you or your Project is sent) and offers to install it; *Controlla aggiornamenti…* in the "…" menu
+about you or your Project is sent) and offers to install it; *Check for updates* in the "…" menu
 does the same on request. Only packages signed with the project's key are installed.
 
 ## Editing
 
-- **Diagrams.** "Tutte le tabelle" shows every table; other diagrams (in folders) show the tables you
-  put there. Group tables in coloured areas (shift-click, then *Crea area*), add notes, choose
-  columns / keys / names only, lay out automatically (*Disponi*), export as PNG or SVG.
+- **Diagrams.** *All tables* shows every table; other diagrams (in folders) show the tables you
+  put there. Group tables in coloured areas (shift-click, then *Create area*), add notes, choose
+  columns / keys / names only, lay out automatically (*Arrange*), export as PNG or SVG. Zoomed out, tables become cards with a readable name.
 - **Keys by dragging.** Drag a column's dot onto a primary-key or unique column of another table, or
   onto its header, and pick the relationship: **N:1** (the foreign key on the dragged table), **1:1**
   (also a `UNIQUE` on it) or **1:N** (the foreign key on the other table; on its header a new column
@@ -70,21 +71,22 @@ does the same on request. Only packages signed with the project's key are instal
 - **Find usages.** The inspector lists what uses a table: foreign keys, indexes, checks, triggers,
   views and possible uses in functions. Renaming or dropping a table used by views or functions
   lists them first, as they are kept as written and must be updated by hand.
-- **Documentation.** A *Documentazione* view with an index, coverage of commented tables and
+- **Documentation.** A *Documentation* view with an index, coverage of commented tables and
   columns, and pages whose comments you edit in place; also as a tab in the inspector.
 - **Ctrl+K** jumps to any table or column.
 
 ## Import
 
-- **DbSchema models.** "Importa da DbSchema" turns a PostgreSQL `.dbs` model into a new Project:
+- **DbSchema models.** *Import from DbSchema*, on the start screen, turns a PostgreSQL `.dbs` model into a new Project:
   tables, keys, indexes, views, functions, triggers and types become Schema SQL; diagrams keep their
   folders, groups (areas), notes, visible columns and saved scripts. A report lists what has no
   PostgreSQL equivalent. Cassandra models are not supported.
 - **DDL from other databases.** MySQL, MariaDB, SQL Server and SQLite DDL is converted to PostgreSQL:
-  paste it or drop a `.sql` file on the diagram, or use the **Importa** button to see source and
+  paste it or drop a `.sql` file on the diagram, or use *Import DDL* in the "…" menu to see source and
   result side by side. Each statement is marked exact, approximated or not converted, with the
-  reason; names become lowercase (as PostgreSQL expects unquoted names); some gaps come with an alternative you can accept (a GIN index for `FULLTEXT`, a trigger
-  for `ON UPDATE CURRENT_TIMESTAMP`). Tables whose name is already in the Project are imported under
+  reason; names become lowercase (as PostgreSQL expects unquoted
+  names); some gaps come with an alternative you can accept (a GIN index for `FULLTEXT`, a trigger for
+  `ON UPDATE CURRENT_TIMESTAMP`). Tables whose name is already in the Project are imported under
   another name, or replace, extend or skip the existing one. Triggers and procedures are not
   converted. The import is one step you can undo.
 
@@ -102,22 +104,25 @@ does the same on request. Only packages signed with the project's key are instal
   Project; each of you links your own datasources to them (`.open-schema/targets.yaml`, local).
   A protected environment (and a datasource with no environment) asks you to type the database
   name before applying.
-- **Sincronizza** reads the database (always in a `READ ONLY` transaction) and imports what changed
-  there since the last alignment; **Applica** shows what changed in the Project as a migration
-  script, with the statements that lose data highlighted and counted, and runs it in one
-  transaction, with the result of every statement. Something changed on both sides is a conflict,
+- **Synchronize** asks for the direction. *Into the Project* reads the database (always in a `READ ONLY`
+  transaction) and imports what changed there since the last alignment. *Into the database* (apply)
+  shows what changed in the Project as a migration script, with the statements that lose data
+  highlighted and counted, and runs it in one transaction, with the result of every statement. Nothing
+  changes until you confirm the last step. Something changed on both sides is a conflict,
   shown in both: keep the Project, take the database, or leave it for now. `@prior` renames become
   `RENAME`, never drop and add. The last alignment is kept in `.open-schema/baseline/`.
+- **Read data** (right click on a table) shows some of its rows, 5 by default, with an optional SQL
+  condition: read-only too.
 - GRANTs are managed only with `manage_grants: true`, and only on tables that have `GRANT` lines:
   a removed one becomes a `REVOKE`, confirmed like any destructive step.
 
 ## Coding agents
 
-- **Collega coding agent** adds an `open-schema` MCP server entry to the Project's own config for
+- **Connect coding agent** adds an `open-schema` MCP server entry to the Project's own config for
   Claude Code, Codex, Gemini CLI, Cursor, opencode and GitHub Copilot (`.mcp.json`,
   `.codex/config.toml`, `.gemini/settings.json`, `.cursor/mcp.json`, `opencode.json`) and a section
   in `AGENTS.md`. You see every file before it is written; malformed files and your user-level
-  configs are never touched. **Scollega** removes what was added.
+  configs are never touched. **Disconnect** removes what was added.
 - The **MCP server** (`open-schema mcp`) reads and changes the model with the app's own operations:
   `overview`, `describe`, `search`, `usages`, `validate`, `ddl`, `compatibility`, `review_status`,
   `edit`, `diagram_edit`, and on datasources with `ai_access: true` the read-only `compare`, `plan`
@@ -125,21 +130,21 @@ does the same on request. Only packages signed with the project's key are instal
   database, accept reviews, see credentials or run Git.
 - **Review.** Every change not made in the app (by an agent through MCP, or by editing the files)
   is marked `-- @ai <origin> <time>` on the smallest object it touched (`ai:` in diagrams) and
-  listed in the **Agente** panel, grouped by table and with its diff, until you accept or reject it.
+  listed in the **Agent** panel, grouped by table and with its diff, until you accept or reject it.
   The diagram marks the changed tables, and a bar goes through them one at a time. Changes that
   arrive with a Git pull or checkout are not marked.
-- **In lettura.** The tables an agent asks the MCP server about are outlined on the diagram for a few
+- **Being read.** The tables an agent asks the MCP server about are outlined on the diagram for a few
   seconds. Files it opens by itself, without the MCP server, are not seen.
-- The **Agente** panel (right or bottom) works on the whole Project: it starts the agents it finds on
+- The **Agent** panel (right or bottom) works on the whole Project: it starts the agents it finds on
   the PATH, or a plain shell, in the Project folder.
-- **Analizza** (with a linked agent) opens the agent in the Agente panel, asking it how to improve
+- **Analyze** (with a connected agent) opens the agent in the Agent panel, asking it how to improve
   performance of the diagram on screen, the whole Project or one table (right click): indexes, keys,
   types. It reports first and changes the model only when you agree, through `edit`, so the changes
   land in the review. The same request is the MCP prompt `analyze`.
 
 ## Documentation export
 
-In the Documentazione view, **Esporta HTML** (or `open-schema docs --out <file>` in CI) writes one
+In the Documentation view, **Export HTML** (or `open-schema docs --out <file>` in CI) writes one
 offline HTML file: the documentation pages plus every diagram, read-only, with the saved positions.
 Only structure, comments and layout leave the Project: annotations (`@flag`, `@note`, `@ai`), table
 owners, AI marks, environments and `.open-schema/` are left out, and model text is always shown as
@@ -150,17 +155,17 @@ text, never as markup. A 500-table model is about 2 MB and opens in about a seco
 The **Git** menu uses the `git` of your system and never handles credentials: whatever your Git is
 set up to do (credential helper, ssh agent) is what happens. It needs Git on the PATH, a repository,
 and `user.name`/`user.email`; otherwise it only tells you what is missing (and can run `git init`).
-Choose **Clona da Git…** on the start screen to open a repository.
+Choose **Clone from Git** on the start screen to open a repository.
 
 - The app fetches in the background when a Project opens; a banner offers **Pull** when the remote
   has news. A pull never overwrites silently: with local changes it asks you to commit or to set
   them aside (stash, applied again after the pull).
 - Conflicts are resolved per file: your version, theirs, or your Git merge tool. Concluding or
   cancelling the merge is always your choice.
-- **Commit e push** proposes an English message from the model's semantic diff (editable). If there
+- **Commit and push** proposes an English message from the model's semantic diff (editable). If there
   are changes still to review, it warns, and adds an `AI-Assisted: <agents>` trailer when an MCP
   agent made them. A rejected push offers a pull and a new attempt.
-- **Confronta con…** shows the model differences with a branch or a commit, read-only.
+- **Compare with** shows the model differences with a branch or a commit, read-only.
 
 Merging the model object by object, GitHub pull requests and credential management are not part of
 the app.
@@ -174,7 +179,7 @@ open-schema lint [--strict]          # exit 1 on errors (or warnings with --stri
 open-schema ddl --dialect postgres   # the whole schema, dependency-ordered
 open-schema diff --env dev           # differences with the environment's database (exit 1 if any)
 open-schema sync --env dev           # import the database's changes into the Project
-open-schema plan --env test          # the migration script Applica would run
+open-schema plan --env test          # the migration script that apply would run
 open-schema apply --env prod --confirm shop   # run it (protected: database name required)
 open-schema migrate --from-env dev   # Flyway migration files (see "Flyway migrations")
 open-schema docs --out docs.html     # the documentation as one offline HTML file
@@ -214,8 +219,8 @@ that `--from-env` reads the database of that environment.
 - **Stale files.** `R__` files of removed objects, or whose rank changed, are deleted by `migrate`.
   Do not delete generated `R__` files by hand.
 - **Options.** `--desc <text>` names the file (default `schema_changes`). `--json` prints
-  `{"written", "deleted", "from", "to"}`. Without `--json`, each file is printed as `scritto <file>`
-  or `eliminato <file>`; no change prints `Nessuna modifica.`
+  `{"written", "deleted", "from", "to"}`. Without `--json`, it prints each file it
+  wrote or deleted, or says that nothing changed (messages are in Italian for now).
 - **Exit codes.** 0 written or nothing to do · 1 blocked (uncommitted Project, undeclared rename,
   destructive change, `--baseline` over existing migrations) · 2 wrong usage, no starting point, unknown
   ref or unsafe folder · 3 runtime or connection error.
@@ -266,6 +271,24 @@ CREATE TABLE store.supplier (
 ```
 
 The app never rewrites a file it cannot parse: it reports the error and leaves the file alone.
+
+## Interface names
+
+| In this page | In the app |
+| --- | --- |
+| Check for updates | Controlla aggiornamenti |
+| All tables | Tutte le tabelle |
+| Create area, Arrange | Crea area, Disponi |
+| Documentation, Export HTML | Documentazione, Esporta HTML |
+| Import from DbSchema, Import DDL | Importa da DbSchema, Importa DDL |
+| Synchronize | Sincronizza |
+| Into the Project | Importa nel Progetto dal database |
+| Into the database (apply) | Importa nel database dal Progetto (Applica) |
+| Read data | Leggi dati |
+| Connect coding agent, Disconnect | Collega coding agent, Scollega |
+| Agent, Being read, Analyze | Agente, In lettura, Analizza |
+| Accept, Reject | Accetta, Rifiuta |
+| Clone from Git, Commit and push, Compare with | Clona da Git, Commit e push, Confronta con |
 
 ## Build and run
 
