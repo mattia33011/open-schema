@@ -1,6 +1,7 @@
-First public release of open-schema: a visual database modeller that keeps your PostgreSQL schema as
-plain, reviewable SQL in Git. Early development: keep your Project in Git.
+The interface is now in English and Italian.
 
-- One panel for the coding agent, with its changes grouped by table and reviewed on the diagram.
-- The tables an agent is reading are outlined.
-- The app tells you when a new version is out, and updates itself.
+- It follows the language of the system. Change it on the start screen, or in "…" → Language.
+- The messages of the `open-schema` command are in both languages too.
+- The project has a website: https://mattia33011.github.io/open-schema/
+
+Early development: keep your Project in Git.

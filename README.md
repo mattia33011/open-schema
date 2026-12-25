@@ -15,8 +15,8 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
 
 > **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
 > export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
-> planned. The interface is in English and Italian, chosen from the system and changed in the app.
-> Version 0.1.1 is in Italian only: [the table below](#interface-names) gives its names.
+> planned. The interface is in English and Italian, chosen from the system and changed in the app
+> ([names in both languages](#interface-names)).
 
 ## Install
 
