@@ -174,9 +174,12 @@ impl Terminals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
+    #[cfg(unix)]
     fn collect(rx: &mpsc::Receiver<TermEvent>, until: impl Fn(&str) -> bool) -> String {
         let (mut out, start) = (String::new(), Instant::now());
         while start.elapsed() < Duration::from_secs(10) {

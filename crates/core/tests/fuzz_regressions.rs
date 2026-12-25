@@ -21,6 +21,16 @@ fn type_modifier_expression_is_rejected_like_postgres() {
 }
 
 #[test]
+fn modifiers_a_type_does_not_take_are_rejected_like_postgres() {
+    for ty in ["int8(cir12,2)", "int8(3)", "bool(1)", "pg_catalog.float8(2)", "bpchar(1,2)", "pg_catalog.varchar(a)", "timestamptz(a)", "pg_catalog.interval(a)"] {
+        for sql in [format!("CREATE TABLE t (c {ty});"), format!("CREATE TABLE t (c text DEFAULT x::{ty});")] {
+            assert!(parse_file(&sql).unwrap_err().contains("type modifiers"), "{sql}");
+        }
+    }
+    roundtrip("CREATE TABLE t (a pg_catalog.varchar(3), b bpchar(2), c timestamptz(3), d interval(2), e my.int8(3), f geometry(Point,4326), g time(0), h float(20), i interval day);");
+}
+
+#[test]
 fn bare_bpchar_keeps_its_unlimited_length() {
     roundtrip("CREATE TABLE t (a bpchar, b pg_catalog.bpchar, c char, d bpchar(3), e bpchar[]);");
     let (stmts, _) = parse_file("CREATE TABLE t (a bpchar, c char);").unwrap();

@@ -192,6 +192,22 @@ fn expand_schema(cs: &protobuf::CreateSchemaStmt, annotations: Vec<Annotation>, 
     out
 }
 
+/// `int8(3)` and `bpchar(1,2)` parse as any `name(…)` does, but Postgres refuses them, and under their short
+/// names (`bigint(3)`, `char(1,2)`) they would not even parse again.
+fn check_modifiers(names: Option<&serde_json::Value>, mods: &[serde_json::Value]) -> Result<(), String> {
+    let names: Vec<&str> = names.and_then(|n| n.as_array()).into_iter().flatten().filter_map(|n| n.pointer("/node/String/sval")?.as_str()).collect();
+    let ([name] | ["pg_catalog", name]) = names[..] else { return Ok(()) };
+    let integer = |n: &serde_json::Value| n.pointer("/node/AConst/val/Ival").is_some();
+    let ok = match name {
+        _ if mods.is_empty() => true,
+        "int2" | "int4" | "int8" | "float4" | "float8" | "bool" => false,
+        "varchar" | "bpchar" | "time" | "timetz" | "timestamp" | "timestamptz" => mods.len() == 1 && integer(&mods[0]),
+        "interval" => mods.iter().all(integer),
+        _ => true,
+    };
+    if ok { Ok(()) } else { Err(format!("invalid type modifiers for type {name}")) }
+}
+
 /// Rejects what Postgres's grammar accepts but its analysis refuses, and that pg_query's deparser
 /// would abort on or print as invalid SQL:
 /// - non-constant type modifiers ("type modifiers must be simple constants or identifiers");
@@ -206,6 +222,7 @@ fn check_tree(v: &serde_json::Value, in_table: bool) -> Result<(), String> {
                 if !mods.iter().all(simple) {
                     return Err("type modifiers must be simple constants or identifiers".into());
                 }
+                check_modifiers(m.get("names"), mods)?;
             }
             if in_table && m.contains_key("ParamRef") {
                 return Err("parameters ($1) are not allowed in tables and indexes".into());

@@ -1,7 +1,9 @@
 //! "Collega coding agent" / "Scollega": only the open-schema entries change, malformed files are
 //! left alone, unlinking leaves the files as they were.
 
-use open_schema_cli::setup::{agent, apply, detect, install_command, launch_with_prompt, linked, outdated, plan_link, plan_unlink, search_dirs, section, AGENTS};
+use open_schema_cli::setup::{agent, apply, detect, launch_with_prompt, linked, outdated, plan_link, plan_unlink, search_dirs, section, AGENTS};
+#[cfg(unix)]
+use open_schema_cli::setup::install_command;
 use std::fs;
 use std::path::Path;
 
