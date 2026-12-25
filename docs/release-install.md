@@ -1,7 +1,7 @@
 
 ## Install
 
-**macOS and Linux** (x86_64), in a terminal:
+**macOS** (Apple Silicon and Intel) and **Linux** (x86_64), in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh

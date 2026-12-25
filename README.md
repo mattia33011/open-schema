@@ -242,7 +242,7 @@ The app never rewrites a file it cannot parse: it reports the error and leaves t
 
 ## Install
 
-On macOS and Linux (x86_64), in a terminal:
+On macOS (Apple Silicon and Intel) and Linux (x86_64), in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh
