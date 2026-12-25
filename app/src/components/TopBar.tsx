@@ -1,4 +1,4 @@
-import { Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
+import { ArrowUpCircle, Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Logo } from './Logo';
 import { Menu, type MenuItem } from './ui';
@@ -22,6 +22,7 @@ interface Props {
   onCloseProject?: () => void;
   theme: 'dark' | 'light';
   onTheme: (t: 'dark' | 'light') => void;
+  onUpdates: () => void;
   /** Agent panel: undefined = nothing in it, so the button asks which agent to start. */
   agentPanel?: 'shown' | 'hidden';
   onAgentPanel: () => void;
@@ -133,6 +134,8 @@ export function TopBar(p: Props) {
               'sep',
               { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
               { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
+              'sep',
+              { label: <><ArrowUpCircle size={13} />Controlla aggiornamenti…</>, onClick: p.onUpdates },
             ]} />
         </>
       )}

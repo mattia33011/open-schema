@@ -7,6 +7,9 @@ import type { AgentsStatus, ApplyView, CloneScan, CompareView, DatasourcesView, 
 export interface E2EState {
   view: ProjectView;
   calls: { cmd: string; args: unknown }[];
+  update?: { version: string; notes: string | null };
+  updateError?: string;
+  installError?: string;
   pick?: string | null;
   failNext?: string;
   /** Milliseconds the mocked project_open/project_create take, and an error they fail with. */
@@ -96,6 +99,14 @@ export function installMock() {
       throw msg;
     }
     switch (cmd) {
+      case 'plugin:app|version': return '0.1.1';
+      case 'update_check': if (state.updateError) throw state.updateError; return state.update ?? null;
+      case 'update_install': {
+        const ch = (args as { onProgress: { onmessage: (p: unknown) => void } }).onProgress;
+        ch.onmessage({ done: 5_000_000, total: 10_000_000, installing: false });
+        if (state.installError) return new Promise((_, fail) => setTimeout(() => fail(state.installError), 300));
+        return new Promise(() => {}); // the app restarts
+      }
       case 'plugin:dialog|open': return state.pick === undefined ? '/tmp/progetto' : state.pick;
       case 'export_diagram': { const a = args as { pngBase64: string | null; pdfBase64: string | null }; return `/tmp/export.${a.pngBase64 ? 'png' : a.pdfBase64 ? 'pdf' : 'svg'}`; }
       case 'diagram_html_export': return '/tmp/export.html';

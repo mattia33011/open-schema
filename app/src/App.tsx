@@ -5,6 +5,7 @@ import { core, errorText, onBackgroundError, onNotice, onReading, onReloaded, pi
 import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
 import { parseRecent, pushRecent } from './lib/recent';
 import { applyPatch, autoLayout, createOps, diagramFolders, diagramList, folderError, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, movedPath, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
+import { useUpdate } from './components/useUpdate';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
 import { Canvas } from './components/Canvas';
@@ -81,6 +82,7 @@ export default function App() {
   const savingTimer = useRef<number>(undefined);
   // The agent's panel: there when something runs in it or there are changes to review; what runs goes on while it is hidden.
   const [running, setRunning] = useState(false);
+  const update = useUpdate({ running });
   const [panelHidden, setPanelHidden] = useState(false);
   const [busy, setBusy] = useState(false);
   const [reviewKey, setReviewKey] = useState<string>();
@@ -543,7 +545,7 @@ export default function App() {
           onImport={() => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
           mode={mode} onMode={setMode}
           onOpenOther={openProject} onCloseProject={view ? closeProject : undefined}
-          theme={theme} onTheme={setTheme}
+          theme={theme} onTheme={setTheme} onUpdates={update.open}
           agentPanel={hasPanel ? (panelOn ? 'shown' : 'hidden') : undefined} onAgentPanel={() => setPanelHidden(panelOn)} agentBusy={busy || agentReading.size > 0} toReview={review.length}
           agents={agents} onAgentList={readAgents} onAgentStart={startAgent} onShell={() => startAgents([{ title: 'Shell', launch: null }])} onAgents={() => setAgentsOpen(true)}
           envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
@@ -638,6 +640,7 @@ export default function App() {
               <span className="mono faint sb-path" title={view.root}>{view.root}</span>
             </>
           ) : <><span className="faint">Nessun Progetto aperto</span><span className="spacer" /></>}
+          {update.badge}
         </footer>
 
         {ddl !== null && <DdlDialog script={ddl} onClose={() => setDdl(null)} />}
@@ -667,6 +670,7 @@ export default function App() {
           if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;
           return <DiffDialog id={env.datasource} onClose={close} />;
         })()}
+        {update.ui}
         {searching && view && <QuickSearch tables={view.tables} onPick={goTo} onClose={() => setSearching(false)} />}
       </div>
     </ReactFlowProvider>

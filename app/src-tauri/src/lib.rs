@@ -3,6 +3,7 @@
 
 mod datasource;
 mod terminal;
+mod update;
 
 use notify::{RecursiveMode, Watcher};
 use open_schema_cli::setup::{self, FileChange};
@@ -628,6 +629,7 @@ fn git_probe(url: String) -> Res<git::RemoteScan> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState::default())
         .manage(datasource::Pending::default())
         .setup(|app| {
@@ -701,7 +703,9 @@ pub fn run() {
             git_init,
             git_clone,
             git_probe,
-            clone_scan
+            clone_scan,
+            update::update_check,
+            update::update_install
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

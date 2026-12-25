@@ -61,7 +61,7 @@ test('a cancelled folder picker does nothing', async ({ page }) => {
   await boot(page, { pick: null });
   await page.getByRole('button', { name: /Apri Progetto/ }).click();
   await expect(page.getByText('Nessun Progetto aperto').first()).toBeVisible();
-  expect((await calls(page)).map((c) => c.cmd)).toEqual(['plugin:dialog|open']);
+  expect((await calls(page)).map((c) => c.cmd).filter((c) => !c.startsWith('plugin:app') && c !== 'update_check')).toEqual(['plugin:dialog|open']);
 });
 
 test('inspector edits become core operations', async ({ page }) => {
@@ -735,6 +735,47 @@ test('tables an agent is reading are outlined for a while', async ({ page }) => 
   await expect(page.locator('.topbar .agent-btn')).toHaveText('Agente'); // it runs in another terminal: the button still starts one here
   await expect(node('store.orders').getByText('In lettura')).toHaveCount(0);
   await expect(node('public.customer').getByText('In lettura')).toBeVisible();
+});
+
+test('the version is in the status bar; asked by hand, the check says there is nothing new or why it failed', async ({ page }) => {
+  await boot(page);
+  const badge = page.locator('.statusbar .ver');
+  await expect(badge).toHaveText('v0.1.1'); // before any Project is open
+  await expect(page.locator('.upd-toast')).toHaveCount(0);
+  await openProject(page);
+  await badge.click();
+  await expect(page.getByRole('dialog')).toContainText("Hai l'ultima versione: 0.1.1.");
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => { (window as unknown as { __OPEN_SCHEMA_E2E__: { updateError: string } }).__OPEN_SCHEMA_E2E__.updateError = 'Impossibile controllare: rete assente'; });
+  await viaMore(page, 'Controlla aggiornamenti');
+  await expect(page.getByRole('alert')).toHaveText('Impossibile controllare: rete assente');
+  await expect(page.getByRole('dialog')).toContainText('releases/latest');
+});
+
+test('a new version is announced at start, can wait, and installs with its progress', async ({ page }) => {
+  await boot(page, { update: { version: '0.2.0', notes: '- Novità di prova' }, installError: 'Aggiornamento non installato: firma non valida' });
+  const toast = page.locator('.upd-toast');
+  await expect(toast).toContainText('È disponibile la versione 0.2.0');
+  await toast.getByRole('button', { name: 'Più tardi' }).click();
+  await expect(toast).toHaveCount(0);
+  await openProject(page);
+  await page.getByRole('button', { name: 'Aggiorna alla 0.2.0' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Novità di prova');
+  await dialog.getByRole('button', { name: 'Aggiorna e riavvia' }).click();
+  await expect(dialog).toContainText('Scaricamento: 5,0 di 10,0 MB');
+  await page.keyboard.press('Escape'); // it goes on: not closed by mistake
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('alert')).toContainText('firma non valida');
+  await dialog.getByRole('button', { name: 'Chiudi' }).last().click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test('an update that cannot be looked for at start says nothing', async ({ page }) => {
+  await boot(page, { updateError: 'rete assente' });
+  await openProject(page);
+  await expect(page.locator('.statusbar .ver')).toHaveText('v0.1.1');
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('no agent panel without an agent or changes to review', async ({ page }) => {

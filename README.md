@@ -245,8 +245,15 @@ The app never rewrites a file it cannot parse: it reports the error and leaves t
 Installers for macOS, Windows and Linux are on the repository's Releases page. They are not signed with a
 developer certificate, so macOS and Windows warn at the first start: the release notes say how to go on.
 
-To release: set the version in `app/src-tauri/tauri.conf.json`, write `docs/release-notes.md`, push the tag
-`v<version>`. The *Release* workflow builds the installers into a draft release, to check and publish by hand.
+The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
+about you or your Project is sent) and offers to install it; *Controlla aggiornamenti…* in the "…" menu
+does the same on request. Only packages signed with the project's key are installed.
+
+To release: set the version in `app/src-tauri/tauri.conf.json`, `app/package.json` and the crates, write
+`docs/release-notes.md`, push the tag `v<version>`. The *Release* workflow builds the installers and the
+update manifest into a draft release, to check and publish by hand: the installed apps see it from then on.
+It needs the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without that
+key the installed apps can no longer be updated, so keep a copy of it.
 
 ## Build and run
 

@@ -1,6 +1,7 @@
 // Typed wrappers around the Tauri commands of src-tauri/src/lib.rs. All model logic lives in the
 // Rust core; the UI only sends operations and applies the returned patches.
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { ApplyResult, BaselineMeta, CompareChange, Conversion, Datasource, Plan, PlanOptions, SyncChoice, DbsImport, ImportApplied, NameStyle, Op, Placement, ProjectView, QName, Resolution, SourceDialect, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo, ReviewItem, Side } from './bindings';
@@ -32,6 +33,9 @@ export type Status = 'Ok' | 'Failed' | 'Skipped' | 'RolledBack';
 export interface StepOutcome { sql: string; item: string | null; status: Status; ms: number; rows: number | null; error: string | null; notices: string[] }
 export interface Outcome { steps: StepOutcome[]; ok: boolean; ms: number }
 export interface ApplyView { outcome: Outcome; log: string }
+/** src-tauri/src/update.rs (not generated). */
+export interface UpdateInfo { version: string; notes: string | null }
+export interface UpdateProgress { done: number; total: number | null; installing: boolean }
 export type TermEvent = { kind: 'data'; data: string } | { kind: 'exit' };
 
 export const core = {
@@ -41,6 +45,15 @@ export const core = {
   convert: (sql: string, dialect: SourceDialect | null, schema: string, style: NameStyle) => invoke<Conversion>('import_convert', { sql, dialect, schema, style }),
   importApply: (sql: string, resolutions: Record<string, Resolution>, placement: Placement | null) => invoke<ImportApplied>('import_apply', { sql, resolutions, placement }),
   close: () => invoke<void>('project_close'),
+  version: () => getVersion(),
+  /** The newer version of the app, or null. */
+  updateCheck: () => invoke<UpdateInfo | null>('update_check'),
+  /** Downloads, saves the Project, installs and restarts the app. */
+  updateInstall: (onProgress: (p: UpdateProgress) => void) => {
+    const ch = new Channel<UpdateProgress>();
+    ch.onmessage = onProgress;
+    return invoke<void>('update_install', { onProgress: ch });
+  },
   view: () => invoke<ProjectView | null>('project_view'),
   apply: (ops: Op[], key?: string) => invoke<ApplyResult>('model_apply', { ops, key: key ?? null }),
   undo: () => invoke<ApplyResult>('model_undo'),

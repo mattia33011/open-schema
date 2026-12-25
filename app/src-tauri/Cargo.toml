@@ -1,6 +1,6 @@
 [package]
 name = "open-schema"
-version = "0.1.0"
+version = "0.1.1"
 description = "Database modeling and schema sync"
 license = "Apache-2.0"
 repository = ""
@@ -28,9 +28,10 @@ base64 = "0.23.1"
 open-schema-core = { path = "../../crates/core" }
 portable-pty = "0.9.0"
 libc = "0.2"
-open-schema-cli = { version = "0.1.0", path = "../../crates/cli" }
+open-schema-cli = { version = "0.1.1", path = "../../crates/cli" }
 open-schema-pg = { path = "../../crates/pg" }
 tokio = { version = "1", features = ["sync"] }
+tauri-plugin-updater = "2"
 
 [dev-dependencies]
 tempfile = "3"
