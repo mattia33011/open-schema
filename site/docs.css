@@ -1,0 +1,43 @@
+/* The documentation: the colours and type of the site, set for reading. */
+html:not([lang=it]) .it, [lang=it] .en { display: none; }
+html:has(.docs) { scroll-behavior: auto; }
+.docs { background: var(--ground); font-size: 17px; line-height: 1.65; }
+.book { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 72px; align-items: start; padding-top: 28px; }
+.book nav { position: sticky; top: 90px; max-height: calc(100vh - 110px); overflow-y: auto; font-size: 16px; line-height: 1.35; }
+.book summary { display: none; }
+.book nav a { display: block; padding: 7px 14px; border-radius: 10px; color: var(--soft); text-decoration: none; }
+.book nav a:hover { color: var(--ink); background: rgba(217, 247, 241, .08); }
+.book nav [aria-current] { color: var(--ink); background: var(--deep); font-weight: 600; }
+.book main { max-width: 760px; padding-bottom: 140px; }
+.docs h1 { font-size: clamp(38px, 4.4vw, 58px); margin-bottom: 14px; }
+.docs h2 { font-size: 32px; line-height: 1.15; margin-bottom: 20px; }
+.docs section { margin-top: 72px; }
+.docs section p + p, .docs section :is(ul, .code, .table, blockquote) + *, .docs section p + :is(ul, .code, .table, blockquote) { margin-top: 18px; }
+.docs main ul { list-style: disc; padding-left: 20px; }
+.docs main li::marker { color: var(--teal); }
+.docs main li + li { margin-top: 14px; }
+.docs main a { color: #7FEBDC; }
+.docs main a:hover { color: var(--ink); }
+.docs :is(p, li, td, th, blockquote) code { padding: 2px 6px; border-radius: 6px; background: var(--deep); font: 500 .88em var(--mono); overflow-wrap: anywhere; }
+.code { position: relative; border-radius: 16px; background: var(--node); box-shadow: 0 0 0 1px var(--rule); }
+.docs pre { padding: 18px 22px; font: 500 14px/1.65 var(--mono); border-radius: 16px; scrollbar-color: #4C6669 transparent; }
+.code button { position: absolute; top: 9px; right: 9px; min-height: 36px; padding: 0 14px; border-radius: 99px; background: #21393B; font-size: 14px; font-weight: 600; }
+.code button:hover { background: #3A5457; }
+.code:has(button) pre { padding-top: 54px; }
+blockquote { margin: 0; padding: 18px 22px; border-radius: 16px; background: var(--deep); }
+.table { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 16px; }
+th, td { padding: 11px 16px 11px 0; border-bottom: 1px solid rgba(217, 247, 241, .2); text-align: left; vertical-align: top; }
+.note { color: #F5C35B; margin-bottom: 18px; }
+
+@media (max-width: 860px) {
+  .book { grid-template-columns: minmax(0, 1fr); gap: 28px; padding-top: 12px; }
+  .book nav { position: static; max-height: none; order: 0; }
+  .book details { border-radius: 16px; background: var(--deep); }
+  .book summary { display: block; padding: 14px 18px; font-weight: 600; cursor: pointer; }
+  .book summary::after { content: '+'; float: right; color: var(--teal); }
+  .book [open] summary::after { content: '−'; }
+  .book nav ol { padding: 0 6px 10px; }
+  .book nav a { padding: 11px 12px; }
+  .docs h2 { font-size: 28px; }
+}

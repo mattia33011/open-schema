@@ -3,7 +3,7 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: [site/**, .github/workflows/pages.yml]
+    paths: [site/**, README.md, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
@@ -22,10 +22,10 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Build the page
+      - name: Build the pages
         run: |
-          cd site && python3 build.py && mkdir ../out
-          cp -R index.html style.css app.js logo.svg fonts ./*.png ../out/
+          cd site && python3 build.py && python3 docs.py && mkdir ../out
+          cp -R index.html docs style.css docs.css app.js docs.js logo.svg fonts ./*.png ../out/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: out
