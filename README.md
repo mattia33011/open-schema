@@ -242,8 +242,19 @@ The app never rewrites a file it cannot parse: it reports the error and leaves t
 
 ## Install
 
-Installers for macOS, Windows and Linux are on the repository's Releases page. They are not signed with a
-developer certificate, so macOS and Windows warn at the first start: the release notes say how to go on.
+On macOS, in the Terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh
+```
+
+It downloads the latest release, checks that it is intact and puts OpenSchema in Applications; run it again
+to reinstall. The [script](install.sh) is short: read it first if you like.
+
+Installers for macOS, Windows and Linux are on the
+[Releases page](https://github.com/mattia33011/open-schema/releases/latest). They are not signed with a paid
+developer certificate, so macOS (for the `.dmg`) and Windows warn at the first start: the release notes say
+how to go on.
 
 The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
 about you or your Project is sent) and offers to install it; *Controlla aggiornamenti…* in the "…" menu
