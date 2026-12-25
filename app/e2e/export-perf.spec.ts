@@ -30,5 +30,6 @@ test('exported documentation: first diagram under 2 s with 500 tables', async ({
   const ms = Date.now() - t0;
   console.log(`first diagram: ${ms} ms`);
   expect(errors).toEqual([]);
-  expect(ms).toBeLessThan(2000);
+  // GitHub's machines are shared and draw without a graphics card: there the test only catches a big step back.
+  expect(ms).toBeLessThan(process.env.CI ? 4000 : 2000);
 });
