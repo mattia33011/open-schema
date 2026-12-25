@@ -80,6 +80,14 @@ EOF
   if ! command -v fusermount3 >/dev/null && ! command -v fusermount >/dev/null; then
     echo "It needs FUSE to start: install the package 'fuse3' of your distribution."
   fi
+  # The AppImage leaves these to the system, as they belong to the graphics driver. Desktops usually have them.
+  libs=$(PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null) || libs=
+  for lib in libEGL.so.1 libGLESv2.so.2; do
+    case $libs in
+      "" | *$lib*) ;;
+      *) echo "It needs $lib to start. On Debian and Ubuntu: sudo apt install libegl1 libgles2" ;;
+    esac
+  done
 }
 
 # Called on the last line, so that a script cut off while downloading does nothing.

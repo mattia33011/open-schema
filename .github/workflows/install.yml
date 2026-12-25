@@ -16,12 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # libegl1 and the Mesa drivers: every desktop has them, this server does not.
-      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick desktop-file-utils libegl1 libgl1-mesa-dri
+      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick desktop-file-utils
       - name: Install, then again over it
         run: |
-          sh < install.sh
-          sh < install.sh
+          # This server lacks the graphics libraries of a desktop: the script must say so.
+          sh < install.sh | tee out.txt
+          grep 'sudo apt install libegl1 libgles2' out.txt
+          sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
+          sh < install.sh | tee out.txt
+          if grep 'It needs' out.txt; then exit 1; fi
           desktop-file-validate ~/.local/share/applications/OpenSchema.desktop
           file ~/.local/share/icons/hicolor/256x256/apps/OpenSchema.png | grep PNG
       - name: Start the app from its menu entry
