@@ -4,6 +4,8 @@
 
 A visual database modeller that keeps your schema as plain, reviewable SQL in Git.
 
+**[See it at work on the website](https://mattia33011.github.io/open-schema/)**
+
 - **Schema as SQL.** Every table is a canonical PostgreSQL file (`schema/<schema>/<table>.sql`),
   readable and diff-friendly. Views, functions and anything the editor does not model are kept
   exactly as written.

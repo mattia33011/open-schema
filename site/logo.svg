@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="open-schema">
+  <rect width="64" height="64" rx="15" fill="#0A4A43"/>
+  <g transform="translate(6.4 6.4) scale(.8)">
+    <rect x="8" y="8" width="33" height="33" rx="9" fill="#2FD0BC"/>
+    <rect x="23" y="23" width="33" height="33" rx="9" fill="#D9F7F1"/>
+    <path d="M23 32a9 9 0 0 1 9-9h9v9a9 9 0 0 1-9 9h-9Z" fill="#0A4A43"/>
+  </g>
+</svg>
