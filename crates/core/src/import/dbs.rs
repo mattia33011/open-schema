@@ -122,7 +122,7 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
         match flat.get(..9) {
             Some(p) if p.eq_ignore_ascii_case("set role ") && !flat.contains(';') => owner = Some(flat[9..].trim().trim_matches('"').to_string()),
             _ if !pre.trim().contains('\n') => head.push(format!("-- @pre-script {flat}")),
-            _ => m.note(Level::Lost, q.to_string(), "pre-script su più righe non importato"),
+            _ => m.note(Level::Lost, q.to_string(), crate::lang::pick("pre-script su più righe non importato", "multi-line pre-script not imported")),
         }
     }
 
@@ -148,7 +148,7 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
             match o.strip_prefix("COLLATE ") {
                 Some(coll) => col.push_str(&format!(" COLLATE {}", quote_ident(coll.trim_matches('"')))),
                 None if o.is_empty() => {}
-                None => m.note(Level::Lost, format!("{q}.{name}"), format!("opzione di colonna non importata: {o}")),
+                None => m.note(Level::Lost, format!("{q}.{name}"), crate::tr!("opzione di colonna non importata: {o}", "column option not imported: {o}")),
             }
         }
         if let Some(id) = child_text(c, "identity") {
@@ -168,7 +168,7 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
             if !comment.is_empty() {
                 comment.push_str("\n\n");
             }
-            comment.push_str(&format!("Campi JSON: {}", fields.join(", ")));
+            comment.push_str(&crate::tr!("Campi JSON: {}", "JSON fields: {}", fields.join(", ")));
         }
         if !comment.is_empty() {
             comments.push(format!("COMMENT ON COLUMN {qn}.{} IS {};", quote_ident(name), literal(&comment)));
@@ -190,7 +190,7 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
         // DbSchema can hold the same index several times; Postgres cannot.
         let signature = format!("{} {} {}", attr(i, "unique"), index_cols(i), squash(attr(i, "options")));
         if let Some(prev) = names.get(attr(i, "name")) {
-            let msg = if *prev == signature { "indice duplicato nel modello, tenuto una volta" } else { "nome di indice già usato nello schema, indice non importato" };
+            let msg = if *prev == signature { crate::lang::pick("indice duplicato nel modello, tenuto una volta", "index duplicated in the model, kept once") } else { crate::lang::pick("nome di indice già usato nello schema, indice non importato", "index name already used in the schema, index not imported") };
             m.note(if *prev == signature { Level::Info } else { Level::Lost }, format!("{q} {}", attr(i, "name")), msg);
             continue;
         }
@@ -212,7 +212,7 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
                 let tail = if options.is_empty() { String::new() } else { format!(" {options}") };
                 after.push(format!("CREATE {unique}INDEX {name} ON {qn}{using} ({cols}){tail};"));
             }
-            other => m.note(Level::Lost, format!("{q} {}", attr(i, "name")), format!("indice {other} non convertibile in Postgres")),
+            other => m.note(Level::Lost, format!("{q} {}", attr(i, "name")), crate::tr!("indice {other} non convertibile in Postgres", "index {other} cannot be converted to Postgres")),
         }
     }
     for c in children(t, "constraint") {
@@ -231,13 +231,13 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
                 }
                 after.push(format!("ALTER TABLE {qn} ADD CONSTRAINT {name} EXCLUDE USING {method} ({}) {options};", body.trim()));
             }
-            other => m.note(Level::Lost, format!("{q} {}", attr(c, "name")), format!("vincolo {other} non importato")),
+            other => m.note(Level::Lost, format!("{q} {}", attr(c, "name")), crate::tr!("vincolo {other} non importato", "constraint {other} not imported")),
         }
     }
     let mut fk_names = BTreeSet::new();
     for fk in children(t, "fk") {
         if !fk_names.insert(attr(fk, "name")) {
-            m.note(Level::Info, format!("{q} {}", attr(fk, "name")), "FK duplicata nel modello, tenuta una volta");
+            m.note(Level::Info, format!("{q} {}", attr(fk, "name")), crate::lang::pick("FK duplicata nel modello, tenuta una volta", "FK duplicated in the model, kept once"));
             continue;
         }
         let target = QName::new(last_segment(attr(fk, "to_schema")), attr(fk, "to_table"));
@@ -273,10 +273,10 @@ fn table_sql(m: &mut DbsModel, schema: &str, t: Node, names: &mut BTreeMap<Strin
 fn accepts(chunk: &str, ok: impl Fn(&Item) -> bool) -> Result<(), String> {
     let (stmts, _) = parse_file(chunk)?;
     if stmts.is_empty() {
-        return Err("vuoto".into());
+        return Err(crate::lang::pick("vuoto", "empty").into());
     }
     match stmts.iter().find(|s| !ok(&s.item)) {
-        Some(s) => Err(format!("istruzione inattesa: {}", s.sql.lines().next().unwrap_or(""))),
+        Some(s) => Err(crate::tr!("istruzione inattesa: {}", "unexpected statement: {}", s.sql.lines().next().unwrap_or(""))),
         None => Ok(()),
     }
 }
@@ -292,10 +292,10 @@ fn only_on_table(chunk: &str, q: &QName) -> Result<(), String> {
             Some(NodeEnum::AlterTableStmt(a)) => a.relation.as_ref(),
             Some(NodeEnum::IndexStmt(i)) => i.relation.as_ref(),
             Some(NodeEnum::CommentStmt(_)) => continue,
-            _ => return Err("istruzione inattesa".into()),
+            _ => return Err(crate::lang::pick("istruzione inattesa", "unexpected statement").into()),
         };
         if rel.map(crate::sql::pg::qname).as_ref() != Some(q) {
-            return Err("istruzione su un'altra tabella".into());
+            return Err(crate::lang::pick("istruzione su un'altra tabella", "statement on another table").into());
         }
     }
     Ok(())
@@ -356,7 +356,7 @@ fn diagram(m: &mut DbsModel, taken: &mut BTreeSet<String>, folder: Option<&str>,
     for e in children(d, "entity") {
         match entity(e) {
             Some(en) => out.entities.push(en),
-            None => m.note(Level::Lost, format!("{name}: {}", attr(e, "name")), "entity senza posizione"),
+            None => m.note(Level::Lost, format!("{name}: {}", attr(e, "name")), crate::lang::pick("entity senza posizione", "entity without a position")),
         }
         for c in children(e, "callout") {
             match child_text(c, "comment").filter(|t| !t.trim().is_empty()) {
@@ -367,7 +367,7 @@ fn diagram(m: &mut DbsModel, taken: &mut BTreeSet<String>, folder: Option<&str>,
                     color: None,
                     attach: Some(format!("{}.{}", last_segment(attr(e, "schema")), attr(e, "name"))),
                 }),
-                None => m.note(Level::Info, format!("{name}: {}", attr(e, "name")), "callout senza testo non importato"),
+                None => m.note(Level::Info, format!("{name}: {}", attr(e, "name")), crate::lang::pick("callout senza testo non importato", "callout without text not imported")),
             }
         }
     }
@@ -401,19 +401,19 @@ fn diagram(m: &mut DbsModel, taken: &mut BTreeSet<String>, folder: Option<&str>,
 /// Reads a `.dbs` file's text.
 pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
     // roxmltree refuses DTDs by default, so no entity expansion (XXE, billion laughs).
-    let doc = Document::parse(xml).map_err(|e| format!(".dbs non leggibile: {e}"))?;
+    let doc = Document::parse(xml).map_err(|e| crate::tr!(".dbs non leggibile: {e}", ".dbs not readable: {e}"))?;
     let root = doc.root_element();
     if !root.has_tag_name("project") {
-        return Err(".dbs non valido: manca <project>".into());
+        return Err(crate::lang::pick(".dbs non valido: manca <project>", "invalid .dbs: <project> is missing").into());
     }
     let db = attr(root, "database");
     if !db.eq_ignore_ascii_case("postgresql") {
-        return Err(format!("Modello {db} non supportato: si importano solo modelli PostgreSQL"));
+        return Err(crate::tr!("Modello {db} non supportato: si importano solo modelli PostgreSQL", "Model {db} not supported: only PostgreSQL models can be imported"));
     }
     let mut m = DbsModel { name: attr(root, "name").to_string(), ..Default::default() };
     let catalogs: BTreeSet<&str> = children(root, "schema").filter_map(|s| s.attribute("catalogname")).collect();
     if catalogs.len() > 1 {
-        m.note(Level::Warning, "", format!("{} database nel modello: il Progetto li unisce in uno solo", catalogs.len()));
+        m.note(Level::Warning, "", crate::tr!("{} database nel modello: il Progetto li unisce in uno solo", "{} databases in the model: the Project merges them into one", catalogs.len()));
     }
 
     // Extensions first: objects they create (their functions, `pg_stat_statements` views) are not
@@ -435,13 +435,13 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
     }
     let provided_names: BTreeSet<String> = provided.iter().map(|(n, _)| n.clone()).collect();
     for (name, ext) in provided {
-        m.note(Level::Info, name, format!("creato dall'estensione {ext}, non importato"));
+        m.note(Level::Info, name, crate::tr!("creato dall'estensione {ext}, non importato", "created by the extension {ext}, not imported"));
     }
 
     for s in children(root, "schema") {
         let sname = attr(s, "name");
         if SYSTEM_SCHEMAS.contains(&sname) {
-            m.note(Level::Info, sname, "schema di sistema escluso");
+            m.note(Level::Info, sname, crate::lang::pick("schema di sistema escluso", "system schema left out"));
             continue;
         }
         let dir = format!("schema/{}", encode(sname));
@@ -459,7 +459,7 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
         if !chunk.is_empty() {
             match accepts(&chunk, |i| matches!(i, Item::Opaque { kind, .. } if kind == "schema" || kind == "sequence")) {
                 Ok(()) => m.add(format!("{dir}/_schema.sql"), chunk),
-                Err(e) => m.note(Level::Lost, sname, format!("schema o sequenze non importati: {e}")),
+                Err(e) => m.note(Level::Lost, sname, crate::tr!("schema o sequenze non importati: {e}", "schema or sequences not imported: {e}")),
             }
         }
 
@@ -478,7 +478,7 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
             let ok_chunk = accepts(&chunk, ok).and_then(|()| only_on_table(&chunk, &q));
             match ok_chunk {
                 Ok(()) => m.add(format!("{dir}/{}.sql", encode(&q.name)), chunk),
-                Err(e) => m.note(Level::Lost, q.to_string(), format!("tabella non importata: {e}\n{chunk}")),
+                Err(e) => m.note(Level::Lost, q.to_string(), crate::tr!("tabella non importata: {e}\n{chunk}", "table not imported: {e}\n{chunk}")),
             }
         }
 
@@ -487,7 +487,7 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
             let chunk = format!("{};", fill(&text, &q).trim().trim_end_matches(';'));
             match accepts(&chunk, |i| opaque_kind(i, kind)) {
                 Ok(()) => m.add(format!("{dir}/{folder}/{}.sql", encode(name)), chunk),
-                Err(e) => m.note(Level::Lost, q.to_string(), format!("{kind} non importato: {e}")),
+                Err(e) => m.note(Level::Lost, q.to_string(), crate::tr!("{kind} non importato: {e}", "{kind} not imported: {e}")),
             }
         };
         for v in children(s, "view").filter(|v| !provided_names.contains(&format!("{sname}.{}", attr(*v, "name")))) {
@@ -506,7 +506,7 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
             }
             match child_text(u, "udt_script") {
                 Some(text) => opaque(&mut m, "type", "types", attr(u, "name"), text),
-                None => m.note(Level::Info, format!("{sname}.{}", attr(u, "name")), "tipo senza script non importato"),
+                None => m.note(Level::Info, format!("{sname}.{}", attr(u, "name")), crate::lang::pick("tipo senza script non importato", "type without a script not imported")),
             }
         }
         for tr in children(s, "trigger") {
@@ -516,11 +516,11 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
             match accepts(&chunk, |i| opaque_kind(i, "trigger")) {
                 Ok(()) if tables.contains(table) => m.add(format!("{dir}/{}.sql", encode(table)), chunk),
                 Ok(()) => m.add(format!("{dir}/objects/trigger/{}.sql", encode(attr(tr, "name"))), chunk),
-                Err(e) => m.note(Level::Lost, format!("{q} {}", attr(tr, "name")), format!("trigger non importato: {e}")),
+                Err(e) => m.note(Level::Lost, format!("{q} {}", attr(tr, "name")), crate::tr!("trigger non importato: {e}", "trigger not imported: {e}")),
             }
         }
         for r in children(s, "rule") {
-            m.note(Level::Lost, format!("{sname}.{}", attr(r, "name")), "rule non importata");
+            m.note(Level::Lost, format!("{sname}.{}", attr(r, "name")), crate::lang::pick("rule non importata", "rule not imported"));
         }
     }
     if !m.extensions.is_empty() {
@@ -538,7 +538,7 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
         diagram(&mut m, &mut taken, None, l);
     }
     if let Some(c) = child_text(root, "comment").filter(|c| !c.trim().is_empty()) {
-        m.note(Level::Info, "", format!("commento del modello non importato: {}", c.trim()));
+        m.note(Level::Info, "", crate::tr!("commento del modello non importato: {}", "model comment not imported: {}", c.trim()));
     }
     Ok(m)
 }
@@ -561,7 +561,7 @@ pub fn import_dbs(xml: &str, root: &std::path::Path) -> Result<DbsImport, String
     if let Ok(entries) = std::fs::read_dir(root)
         && let Some(e) = entries.filter_map(Result::ok).find(|e| !e.file_name().to_string_lossy().starts_with('.'))
     {
-        return Err(format!("La cartella non è vuota ({}): scegli una cartella vuota", e.file_name().to_string_lossy()));
+        return Err(crate::tr!("La cartella non è vuota ({}): scegli una cartella vuota", "The folder is not empty ({}): choose an empty folder", e.file_name().to_string_lossy()));
     }
     crate::project::Project::create(root, if m.name.is_empty() { "progetto" } else { &m.name })?;
     for (path, content) in &m.files {

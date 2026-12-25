@@ -1,6 +1,7 @@
 // Pure helpers over the core types (bindings.ts). No state, no IPC: covered by unit tests.
 import dagre from '@dagrejs/dagre';
 import type { Area, Column, Diagram, Entity, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
+import { tr } from './lang';
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
 
@@ -57,10 +58,10 @@ export function applyPatch(view: ProjectView, patch: Patch, flags?: { can_undo: 
 
 /** Error message for a new identifier, or undefined when valid. `taken` = names in the same scope. */
 export function nameError(name: string, taken: string[]): string | undefined {
-  if (!name.trim()) return 'Il nome non può essere vuoto.';
-  if (name !== name.trim()) return 'Niente spazi all’inizio o alla fine.';
-  if (new TextEncoder().encode(name).length > 63) return 'Massimo 63 byte in PostgreSQL.';
-  if (taken.includes(name)) return 'Nome già usato.';
+  if (!name.trim()) return tr('Il nome non può essere vuoto.', 'The name cannot be empty.');
+  if (name !== name.trim()) return tr('Niente spazi all’inizio o alla fine.', 'No spaces at the start or at the end.');
+  if (new TextEncoder().encode(name).length > 63) return tr('Massimo 63 byte in PostgreSQL.', '63 bytes at most in PostgreSQL.');
+  if (taken.includes(name)) return tr('Nome già usato.', 'Name already used.');
   return undefined;
 }
 
@@ -78,7 +79,7 @@ export const column = (name: string, data_type: string, extra: Partial<Column> =
 
 /** A new table with an identity primary key, named `nuova_tabella[_N]`. */
 export function newTable(view: ProjectView, schema: string): Table {
-  const name = freeName('nuova_tabella', view.tables.filter((t) => t.name.schema === schema).map((t) => t.name.name));
+  const name = freeName(tr('nuova_tabella', 'new_table'), view.tables.filter((t) => t.name.schema === schema).map((t) => t.name.name));
   return {
     name: { schema, name },
     columns: [column('id', 'bigint', { not_null: true, identity: 'ByDefault' })],
@@ -107,7 +108,7 @@ export function placeOps(view: ProjectView, table: string, pos: { x: number; y: 
 
 /** Creates diagram `path`, keeping the tables where they are shown now (`except` is placed apart). */
 export function createOps(path: string, current?: Map<string, Pos>, except?: string): Op[] {
-  const ops: Op[] = [{ kind: 'Diagram', op: 'CreateDiagram', path, name: path === MAIN_DIAGRAM ? 'Tutte le tabelle' : 'Diagramma' }];
+  const ops: Op[] = [{ kind: 'Diagram', op: 'CreateDiagram', path, name: path === MAIN_DIAGRAM ? tr('Tutte le tabelle', 'All tables') : tr('Diagramma', 'Diagram') }];
   const entities = [...(current ?? new Map<string, Pos>())].filter(([k]) => k !== except).map(([ref, p]) => ({ ref, x: Math.round(p.x), y: Math.round(p.y) }));
   if (entities.length) ops.push({ kind: 'Diagram', op: 'AddEntities', path, entities });
   return ops;
@@ -123,7 +124,7 @@ export function diagramList(view: ProjectView): DiagramItem[] {
     .filter(([p]) => p !== MAIN_DIAGRAM)
     .map(([path, d]) => ({ path, name: d!.diagram, folder: path.slice('diagrams/'.length).split('/').slice(0, -1).join('/') }))
     .sort((a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name));
-  return [{ path: MAIN_DIAGRAM, name: 'Tutte le tabelle', folder: '' }, ...others];
+  return [{ path: MAIN_DIAGRAM, name: tr('Tutte le tabelle', 'All tables'), folder: '' }, ...others];
 }
 
 /** Tables a diagram shows: every table on the main one, its entities elsewhere. */
@@ -276,4 +277,4 @@ export function searchTables(tables: Table[], q: string, limit = 20): Hit[] {
 }
 
 /** A folder of diagrams: `a/b` with letters, digits and `- _ . %` in each part; empty = none. */
-export const folderError = (f: string): string | undefined => (f === '' || f.split('/').every((p) => /^[A-Za-z0-9._%-]+$/.test(p) && p !== '.' && p !== '..') ? undefined : 'Cartella non valida: usa lettere, numeri, - _ . e / tra le parti.');
+export const folderError = (f: string): string | undefined => (f === '' || f.split('/').every((p) => /^[A-Za-z0-9._%-]+$/.test(p) && p !== '.' && p !== '..') ? undefined : tr('Cartella non valida: usa lettere, numeri, - _ . e / tra le parti.', 'Invalid folder: use letters, digits, - _ . and / between the parts.'));

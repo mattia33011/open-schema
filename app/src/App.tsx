@@ -36,6 +36,7 @@ import { DiffDialog } from './components/DiffDialog';
 import { TableRowsDialog } from './components/TableRowsDialog';
 import { SchemaPickDialog } from './components/SchemaPickDialog';
 import { SyncChoiceDialog } from './components/SyncChoiceDialog';
+import { lang as currentLang, setLang, tr, useLang, type Lang } from './lib/lang';
 
 /** DDL from another dialect waiting to be imported: pasted on the canvas, or in the Importa dialog. */
 type Pending = { mode: 'canvas' | 'dialog'; source: string; at: Pos | null; dialect: SourceDialect | null; review: ReviewState | null };
@@ -52,6 +53,7 @@ const store = {
 const basename = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 export default function App() {
+  const lang = useLang();
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (store.get('theme') === 'light' ? 'light' : 'dark'));
   const [view, setView] = useState<ProjectView | null>(null);
   const [selected, setSelected] = useState<string>();
@@ -136,17 +138,17 @@ export default function App() {
   };
   // Opening a big Project takes a while: say so (cleared together with the new view, in one render).
   const [loading, setLoading] = useState<string>();
-  const tryOpen = async (f: () => Promise<ProjectView>, label = 'Apertura del Progetto…') => {
+  const tryOpen = async (f: () => Promise<ProjectView>, label = tr('Apertura del Progetto…', 'Opening the Project…')) => {
     setLoading(label);
     try { opened(await f()); } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
   };
-  const openProject = async () => { const p = await pickFolder('Apri Progetto'); if (p) await tryOpen(() => core.open(p)); };
+  const openProject = async () => { const p = await pickFolder(tr('Apri Progetto', 'Open Project')); if (p) await tryOpen(() => core.open(p)); };
   const importDbs = async () => {
-    const file = await pickFile('Modello DbSchema da importare', 'DbSchema', ['dbs']);
+    const file = await pickFile(tr('Modello DbSchema da importare', 'DbSchema model to import'), 'DbSchema', ['dbs']);
     if (!file) return;
-    const dir = await pickFolder('Cartella vuota per il nuovo Progetto');
+    const dir = await pickFolder(tr('Cartella vuota per il nuovo Progetto', 'Empty folder for the new Project'));
     if (!dir) return;
-    setLoading('Importazione del modello…');
+    setLoading(tr('Importazione del modello…', 'Importing the model…'));
     try {
       const r = await core.importDbs(file, dir);
       opened(await core.open(dir));
@@ -155,20 +157,20 @@ export default function App() {
   };
   // A fresh clone: open its Project; without one, offer the `.dbs` models it holds.
   const afterClone = async (root: string) => {
-    setLoading('Lettura del repository…');
+    setLoading(tr('Lettura del repository…', 'Reading the repository…'));
     try {
       const scan = await core.cloneScan(root);
       if (scan.project) {
         opened(await core.open(scan.project));
-        if (scan.projects.length > 1) setNotice(`Il repository contiene ${scan.projects.length} Progetti: aperto ${basename(scan.project)}`);
+        if (scan.projects.length > 1) setNotice(tr(`Il repository contiene ${scan.projects.length} Progetti: aperto ${basename(scan.project)}`, `The repository holds ${scan.projects.length} Projects: opened ${basename(scan.project)}`));
       } else if (scan.dbs.length) setCloned({ root, files: scan.dbs });
-      else setError('Il repository non contiene né un Progetto open-schema né file .dbs');
+      else setError(tr('Il repository non contiene né un Progetto open-schema né file .dbs', 'The repository holds neither an open-schema Project nor .dbs files'));
     } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
   };
   const importCloned = async (files: string[]) => {
     const { root } = cloned!;
     setCloned(null);
-    setLoading('Importazione dei modelli…');
+    setLoading(tr('Importazione dei modelli…', 'Importing the models…'));
     const failed: string[] = [];
     let first: { dir: string; report: DbsImport } | undefined;
     for (const { file, dir } of dbsProjects(root, files)) {
@@ -179,10 +181,10 @@ export default function App() {
     }
     try {
       if (first) { opened(await core.open(first.dir)); setImported(first.report); }
-      if (failed.length) setError(`Non importati: ${failed.join(' · ')}`);
+      if (failed.length) setError(tr(`Non importati: ${failed.join(' · ')}`, `Not imported: ${failed.join(' · ')}`));
     } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
   };
-  const createProject = async () => { const p = await pickFolder('Cartella del nuovo Progetto'); if (p) await tryOpen(() => core.create(p, basename(p)), 'Creazione del Progetto…'); };
+  const createProject = async () => { const p = await pickFolder(tr('Cartella del nuovo Progetto', 'Folder for the new Project')); if (p) await tryOpen(() => core.create(p, basename(p)), tr('Creazione del Progetto…', 'Creating the Project…')); };
 
   const done = (r: ApplyResult) => {
     setView((v) => (v ? applyPatch(v, r.patch, r) : v));
@@ -193,6 +195,13 @@ export default function App() {
   };
 
   /** Sends ops to the core; resolves to an error message (also shown), or undefined. */
+  // The core speaks the same language: the problems on screen are read again in the new one.
+  const changeLang = (l: Lang) => {
+    if (l === currentLang()) return;
+    setLang(l);
+    void core.setLanguage(l).then(() => (view ? core.view().then((v) => { if (v) setView(v); }) : undefined)).catch((e) => setError(errorText(e)));
+  };
+
   const apply = useCallback(async (ops: Op[], key?: string): Promise<string | undefined> => {
     try {
       done(await core.apply(ops, key));
@@ -213,9 +222,11 @@ export default function App() {
   const review = useMemo(() => view?.review ?? [], [view]);
   const git = useGit({ root: view?.root, reviewCount: review.length, onError: setError, onNotice: setNotice, onOpen: (p) => void afterClone(p) });
   const exportDocs = async () => {
-    try { const p = await core.exportDocs(); if (p) setNotice(`Documentazione esportata in ${p}`); } catch (e) { setError(errorText(e)); }
+    try { const p = await core.exportDocs(); if (p) setNotice(tr(`Documentazione esportata in ${p}`, `Documentation exported to ${p}`)); } catch (e) { setError(errorText(e)); }
   };
-  const groups = useMemo(() => reviewGroups(review), [review]);
+  // The labels are part of the groups: a new language makes them again.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const groups = useMemo(() => reviewGroups(review), [review, lang]);
   const marks = useMemo(() => reviewMarks(groups), [groups]);
   const hasPanel = running || review.length > 0, panelOn = hasPanel && !panelHidden;
   if (!hasPanel && panelHidden) setPanelHidden(false); // hidden once, not for the next agent or the next changes
@@ -275,7 +286,7 @@ export default function App() {
   const usagesOf = (key: string) => (usages?.key === key ? usages.list : undefined);
   /** Views, functions and triggers keep their text: after a rename or drop they must be fixed by hand. */
   const byHand = (key: string) => (usagesOf(key) ?? []).filter((u) => ['view', 'function', 'trigger'].includes(u.kind));
-  const handList = (list: Usage[]) => (list.length ? <><br /><br />Da aggiornare a mano: <span className="mono">{list.map((u) => u.object).join(', ')}</span>.</> : null);
+  const handList = (list: Usage[]) => (list.length ? <><br /><br />{tr('Da aggiornare a mano: ', 'To update by hand: ')}<span className="mono">{list.map((u) => u.object).join(', ')}</span>.</> : null);
 
   /** Renames (or moves to another schema). When views, functions or triggers use the table, the user
    * confirms first; the promise resolves once the answer is in (an error text when cancelled). */
@@ -292,10 +303,10 @@ export default function App() {
     return new Promise((resolve) => {
       let answered = false;
       setConfirm({
-        title: `Rinominare ${key} in ${dest}?`, confirmLabel: 'Rinomina',
-        body: <>Chiavi esterne, indici e diagrammi si aggiornano da soli; il nome precedente resta come <span className="mono">@prior</span>.{handList(hand)} Saranno segnalati come riferimenti da aggiornare.</>,
+        title: tr(`Rinominare ${key} in ${dest}?`, `Rename ${key} to ${dest}?`), confirmLabel: tr('Rinomina', 'Rename'),
+        body: <>{tr('Chiavi esterne, indici e diagrammi si aggiornano da soli; il nome precedente resta come ', 'Foreign keys, indexes and diagrams update by themselves; the previous name stays as ')}<span className="mono">@prior</span>.{handList(hand)}{tr(' Saranno segnalati come riferimenti da aggiornare.', ' They will be reported as references to update.')}</>,
         onConfirm: () => { answered = true; void go().then(resolve); },
-        onCancel: () => { if (!answered) resolve('Rinomina annullata'); },
+        onCancel: () => { if (!answered) resolve(tr('Rinomina annullata', 'Rename cancelled')); },
       });
     });
   };
@@ -303,8 +314,8 @@ export default function App() {
   const askDeleteTable = (key: string) => {
     const refs = tables.filter((t) => tkey(t) !== key && t.foreign_keys.some((f) => `${f.ref_table.schema}.${f.ref_table.name}` === key)).map(tkey);
     setConfirm({
-      title: `Eliminare ${key}?`, confirmLabel: 'Elimina tabella', danger: true,
-      body: <>Il file della tabella viene rimosso dal Progetto{refs.length ? <>, insieme alle chiavi esterne di <span className="mono">{refs.join(', ')}</span></> : ''}. Puoi annullare con Ctrl+Z.{handList(byHand(key))}</>,
+      title: tr(`Eliminare ${key}?`, `Delete ${key}?`), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
+      body: <>{tr('Il file della tabella viene rimosso dal Progetto', 'The table\'s file is removed from the Project')}{refs.length ? <>{tr(', insieme alle chiavi esterne di ', ', together with the foreign keys of ')}<span className="mono">{refs.join(', ')}</span></> : ''}{tr('. Puoi annullare con Ctrl+Z.', '. You can undo it with Ctrl+Z.')}{handList(byHand(key))}</>,
       onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key) }]))) setSelected(undefined); },
     });
   };
@@ -312,9 +323,9 @@ export default function App() {
   // Diagrams: create, rename (display name), delete; "Tutte le tabelle" is always there.
   const diagramNames = (except?: string) => diagramList(view!).filter((d) => d.path !== except).map((d) => d.name.toLowerCase());
   const newDiagram = (folder = '') => setPrompt({
-    title: 'Nuovo diagramma', label: 'Nome', confirmLabel: 'Crea', onClose: () => setPrompt(null),
+    title: tr('Nuovo diagramma', 'New diagram'), label: tr('Nome', 'Name'), confirmLabel: tr('Crea', 'Create'), onClose: () => setPrompt(null),
     folder: { initial: folder, options: diagramFolders(view!) },
-    check: (v) => (diagramNames().includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
+    check: (v) => (diagramNames().includes(v.trim().toLowerCase()) ? tr('Esiste già un diagramma con questo nome.', 'A diagram with this name already exists.') : undefined),
     onConfirm: async (name, dir) => {
       const path = newDiagramPath(view!, name, dir);
       if (!(await apply([{ kind: 'Diagram', op: 'CreateDiagram', path, name }]))) setCurrent(path);
@@ -322,16 +333,16 @@ export default function App() {
   });
   // A folder is only a path prefix: it appears with its first diagram.
   const newFolder = () => setPrompt({
-    title: 'Nuova cartella', label: 'Nome della cartella', confirmLabel: 'Continua', onClose: () => setPrompt(null),
-    check: (v) => folderError(v.trim()) ?? (diagramFolders(view!).includes(v.trim()) ? 'Esiste già una cartella con questo nome.' : undefined),
+    title: tr('Nuova cartella', 'New folder'), label: tr('Nome della cartella', 'Folder name'), confirmLabel: tr('Continua', 'Continue'), onClose: () => setPrompt(null),
+    check: (v) => folderError(v.trim()) ?? (diagramFolders(view!).includes(v.trim()) ? tr('Esiste già una cartella con questo nome.', 'A folder with this name already exists.') : undefined),
     // The dialog closes itself after this: the next one opens right after.
     onConfirm: (name) => { setTimeout(() => newDiagram(name.trim()), 0); },
   });
   // Rename and move share one dialog; a move keeps the file name, so only the folder changes.
   const renameDiagram = (path: string) => setPrompt({
-    title: 'Rinomina o sposta diagramma', label: 'Nome', initial: view!.diagrams[path]?.diagram ?? '', confirmLabel: 'Salva', onClose: () => setPrompt(null),
+    title: tr('Rinomina o sposta diagramma', 'Rename or move diagram'), label: tr('Nome', 'Name'), initial: view!.diagrams[path]?.diagram ?? '', confirmLabel: tr('Salva', 'Save'), onClose: () => setPrompt(null),
     folder: { initial: path.slice('diagrams/'.length).split('/').slice(0, -1).join('/'), options: diagramFolders(view!) },
-    check: (v) => (diagramNames(path).includes(v.trim().toLowerCase()) ? 'Esiste già un diagramma con questo nome.' : undefined),
+    check: (v) => (diagramNames(path).includes(v.trim().toLowerCase()) ? tr('Esiste già un diagramma con questo nome.', 'A diagram with this name already exists.') : undefined),
     onConfirm: async (name, dir) => {
       const to = movedPath(path, dir);
       if (!(await apply([{ kind: 'Diagram', op: 'RenameDiagram', path, name, new_path: to === path ? null : to }])) && current === path) setCurrent(to);
@@ -354,12 +365,12 @@ export default function App() {
     if (!failed && cur) setCurrent(cur.to);
   };
   const folderMenu = (folder: string, to: string | null) => (to === null
-    ? setPrompt({ title: 'Rinomina cartella', label: 'Nome della cartella', initial: folder, confirmLabel: 'Salva', onClose: () => setPrompt(null),
-      check: (v) => (/[\\:*?"<>|]|\.\./.test(v) ? 'Il nome contiene caratteri non validi.' : undefined), onConfirm: (name) => moveFolder(folder, name) })
+    ? setPrompt({ title: tr('Rinomina cartella', 'Rename folder'), label: tr('Nome della cartella', 'Folder name'), initial: folder, confirmLabel: tr('Salva', 'Save'), onClose: () => setPrompt(null),
+      check: (v) => (/[\\:*?"<>|]|\.\./.test(v) ? tr('Il nome contiene caratteri non validi.', 'The name contains characters that are not allowed.') : undefined), onConfirm: (name) => moveFolder(folder, name) })
     : void moveFolder(folder, to));
   const deleteDiagram = (path: string) => setConfirm({
-    title: `Eliminare il diagramma ${view!.diagrams[path]?.diagram ?? path}?`, confirmLabel: 'Elimina diagramma', danger: true,
-    body: <>Le tabelle restano nello Schema SQL: si perde solo la loro disposizione in questo diagramma. Puoi annullare con Ctrl+Z.</>,
+    title: tr(`Eliminare il diagramma ${view!.diagrams[path]?.diagram ?? path}?`, `Delete the diagram ${view!.diagrams[path]?.diagram ?? path}?`), confirmLabel: tr('Elimina diagramma', 'Delete diagram'), danger: true,
+    body: <>{tr('Le tabelle restano nello Schema SQL: si perde solo la loro disposizione in questo diagramma. Puoi annullare con Ctrl+Z.', 'The tables stay in the SQL Schema: only their layout in this diagram is lost. You can undo it with Ctrl+Z.')}</>,
     onConfirm: () => apply([{ kind: 'Diagram', op: 'DeleteDiagram', path }]),
   });
 
@@ -380,18 +391,18 @@ export default function App() {
     if ('error' in r) setError(r.error);
     else if (r.ops.length) void apply(r.ops);
   };
-  const diagramFileName = diagramPath === MAIN_DIAGRAM ? 'tutte-le-tabelle' : diagramPath.split('/').pop()!.replace(/\.yaml$/, '');
+  const diagramFileName = diagramPath === MAIN_DIAGRAM ? tr('tutte-le-tabelle', 'all-tables') : diagramPath.split('/').pop()!.replace(/\.yaml$/, '');
   const exportDiagramHtml = async () => {
     try {
       const path = await core.exportDiagramHtml(diagramPath, diagramFileName);
-      if (path) setNotice(`Esportato in ${path}`);
+      if (path) setNotice(tr(`Esportato in ${path}`, `Exported to ${path}`));
     } catch (e) { setError(errorText(e)); }
   };
   const exportDiagram = async (image: { png: string } | { svg: string } | { pdf: string }) => {
     const name = diagramFileName;
     try {
       const path = await core.exportDiagram(name, image);
-      if (path) setNotice(`Esportato in ${path}`);
+      if (path) setNotice(tr(`Esportato in ${path}`, `Exported to ${path}`));
     } catch (e) { setError(errorText(e)); }
   };
   const goTo = (h: Hit) => {
@@ -421,15 +432,15 @@ export default function App() {
   const analyzer = analyzers.find((a) => a.id === lastAgent) ?? analyzers[0];
   const analyze = (table?: string, id = analyzer?.id) => {
     const a = analyzers.find((x) => x.id === id);
-    if (!a) return setError('Nessun coding agent collegato e installato può avviare l’analisi: usa "Collega coding agent".');
+    if (!a) return setError(tr('Nessun coding agent collegato e installato può avviare l’analisi: usa "Collega coding agent".', 'No connected and installed coding agent can start the analysis: use "Connect coding agent".'));
     setLastAgent(a.id);
     store.set('lastAgent', a.id);
     const scope = table ? [table] : diagramPath === MAIN_DIAGRAM ? [] : shown.map(tkey);
     // An empty list means the whole Project: an empty diagram has nothing to analyze.
-    if (!table && diagramPath !== MAIN_DIAGRAM && !scope.length) return setError('Il diagramma è vuoto: aggiungi delle tabelle o analizza da "Tutte le tabelle".');
-    startAgents([{ title: `Analisi · ${a.name}`, launch: a.launch, analyze: scope }]);
+    if (!table && diagramPath !== MAIN_DIAGRAM && !scope.length) return setError(tr('Il diagramma è vuoto: aggiungi delle tabelle o analizza da "Tutte le tabelle".', 'The diagram is empty: add some tables, or analyze from "All tables".'));
+    startAgents([{ title: tr(`Analisi · ${a.name}`, `Analysis · ${a.name}`), launch: a.launch, analyze: scope }]);
   };
-  const analysis = agents.some((a) => a.linked) ? { label: diagramPath === MAIN_DIAGRAM ? 'Analizza il Progetto' : 'Analizza il diagramma', agents: analyzers, last: analyzer?.id, onStart: (id: string) => analyze(undefined, id) } : undefined;
+  const analysis = agents.some((a) => a.linked) ? { label: diagramPath === MAIN_DIAGRAM ? tr('Analizza il Progetto', 'Analyze the Project') : tr('Analizza il diagramma', 'Analyze the diagram'), agents: analyzers, last: analyzer?.id, onStart: (id: string) => analyze(undefined, id) } : undefined;
   const exporter = useRef<(kind: 'png' | 'svg' | 'pdf') => void>(null);
 
   const closeProject = async () => {
@@ -484,7 +495,7 @@ export default function App() {
       done(r.result);
       setPending(null);
       setError(undefined);
-      setNotice(r.skipped.length ? `Già nel Progetto, non importati: ${r.skipped.join(', ')}` : undefined);
+      setNotice(r.skipped.length ? tr(`Già nel Progetto, non importati: ${r.skipped.join(', ')}`, `Already in the Project, not imported: ${r.skipped.join(', ')}`) : undefined);
     } catch (e) { setError(errorText(e)); } finally { setImporting(false); }
   };
 
@@ -514,16 +525,16 @@ export default function App() {
 
   const exportItems: MenuItem[] = [
     ...(mode === 'diagram' ? [
-      { heading: 'Diagramma' },
-{ label: 'Immagine PNG', onClick: () => exporter.current?.('png') },
-      { label: 'Immagine SVG', onClick: () => exporter.current?.('svg') },
-      { label: 'Documento PDF', onClick: () => exporter.current?.('pdf') },
-      { label: 'Pagina HTML esplorabile', title: 'Il diagramma con zoom e spostamento, e sotto la documentazione delle sue tabelle', onClick: () => void exportDiagramHtml() },
+      { heading: tr('Diagramma', 'Diagram') },
+{ label: tr('Immagine PNG', 'PNG image'), onClick: () => exporter.current?.('png') },
+      { label: tr('Immagine SVG', 'SVG image'), onClick: () => exporter.current?.('svg') },
+      { label: tr('Documento PDF', 'PDF document'), onClick: () => exporter.current?.('pdf') },
+      { label: tr('Pagina HTML esplorabile', 'Explorable HTML page'), title: tr('Il diagramma con zoom e spostamento, e sotto la documentazione delle sue tabelle', 'The diagram with zoom and pan, and below it the documentation of its tables'), onClick: () => void exportDiagramHtml() },
       'sep' as const,
     ] : []),
-    { heading: 'Progetto' },
-    { label: 'Documentazione HTML', title: 'Un solo file HTML da aprire offline', onClick: () => void exportDocs() },
-    { label: 'DDL completo', title: 'Lo script .sql dell’intero schema', onClick: () => void showDdl() },
+    { heading: tr('Progetto', 'Project') },
+    { label: tr('Documentazione HTML', 'HTML documentation'), title: tr('Un solo file HTML da aprire offline', 'A single HTML file to open offline'), onClick: () => void exportDocs() },
+    { label: tr('DDL completo', 'Full DDL'), title: tr('Lo script .sql dell’intero schema', 'The .sql script of the whole schema'), onClick: () => void showDdl() },
   ];
   // Until it is resized, the Diagrammi section is as tall as its list (180 was the old fixed default, kept in saved sizes).
   const diagramRows = view ? diagramList(view) : [];
@@ -545,7 +556,7 @@ export default function App() {
           onImport={() => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
           mode={mode} onMode={setMode}
           onOpenOther={openProject} onCloseProject={view ? closeProject : undefined}
-          theme={theme} onTheme={setTheme} onUpdates={update.open}
+          theme={theme} onTheme={setTheme} lang={lang} onLang={changeLang} onUpdates={update.open}
           agentPanel={hasPanel ? (panelOn ? 'shown' : 'hidden') : undefined} onAgentPanel={() => setPanelHidden(panelOn)} agentBusy={busy || agentReading.size > 0} toReview={review.length}
           agents={agents} onAgentList={readAgents} onAgentStart={startAgent} onShell={() => startAgents([{ title: 'Shell', launch: null }])} onAgents={() => setAgentsOpen(true)}
           envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
@@ -562,14 +573,14 @@ export default function App() {
           ) : view ? (
             <>
               <Sidebar steps={[
-                { label: 'Crea il Progetto', done: true },
-                { label: 'Disegna il primo diagramma', done: Object.keys(view.diagrams).length > 0, go: () => newDiagram() },
-                { label: 'Collega un database', done: !!env?.datasource, go: () => setDsDialog('config') },
-                { label: 'Allinea modello e database', done: !!ds && Object.keys(ds.baselines).length > 0, go: env?.datasource ? () => setDsDialog('choose') : undefined },
+                { label: tr('Crea il Progetto', 'Create the Project'), done: true },
+                { label: tr('Disegna il primo diagramma', 'Draw the first diagram'), done: Object.keys(view.diagrams).length > 0, go: () => newDiagram() },
+                { label: tr('Collega un database', 'Connect a database'), done: !!env?.datasource, go: () => setDsDialog('config') },
+                { label: tr('Allinea modello e database', 'Align model and database'), done: !!ds && Object.keys(ds.baselines).length > 0, go: env?.datasource ? () => setDsDialog('choose') : undefined },
               ]} view={view} selected={selected} bad={bad} onSelect={setSelected} onAddTable={(s) => addTable(s)}
                 diagram={diagramPath} onDiagram={(p) => { setCurrent(p); setSelected(undefined); }} onNewDiagram={newDiagram} onMoveDiagram={(p, f) => void moveDiagram(p, f)} onMoveFolder={folderMenu} onNewFolder={newFolder} onRenameDiagram={renameDiagram} onDeleteDiagram={deleteDiagram}
                 diagramsHeight={diagramsHeight} onDiagramsHeight={resize('diagrams')} />
-              <Resizer edge="right" label="Larghezza della barra laterale" value={sizes.sidebar} min={170} max={600} onChange={resize('sidebar')} />
+              <Resizer edge="right" label={tr('Larghezza della barra laterale', 'Sidebar width')} value={sizes.sidebar} min={170} max={600} onChange={resize('sidebar')} />
               <Canvas tables={shown} layout={layout} bad={bad} review={marks} reading={agentReading} reviewAt={groups.find((g) => g.key === reviewKey)?.table}
                 reviewBar={groups.length > 0 && !pending && <ReviewBar groups={groups} at={reviewKey} onGo={(g) => showChange(g.key)} onAccept={(g) => void answer(g, 'Accept')} onReject={(g) => void answer(g, 'Reject')} />}
                 selected={selected} onSelect={setSelected}
@@ -577,13 +588,13 @@ export default function App() {
                 ghosts={ghosts} onDdl={pending?.mode === 'dialog' ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
                 diagram={diagram} path={diagramPath}
                 onDiagramOps={(ops, key) => apply([...(diagram ? [] : createOps(diagramPath, layout)), ...ops], key)}
-                onAskName={(title, initial, done) => setPrompt({ title, label: 'Nome', initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
+                onAskName={(title, initial, done) => setPrompt({ title, label: tr('Nome', 'Name'), initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
                 onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable} onReadData={readData}
                 onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table), name }])}
                 onAnalyze={analyzer ? analyze : undefined}
                 onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} exporter={exporter} focus={focus} onFocused={() => setFocus(undefined)} />
               {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending && !floating)) && (
-                <Resizer edge="left" label="Larghezza del pannello proprietà" value={sizes.inspector} min={340} max={big()} onChange={resize('inspector')} />
+                <Resizer edge="left" label={tr('Larghezza del pannello proprietà', 'Properties panel width')} value={sizes.inspector} min={340} max={big()} onChange={resize('inspector')} />
               )}
               {pending?.mode === 'canvas' && pending.review && (
                 <ImportPanel state={pending.review} conflicts={importConflicts} busy={importing || converting}
@@ -615,7 +626,7 @@ export default function App() {
               )}
             </>
           ) : (
-            <EmptyState onCreate={createProject} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
+            <EmptyState lang={lang} onLang={changeLang} onCreate={createProject} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
               recent={recents.map((path) => ({ path, name: basename(path) }))} onReopen={(p) => void tryOpen(() => core.open(p))} onForget={(p) => remember(recents.filter((x) => x !== p))} />
           )}
         </div>
@@ -625,21 +636,21 @@ export default function App() {
               onAccept={(targets) => void apply([{ kind: 'Review', op: 'Accept', targets }])} onReject={(targets) => void apply([{ kind: 'Review', op: 'Reject', targets }])} />} />
         )}
         {view && panelOn && (side === 'right'
-          ? <Resizer edge="left" className="side" label="Larghezza della colonna destra" value={sizes.side} min={340} max={big()} onChange={resize('side')} />
-          : <Resizer edge="top" className="term" label="Altezza del terminale" value={sizes.term} min={120} max={Math.round(window.innerHeight * 0.7)} onChange={resize('term')} />)}
+          ? <Resizer edge="left" className="side" label={tr('Larghezza della colonna destra', 'Right column width')} value={sizes.side} min={340} max={big()} onChange={resize('side')} />
+          : <Resizer edge="top" className="term" label={tr('Altezza del terminale', 'Terminal height')} value={sizes.term} min={120} max={Math.round(window.innerHeight * 0.7)} onChange={resize('term')} />)}
         </div>
         <footer className="statusbar">
           {view ? (
             <>
               {error && <span role="alert" style={{ color: 'var(--red)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '50%' }} title={error}>{error}</span>}
               {notice && !error && <span role="status" className="muted" title={notice} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '50%' }}>{notice}</span>}
-              {errors > 0 && <span style={{ color: 'var(--red)' }}>{errors} error{errors === 1 ? 'e' : 'i'}</span>}
-              {warnings > 0 && <span style={{ color: 'var(--yellow)' }}>{warnings} avvis{warnings === 1 ? 'o' : 'i'}</span>}
+              {errors > 0 && <span style={{ color: 'var(--red)' }}>{errors} {errors === 1 ? tr('errore', 'error') : tr('errori', 'errors')}</span>}
+              {warnings > 0 && <span style={{ color: 'var(--yellow)' }}>{warnings} {warnings === 1 ? tr('avviso', 'warning') : tr('avvisi', 'warnings')}</span>}
               <span className="spacer" />
-              <span className="mono">{tables.length} tabelle · {relations} relazioni · {view.objects.length} altri oggetti</span>
+              <span className="mono">{tables.length}{tr(' tabelle · ', ' tables · ')}{relations}{tr(' relazioni · ', ' relationships · ')}{view.objects.length}{tr(' altri oggetti', ' other objects')}</span>
               <span className="mono faint sb-path" title={view.root}>{view.root}</span>
             </>
-          ) : <><span className="faint">Nessun Progetto aperto</span><span className="spacer" /></>}
+          ) : <><span className="faint">{tr('Nessun Progetto aperto', 'No Project open')}</span><span className="spacer" /></>}
           {update.badge}
         </footer>
 
@@ -665,7 +676,7 @@ export default function App() {
         {dsDialog && dsDialog !== 'config' && view && env?.datasource && (() => {
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
           if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} onChoose={(w) => { setWay(w); setDsDialog('pick'); }} onClose={() => setDsDialog(undefined)} />;
-          if (dsDialog === 'pick') return <SchemaPickDialog id={env.datasource} title={way === 'sync' ? 'Importa nel Progetto dal database' : 'Importa nel database dal Progetto'} onPick={(s) => { setSchemas(s); setDsDialog(way); }} onClose={() => setDsDialog(undefined)} />;
+          if (dsDialog === 'pick') return <SchemaPickDialog id={env.datasource} title={way === 'sync' ? tr('Importa nel Progetto dal database', 'Import into the Project from the database') : tr('Importa nel database dal Progetto', 'Import into the database from the Project')} onPick={(s) => { setSchemas(s); setDsDialog(way); }} onClose={() => setDsDialog(undefined)} />;
           if (dsDialog === 'sync') return <SyncDialog id={env.datasource} schemas={schemas} project={view.name} onClose={close} onImported={done} />;
           if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;
           return <DiffDialog id={env.datasource} onClose={close} />;

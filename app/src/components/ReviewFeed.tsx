@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, GitCompareArrows } from 'lucide-react';
 import type { ReviewItem } from '../api/bindings';
 import { LineDiff } from './LineDiff';
 import { byTime, CHANGE_LABEL, originLabel, origins, targetLabel, timeLabel } from '../lib/review';
+import { tr } from '../lib/lang';
 
 /** The differences with a commit, read-only, each with its diff. */
 export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: string }) {
@@ -20,9 +21,9 @@ export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: strin
         <span className="count">{items.length}</span>
       </div>
       {all.length > 1 && (
-        <div className="feed-filter seg" role="tablist" aria-label="Origine">
+        <div className="feed-filter seg" role="tablist" aria-label={tr('Origine', 'Origin')}>
           {[undefined, ...all].map((o) => (
-            <button key={o ?? ''} role="tab" aria-selected={from === o} className={from === o ? 'on' : ''} onClick={() => setOnly(o)}>{o ?? 'Tutte'}</button>
+            <button key={o ?? ''} role="tab" aria-selected={from === o} className={from === o ? 'on' : ''} onClick={() => setOnly(o)}>{o ?? tr('Tutte', 'All')}</button>
           ))}
         </div>
       )}
@@ -34,7 +35,7 @@ export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: strin
           return (
             <li key={key} className={`feed-item ${i.change.toLowerCase()}`}>
               <div className="feed-row">
-                <button className="icon-btn sm" aria-expanded={shown} aria-label={`Differenze di ${label}`} onClick={() => setOpen(shown ? undefined : key)}>
+                <button className="icon-btn sm" aria-expanded={shown} aria-label={tr(`Differenze di ${label}`, `Differences in ${label}`)} onClick={() => setOpen(shown ? undefined : key)}>
                   {shown ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 </button>
                 <div className="feed-main">
@@ -42,7 +43,7 @@ export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: strin
                   <div className="faint feed-meta">
                     {timeLabel(i) && <span>{timeLabel(i)}</span>}
                     <span className={i.mark?.from.startsWith('mcp:') ? 'origin ai' : 'origin'}>{originLabel(i)}</span>
-                    <span className={`tag ${i.change.toLowerCase()}`}>{CHANGE_LABEL[i.change]}</span>
+                    <span className={`tag ${i.change.toLowerCase()}`}>{CHANGE_LABEL()[i.change]}</span>
                   </div>
                 </div>
               </div>

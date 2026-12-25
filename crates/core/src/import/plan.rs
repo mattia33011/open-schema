@@ -99,7 +99,7 @@ fn rename_index(definition: &str, name: &str) -> Result<String, String> {
                 ix.access_method.clear();
             }
         }
-        _ => return Err(format!("indice non valido: {definition}")),
+        _ => return Err(crate::tr!("indice non valido: {definition}", "invalid index: {definition}")),
     }
     pg_query::deparse(&parsed.protobuf, pg_query::DeparseOptions::default()).map_err(|e| e.to_string())
 }

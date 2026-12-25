@@ -10,7 +10,7 @@ pub const TEMPLATE_BUILT: bool = option_env!("OPEN_SCHEMA_TEMPLATE_BUILT").is_so
 /// The HTML file for a Project.
 pub fn html(p: &Project) -> Result<String, String> {
     if !TEMPLATE_BUILT {
-        return Err("Questa build non include il template della documentazione (npm run build:export in app/)".into());
+        return Err(open_schema_core::lang::pick("Questa build non include il template della documentazione (npm run build:export in app/)", "This build does not include the documentation template (npm run build:export in app/)").into());
     }
     export::render(TEMPLATE, &export::doc(p))
 }
@@ -18,7 +18,7 @@ pub fn html(p: &Project) -> Result<String, String> {
 /// The HTML file for one diagram (explorable) with the documentation of its tables.
 pub fn html_of_diagram(p: &Project, path: &str) -> Result<String, String> {
     if !TEMPLATE_BUILT {
-        return Err("Questa build non include il template della documentazione (npm run build:export in app/)".into());
+        return Err(open_schema_core::lang::pick("Questa build non include il template della documentazione (npm run build:export in app/)", "This build does not include the documentation template (npm run build:export in app/)").into());
     }
     export::render(TEMPLATE, &export::doc_of_diagram(p, path)?)
 }

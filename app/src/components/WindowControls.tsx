@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
+import { tr } from '../lib/lang';
 
 /** In Tauri; in the browser tests only when a test asks for them (`windowControls`), to measure the top bar with them. */
 const inTauri = () => '__TAURI_INTERNALS__' in window && (!('__OPEN_SCHEMA_E2E__' in window) || !!(window as unknown as { __OPEN_SCHEMA_E2E__: { windowControls?: boolean } }).__OPEN_SCHEMA_E2E__.windowControls);
@@ -21,11 +22,11 @@ export function WindowControls() {
   const win = getCurrentWindow();
   return (
     <div className="win-controls">
-      <button className="win-btn" aria-label="Riduci a icona" onClick={() => win.minimize()}><Minus size={15} /></button>
-      <button className="win-btn" aria-label={maximized ? 'Ripristina' : 'Massimizza'} onClick={() => win.toggleMaximize()}>
+      <button className="win-btn" aria-label={tr('Riduci a icona', 'Minimize')} onClick={() => win.minimize()}><Minus size={15} /></button>
+      <button className="win-btn" aria-label={maximized ? tr('Ripristina', 'Restore') : tr('Massimizza', 'Maximize')} onClick={() => win.toggleMaximize()}>
         {maximized ? <Copy size={12} style={{ transform: 'scaleX(-1)' }} /> : <Square size={12} />}
       </button>
-      <button className="win-btn close" aria-label="Chiudi" onClick={() => win.close()}><X size={16} /></button>
+      <button className="win-btn close" aria-label={tr('Chiudi', 'Close')} onClick={() => win.close()}><X size={16} /></button>
     </div>
   );
 }

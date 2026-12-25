@@ -28,12 +28,12 @@ impl Targets {
         }
         let map: BTreeMap<String, String> = serde_norway::from_str(text).map_err(|e| format!("{TARGETS}: {e}"))?;
         if let Some(id) = map.values().find(|id| !valid_id(id)) {
-            return Err(format!("{TARGETS}: id di datasource non valido: {id:?}"));
+            return Err(crate::tr!("{TARGETS}: id di datasource non valido: {id:?}", "{TARGETS}: invalid datasource id: {id:?}"));
         }
         // One environment per datasource: otherwise which protection applies would be ambiguous.
         let mut seen = std::collections::BTreeSet::new();
         if let Some(id) = map.values().find(|id| !seen.insert(*id)) {
-            return Err(format!("{TARGETS}: il datasource {id} è collegato a più ambienti"));
+            return Err(crate::tr!("{TARGETS}: il datasource {id} è collegato a più ambienti", "{TARGETS}: the datasource {id} is connected to more than one environment"));
         }
         Ok(Self(map))
     }
@@ -86,7 +86,7 @@ pub fn protected(config: &Config, targets: &Targets, id: &str) -> bool {
 
 fn ignore_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_id(id) {
-        return Err(format!("Id di datasource non valido: {id:?}"));
+        return Err(crate::tr!("Id di datasource non valido: {id:?}", "Invalid datasource id: {id:?}"));
     }
     Ok(root.join(".open-schema/ignore").join(format!("{id}.yaml")))
 }

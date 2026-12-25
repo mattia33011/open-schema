@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy } from 'lucide-react';
 import type { ApplyResult, PlanOptions } from '../api/bindings';
 import { core, errorText, type ApplyView, type CompareView, type PlanView } from '../api/core';
-import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, planSelection, scriptLines, STATUS_IT, type Pick } from '../lib/datasource';
+import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, planSelection, scriptLines, STATUS_LABEL, type Pick } from '../lib/datasource';
 import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
 import { Dialog, Sql, Steps } from './ui';
+import { tr } from '../lib/lang';
 
-const OPTIONS: [keyof PlanOptions, string][] = [['single_transaction', 'Esegui in un’unica transazione'], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', 'Vincoli NOT VALID + VALIDATE']];
+const OPTIONS = (): [keyof PlanOptions, string][] => [['single_transaction', tr('Esegui in un’unica transazione', 'Run in a single transaction')], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', tr('Vincoli NOT VALID + VALIDATE', 'NOT VALID constraints + VALIDATE')]];
 
 /** Applica (SPEC §5.5, screens 03 and 03b): choose, read the DDL script, confirm, run, see the outcome. */
 export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id: string; schemas: string[]; onClose: () => void; onImported: (r: ApplyResult) => void; onNotice: (m: string) => void }) {
@@ -74,21 +75,21 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
     try { setResult(await core.applyRun(pv!.token, cv!.protected ? typed : null, danger.length > 0 && confirmedFor === dkey)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const save = async (name: string, text: string) => {
-    try { const p = await core.saveText(name, text); if (p) onNotice(`Salvato in ${p}`); } catch (e) { setError(errorText(e)); }
+    try { const p = await core.saveText(name, text); if (p) onNotice(tr(`Salvato in ${p}`, `Saved to ${p}`)); } catch (e) { setError(errorText(e)); }
   };
 
   if (result && cv) {
     const o = result.outcome;
     return (
-      <Dialog width={780} title={o.ok ? `Script applicato a ${cv.database}` : `Esecuzione non riuscita su ${cv.database}`} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
-        footer={<><button className="btn" onClick={() => void save(`${cv.database}.log`, result.log)}>Scarica log</button><span className="spacer" /><button className="btn primary" onClick={onClose}>Chiudi</button></>}>
+      <Dialog width={780} title={o.ok ? tr(`Script applicato a ${cv.database}`, `Script applied to ${cv.database}`) : tr(`Esecuzione non riuscita su ${cv.database}`, `Run failed on ${cv.database}`)} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
+        footer={<><button className="btn" onClick={() => void save(`${cv.database}.log`, result.log)}>{tr('Scarica log', 'Download log')}</button><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Chiudi', 'Close')}</button></>}>
         <div className="dlg-body" style={{ padding: 0 }}>
           {o.steps.map((s, i) => (
             <div key={i} className="out-row" data-status={s.status}>
               <div className="sync-row">
-                <span className={`tag ${s.status === 'Ok' ? 'added' : s.status === 'Failed' ? 'removed' : 'yellow'}`}>{STATUS_IT[s.status]}</span>
+                <span className={`tag ${s.status === 'Ok' ? 'added' : s.status === 'Failed' ? 'removed' : 'yellow'}`}>{STATUS_LABEL()[s.status]}</span>
                 <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.sql.split('\n')[0]}</span>
-                <span className="meta mono">{s.rows !== null && `${s.rows.toLocaleString('it-IT')} righe · `}{duration(s.ms)}</span>
+                <span className="meta mono">{s.rows !== null && tr(`${s.rows.toLocaleString('it-IT')} righe · `, `${s.rows.toLocaleString('en-US')} rows · `)}{duration(s.ms)}</span>
               </div>
               {s.notices.map((n) => <div key={n} className="muted mono">{n}</div>)}
               {s.error && <div className="field-err" role="alert">{s.error}</div>}
@@ -100,31 +101,31 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
   }
 
   return (
-    <Dialog width={1120} title="Applica al database" onClose={onClose}
+    <Dialog width={1120} title={tr('Applica al database', 'Apply to the database')} onClose={onClose}
       sub={cv && <>{cv.name} · <span className="mono">{cv.database}</span> {cv.env && <span className={`env ${cv.protected ? 'prod' : 'dev'}`}>{cv.env}</span>}
-        <Steps labels={['Direzione', 'Scegli le modifiche', 'Esegui']} current={1} route={<>Progetto → {cv.database}</>} /></>}
+        <Steps labels={[tr('Direzione', 'Direction'), tr('Scegli le modifiche', 'Choose the changes'), tr('Esegui', 'Run')]} current={1} route={<>{tr('Progetto → ', 'Project → ')}{cv.database}</>} /></>}
       footer={<>
         {cv?.protected && <label className="row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-          <span>Ambiente protetto. Digita <b className="mono">{cv.database}</b> per confermare</span>
-          <input className="input mono" style={{ width: 160 }} aria-label={`Digita ${cv.database} per confermare`} value={typed} onChange={(e) => setTyped(e.target.value)} />
+          <span>{tr('Ambiente protetto. Digita ', 'Protected environment. Type ')}<b className="mono">{cv.database}</b>{tr(' per confermare', ' to confirm')}</span>
+          <input className="input mono" style={{ width: 160 }} aria-label={tr(`Digita ${cv.database} per confermare`, `Type ${cv.database} to confirm`)} value={typed} onChange={(e) => setTyped(e.target.value)} />
         </label>}
         <span className="spacer" />
-        <button className="btn" onClick={onClose}>Annulla</button>
-        <button className="btn primary danger" disabled={!ok} onClick={run}>Esegui</button>
+        <button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button>
+        <button className="btn primary danger" disabled={!ok} onClick={run}>{tr('Esegui', 'Run')}</button>
       </>}>
-      {!cv && !error && <div className="dlg-body muted" role="status">Leggo il database…</div>}
+      {!cv && !error && <div className="dlg-body muted" role="status">{tr('Leggo il database…', 'Reading the database…')}</div>}
       {error && <div className="banner red" role="alert">{error}</div>}
-      {cv?.read_only && <div className="banner red" role="status"><AlertTriangle size={14} />Datasource in sola lettura: l’esecuzione è disabilitata. Puoi comunque copiare o esportare lo script.</div>}
-      {cv?.protected && cv.uncommitted.length > 0 && <div className="banner" role="status"><AlertTriangle size={14} />File del Progetto con modifiche non committate: {cv.uncommitted.join(', ')}.</div>}
+      {cv?.read_only && <div className="banner red" role="status"><AlertTriangle size={14} />{tr('Datasource in sola lettura: l’esecuzione è disabilitata. Puoi comunque copiare o esportare lo script.', 'Read-only datasource: running is disabled. You can still copy or export the script.')}</div>}
+      {cv?.protected && cv.uncommitted.length > 0 && <div className="banner" role="status"><AlertTriangle size={14} />{tr('File del Progetto con modifiche non committate: ', 'Project files with uncommitted changes: ')}{cv.uncommitted.join(', ')}.</div>}
       {cv?.warnings.map((w) => <div key={w} className="banner" role="status"><AlertTriangle size={14} />{w}</div>)}
       {danger.length > 0 && (
         <div className="banner-red" role="alert">
           <AlertTriangle size={16} style={{ flex: 'none', color: 'var(--red)' }} />
           <div>
-            <b>{danger.length} {danger.length === 1 ? 'operazione distruttiva' : 'operazioni distruttive'}</b>
+            <b>{danger.length} {danger.length === 1 ? tr('operazione distruttiva', 'destructive operation') : tr('operazioni distruttive', 'destructive operations')}</b>
             {danger.map((s) => <div key={s.sql}><span className="mono">{s.sql.split('\n')[0]}</span>{s.note && <span className="muted"> · {s.note}</span>}</div>)}
             <label className="row" style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 }}>
-              <input type="checkbox" className="check" checked={confirmedFor === dkey} onChange={(e) => setConfirmedFor(e.target.checked ? dkey : '')} />Confermo le operazioni distruttive
+              <input type="checkbox" className="check" checked={confirmedFor === dkey} onChange={(e) => setConfirmedFor(e.target.checked ? dkey : '')} />{tr('Confermo le operazioni distruttive', 'I confirm the destructive operations')}
             </label>
           </div>
         </div>
@@ -132,7 +133,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
       {cv && (
         <div className="apply-grid">
           <div>
-            {!list.length && !clashes.length && <div className="muted" style={{ padding: '8px 0' }}>Niente da applicare: il database coincide col Progetto.</div>}
+            {!list.length && !clashes.length && <div className="muted" style={{ padding: '8px 0' }}>{tr('Niente da applicare: il database coincide col Progetto.', 'Nothing to apply: the database matches the Project.')}</div>}
             {bySchema(list).map((sc) => {
               const ids = sc.changes.filter((c) => !c.blocked).map((c) => c.id);
               const picked = ids.filter((i) => selected.has(i)).length;
@@ -153,14 +154,14 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
               );
             })}
             {clashes.length > 0 && (
-              <section aria-label="Conflitti">
-                <div className="group-h">Conflitti</div>
+              <section aria-label={tr('Conflitti', 'Conflicts')}>
+                <div className="group-h">{tr('Conflitti', 'Conflicts')}</div>
                 {clashes.map((c) => (
                   <div key={c.id} className="item">
                     <ChangeRow c={c} s="project" reason={c.blocked} />
-                    <div className="seg" role="group" aria-label={`Scelta per ${label(c)}`} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
-                      <button disabled={busy} onClick={() => void take(c.id)}>Prendi il DB</button>
-                      {([['project', 'Tieni il Progetto'], ['skip', 'Ignora per ora']] as const).map(([p, text]) => {
+                    <div className="seg" role="group" aria-label={tr(`Scelta per ${label(c)}`, `Choice for ${label(c)}`)} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
+                      <button disabled={busy} onClick={() => void take(c.id)}>{tr('Prendi il DB', 'Take the DB')}</button>
+                      {([['project', tr('Tieni il Progetto', 'Keep the Project')], ['skip', tr('Ignora per ora', 'Ignore for now')]] as const).map(([p, text]) => {
                         const on = (picks[c.id] ?? 'skip') === p;
                         return <button key={p} className={on ? 'on' : ''} aria-pressed={on} disabled={!!c.blocked && p === 'project'} onClick={() => setPicks({ ...picks, [c.id]: p })}>{text}</button>;
                       })}
@@ -170,28 +171,28 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
               </section>
             )}
             {pv && pv.plan.excluded.length > 0 && (
-              <section aria-label="Escluse dal piano">
-                <div className="group-h">Escluse dal piano</div>
+              <section aria-label={tr('Escluse dal piano', 'Left out of the plan')}>
+                <div className="group-h">{tr('Escluse dal piano', 'Left out of the plan')}</div>
                 {pv.plan.excluded.map(([item, why]) => <div key={item} className="sync-row"><span className="mono">{item}</span><span className="muted">{why}</span></div>)}
               </section>
             )}
           </div>
           <div>
             <div className="sync-row" style={{ marginBottom: 6 }}>
-              <span className="group-h" style={{ margin: 0 }}>Script DDL · PostgreSQL {cv.version}</span>
+              <span className="group-h" style={{ margin: 0 }}>{tr('Script DDL · PostgreSQL ', 'DDL script · PostgreSQL ')}{cv.version}</span>
               <span className="spacer" />
-              <button className="btn sm" disabled={!pv} onClick={() => navigator.clipboard.writeText(pv!.script).then(() => setCopied(true), () => setError('Copia non riuscita'))}><Copy size={13} />{copied ? 'Copiato' : 'Copia SQL'}</button>
-              <button className="btn sm" disabled={!pv} onClick={() => void save(`${cv.database}.sql`, pv!.script)}>Esporta .sql</button>
+              <button className="btn sm" disabled={!pv} onClick={() => navigator.clipboard.writeText(pv!.script).then(() => setCopied(true), () => setError(tr('Copia non riuscita', 'Copy failed')))}><Copy size={13} />{copied ? tr('Copiato', 'Copied') : tr('Copia SQL', 'Copy SQL')}</button>
+              <button className="btn sm" disabled={!pv} onClick={() => void save(`${cv.database}.sql`, pv!.script)}>{tr('Esporta .sql', 'Export .sql')}</button>
             </div>
-            <div className="code" role="region" aria-label="Script DDL" tabIndex={0}>
+            <div className="code" role="region" aria-label={tr('Script DDL', 'DDL script')} tabIndex={0}>
               {pv ? scriptLines(pv.script).map((l) => <div key={l.n} className={`ln${l.mark ? ` ${l.mark}` : ''}`}><span className="no">{l.n}</span><Sql text={l.text} /></div>) : <span className="faint" style={{ padding: '0 14px' }}>…</span>}
             </div>
           </div>
         </div>
       )}
       {cv && (
-        <div className="sync-row" style={{ padding: '10px 20px' }} role="group" aria-label="Opzioni">
-          {OPTIONS.map(([k, text]) => (
+        <div className="sync-row" style={{ padding: '10px 20px' }} role="group" aria-label={tr('Opzioni', 'Options')}>
+          {OPTIONS().map(([k, text]) => (
             <label key={k} className="row" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
               <input type="checkbox" className="check" checked={options[k]} onChange={(e) => setOptions({ ...options, [k]: e.target.checked })} />{text}
             </label>

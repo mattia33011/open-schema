@@ -31,19 +31,19 @@ fn io(e: impl std::fmt::Display) -> (i32, String) {
 
 /// The migrations folder inside the Project: relative, no `..`, no symlink on the way.
 fn flyway_dir(p: &Project) -> R<PathBuf> {
-    let bad = |m: &str| (2, format!("flyway.dir non valido ({m}): serve una cartella relativa dentro il Progetto"));
+    let bad = |m: &str| (2, open_schema_core::tr!("flyway.dir non valido ({m}): serve una cartella relativa dentro il Progetto", "invalid flyway.dir ({m}): a relative folder inside the Project is needed"));
     let rel = match p.config.other.get("flyway") {
         None => "migrations",
-        Some(v) => v.get("dir").and_then(|d| d.as_str()).ok_or_else(|| bad("atteso flyway: { dir: <cartella> }"))?,
+        Some(v) => v.get("dir").and_then(|d| d.as_str()).ok_or_else(|| bad(open_schema_core::lang::pick("atteso flyway: { dir: <cartella> }", "expected flyway: { dir: <folder> }")))?,
     };
     if rel.is_empty() || Path::new(rel).components().any(|c| !matches!(c, Component::Normal(_))) {
-        return Err(bad("percorso assoluto, vuoto o con .."));
+        return Err(bad(open_schema_core::lang::pick("percorso assoluto, vuoto o con ..", "absolute or empty path, or with ..")));
     }
     let mut at = p.root.clone();
     for c in Path::new(rel).components() {
         at.push(c);
         match std::fs::symlink_metadata(&at) {
-            Ok(m) if m.is_symlink() || !m.is_dir() => return Err(bad("collegamento simbolico o non cartella")),
+            Ok(m) if m.is_symlink() || !m.is_dir() => return Err(bad(open_schema_core::lang::pick("collegamento simbolico o non cartella", "symbolic link or not a folder"))),
             _ => {}
         }
     }
@@ -74,7 +74,7 @@ fn head_sha(root: &Path) -> String {
 
 /// The database of an environment as the old side, read exactly like `plan --env`.
 fn env_schema(project: &Project, name: &str, env: &(dyn Fn(&str) -> Option<String> + Sync)) -> R<Schema> {
-    let path = datasources_path(env).ok_or((3, "Cartella di configurazione dell'utente non trovata".to_string()))?;
+    let path = datasources_path(env).ok_or((3, open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found").to_string()))?;
     let all = Datasources::load(&path).map_err(|e| (3, e))?;
     let target = by_env(project, &all, name).map_err(|e| (2, e))?;
     let keyring = OsKeyring;
@@ -98,7 +98,7 @@ pub fn ours(dir: &Path, name: &str) -> bool {
 /// files are restored from memory) and the folder is as before.
 pub fn write_all(dir: &Path, files: &[File], stale: &[String]) -> R<()> {
     if let Some(f) = files.iter().find(|f| f.name.len() > 200 || f.name.contains(['/', '\\', '\0'])) {
-        return Err((3, format!("Nome di file non valido: {:?}", f.name)));
+        return Err((3, open_schema_core::tr!("Nome di file non valido: {:?}", "Invalid file name: {:?}", f.name)));
     }
     std::fs::create_dir_all(dir).map_err(io)?;
     let saved = |n: &str| (dir.join(n), std::fs::read(dir.join(n)).ok());
@@ -148,16 +148,16 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     let names = listing(&dir);
     let vs = versioned(&names);
     if a.baseline && !vs.is_empty() && !a.force {
-        return Err((1, "La cartella ha già migrazioni: usa --force per una nuova baseline".into()));
+        return Err((1, open_schema_core::lang::pick("La cartella ha già migrazioni: usa --force per una nuova baseline", "The folder already has migrations: use --force for a new baseline").into()));
     }
     let g = git::info(root);
     if g.repo && !g.changed.is_empty() {
-        return Err((1, "Committa le modifiche del Progetto prima di generare la migrazione".into()));
+        return Err((1, open_schema_core::lang::pick("Committa le modifiche del Progetto prima di generare la migrazione", "Commit the Project's changes before generating the migration").into()));
     }
     if g.repo {
         let hidden = git::ignored(root).map_err(|e| (3, e))?;
         if !hidden.is_empty() {
-            return Err((1, format!("File del Progetto ignorati da Git (il commit non li contiene): {}", hidden.iter().take(3).cloned().collect::<Vec<_>>().join(", "))));
+            return Err((1, open_schema_core::tr!("File del Progetto ignorati da Git (il commit non li contiene): {}", "Project files ignored by Git (the commit does not contain them): {}", hidden.iter().take(3).cloned().collect::<Vec<_>>().join(", "))));
         }
     }
     let to_rev = if g.repo { head_sha(root) } else { String::new() };
@@ -172,7 +172,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         Some(env_schema(&project, e, env)?)
     } else {
         let last = vs.iter().filter_map(|n| version_ts(n).map(|t| (t, *n))).max().and_then(|(_, n)| std::fs::read_to_string(dir.join(n)).ok()).and_then(|t| flyway::parse_from(&t));
-        let rev = last.ok_or((2, "Nessuna migrazione di partenza: usa --baseline, --from <rif> o --from-env <ambiente>".to_string()))?;
+        let rev = last.ok_or((2, open_schema_core::lang::pick("Nessuna migrazione di partenza: usa --baseline, --from <rif> o --from-env <ambiente>", "No migration to start from: use --baseline, --from <ref> or --from-env <environment>").to_string()))?;
         let s = git::state_at(root, Some(&rev)).map_err(|e| (2, e))?;
         old_rev = rev;
         Some(Schema { tables: s.tables, opaque: s.opaque, ..Schema::default() })
@@ -186,11 +186,11 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         None => flyway::baseline(current, &ts, &to_rev),
         Some(o) => match flyway::incremental(current, o, &ts, &desc, &to_rev, a.allow_destructive) {
             Ok(f) => f,
-            Err(list) => return Err((1, format!("Migrazione non generabile:\n{}", list.join("\n")))),
+            Err(list) => return Err((1, open_schema_core::tr!("Migrazione non generabile:\n{}", "The migration cannot be generated:\n{}", list.join("\n")))),
         },
     };
     if files.is_empty() {
-        writeln!(out, "Nessuna modifica.").map_err(io)?;
+        writeln!(out, "{}", open_schema_core::tr!("Nessuna modifica.", "No changes.")).map_err(io)?;
         return Ok(0);
     }
     let wanted = flyway::repeatable_files(current);
@@ -207,13 +207,13 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
             writeln!(out, "Base: {old_rev}").map_err(io)?;
         }
         for w in &written {
-            writeln!(out, "scritto {w}").map_err(io)?;
+            writeln!(out, "{}", open_schema_core::tr!("scritto {w}", "written {w}")).map_err(io)?;
         }
         for d in &deleted {
-            writeln!(out, "eliminato {d}").map_err(io)?;
+            writeln!(out, "{}", open_schema_core::tr!("eliminato {d}", "deleted {d}")).map_err(io)?;
         }
         if to_rev.is_empty() {
-            writeln!(out, "Nota: nessun commit Git, l'origine non è registrata: la prossima volta usa --from o --from-env").map_err(io)?;
+            writeln!(out, "{}", open_schema_core::tr!("Nota: nessun commit Git, l'origine non è registrata: la prossima volta usa --from o --from-env", "Note: no Git commit, the origin is not recorded: next time use --from or --from-env")).map_err(io)?;
         }
     }
     Ok(0)

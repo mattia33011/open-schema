@@ -50,7 +50,7 @@ fn qname(s: &str) -> QName {
 }
 
 fn page<T>(items: Vec<T>, cursor: Option<&str>, limit: Option<u32>) -> Result<(Vec<T>, usize, Option<String>), String> {
-    let start: usize = cursor.map(|c| c.parse().map_err(|_| format!("cursor non valido: {c}"))).transpose()?.unwrap_or(0);
+    let start: usize = cursor.map(|c| c.parse().map_err(|_| open_schema_core::tr!("cursor non valido: {c}", "invalid cursor: {c}"))).transpose()?.unwrap_or(0);
     let limit = limit.map_or(DEFAULT_LIMIT, |l| (l as usize).clamp(1, MAX_LIMIT));
     let total = items.len();
     let end = start.saturating_add(limit).min(total);
@@ -331,10 +331,10 @@ impl Server {
     async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::connect::Conn, open_schema_pg::flow::Compared), String> {
         let project = Project::open(&self.root)?;
         let vars = |k: &str| std::env::var(k).ok();
-        let all = open_schema_core::datasource::Datasources::load(&open_schema_core::datasource::datasources_path(&vars).ok_or("Cartella di configurazione dell'utente non trovata")?)?;
+        let all = open_schema_core::datasource::Datasources::load(&open_schema_core::datasource::datasources_path(&vars).ok_or(open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found"))?)?;
         let target = open_schema_pg::flow::by_env(&project, &all, env)?;
         if !target.ds.ai_access {
-            return Err(format!("Il datasource dell'ambiente {env} non consente l'accesso agli agent (ai_access: false). Solo l'utente può abilitarlo."));
+            return Err(open_schema_core::tr!("Il datasource dell'ambiente {env} non consente l'accesso agli agent (ai_access: false). Solo l'utente può abilitarlo.", "The datasource of the environment {env} does not allow access to agents (ai_access: false). Only the user can enable it."));
         }
         let keyring = open_schema_pg::secret::OsKeyring;
         let secrets = open_schema_pg::secret::Secrets { keyring: &keyring, pgpass: open_schema_pg::secret::pgpass_path(&vars), env: &vars };
@@ -355,7 +355,7 @@ impl Server {
         // All or nothing on disk too: a save skips files changed meanwhile and writes the rest.
         let changed = s.project.changed_on_disk();
         if !changed.is_empty() {
-            return Err(format!("Modificati nel frattempo da altri: {}. Nessuna modifica scritta: riprova", changed.join(", ")));
+            return Err(open_schema_core::tr!("Modificati nel frattempo da altri: {}. Nessuna modifica scritta: riprova", "Changed by others in the meantime: {}. Nothing was written: try again", changed.join(", ")));
         }
         let report = s.save()?;
         let mut changed: Vec<String> = patch.tables.iter().map(|t| t.name.to_string()).chain(patch.removed_tables.iter().map(QName::to_string)).collect();
@@ -387,11 +387,11 @@ fn sql_ops(schema: &Schema, sql: &str) -> Result<Vec<Op>, String> {
         return Err(i.message.clone());
     }
     if let Some(q) = parsed.tables.keys().find(|q| schema.tables.contains_key(*q)) {
-        return Err(format!("{q} esiste già: cambiala con le altre operazioni o con SetTableSql"));
+        return Err(open_schema_core::tr!("{q} esiste già: cambiala con le altre operazioni o con SetTableSql", "{q} already exists: change it with the other operations or with SetTableSql"));
     }
     let p = plan(schema, sql, &BTreeMap::new(), None)?;
     if !p.skipped.is_empty() {
-        return Err(format!("già presenti nel Progetto: {}", p.skipped.join(", ")));
+        return Err(open_schema_core::tr!("già presenti nel Progetto: {}", "already in the Project: {}", p.skipped.join(", ")));
     }
     Ok(p.ops)
 }
@@ -400,10 +400,10 @@ fn edit_ops(schema: &Schema, ops: Vec<Value>) -> Result<Vec<Op>, String> {
     let mut out = vec![];
     for (i, v) in ops.into_iter().enumerate() {
         if v.get("op").and_then(Value::as_str) == Some("Sql") {
-            let SqlOp::Sql { sql } = serde_json::from_value(v).map_err(|e| format!("operazione {i}: {e}"))?;
-            out.extend(sql_ops(schema, &sql).map_err(|e| format!("operazione {i}: {e}"))?);
+            let SqlOp::Sql { sql } = serde_json::from_value(v).map_err(|e| open_schema_core::tr!("operazione {i}: {e}", "operation {i}: {e}"))?;
+            out.extend(sql_ops(schema, &sql).map_err(|e| open_schema_core::tr!("operazione {i}: {e}", "operation {i}: {e}"))?);
         } else {
-            out.push(Op::Model(serde_json::from_value(v).map_err(|e| format!("operazione {i}: {e}"))?));
+            out.push(Op::Model(serde_json::from_value(v).map_err(|e| open_schema_core::tr!("operazione {i}: {e}", "operation {i}: {e}"))?));
         }
     }
     Ok(out)
@@ -466,7 +466,7 @@ impl Server {
         let s = self.open()?;
         let needle = p.query.to_lowercase();
         if needle.trim().is_empty() {
-            return Err("query vuota".into());
+            return Err(open_schema_core::lang::pick("query vuota", "empty query").into());
         }
         let has = |x: &str| x.to_lowercase().contains(&needle);
         let mut hits = vec![];
@@ -492,7 +492,7 @@ impl Server {
         let s = self.open()?;
         let q = qname(&p.table);
         if !s.project.schema.tables.contains_key(&q) {
-            return Err(format!("Tabella {q} inesistente"));
+            return Err(open_schema_core::tr!("Tabella {q} inesistente", "Table {q} does not exist"));
         }
         self.reading([&q]);
         Ok(Json(Usages { usages: usages(&s.project.schema, &s.project.diagrams, &q, p.column.as_deref()) }))
@@ -514,14 +514,14 @@ impl Server {
     pub async fn ddl(&self, Parameters(p): Parameters<DdlParams>) -> Result<Json<Ddl>, String> {
         let dialect = p.dialect.unwrap_or_else(|| "postgres".into());
         if dialect != "postgres" {
-            return Err(format!("dialetto {dialect} non ancora supportato: per ora solo postgres"));
+            return Err(open_schema_core::tr!("dialetto {dialect} non ancora supportato: per ora solo postgres", "dialect {dialect} not supported yet: only postgres for now"));
         }
         let s = self.open()?;
         let schema = &s.project.schema;
         let sql = match p.tables {
             None => open_schema_core::ddl::full_script(schema).join("\n\n") + "\n",
             Some(names) => {
-                let tables = names.iter().map(|n| schema.tables.get(&qname(n)).ok_or_else(|| format!("Tabella {} inesistente", qname(n)))).collect::<Result<Vec<_>, _>>()?;
+                let tables = names.iter().map(|n| schema.tables.get(&qname(n)).ok_or_else(|| open_schema_core::tr!("Tabella {} inesistente", "Table {} does not exist", qname(n)))).collect::<Result<Vec<_>, _>>()?;
                 self.reading(tables.iter().map(|t| &t.name));
                 tables.into_iter().map(write_table).collect::<Vec<_>>().join("\n")
             }
@@ -533,7 +533,7 @@ impl Server {
     pub async fn compatibility(&self, Parameters(p): Parameters<DialectParams>) -> Result<Json<Compatibility>, String> {
         match p.dialect.as_str() {
             "postgres" => Ok(Json(Compatibility { dialect: p.dialect, compatible: true, notes: vec![] })),
-            d => Err(format!("dialetto {d} non ancora supportato: per ora solo postgres")),
+            d => Err(open_schema_core::tr!("dialetto {d} non ancora supportato: per ora solo postgres", "dialect {d} not supported yet: only postgres for now")),
         }
     }
 

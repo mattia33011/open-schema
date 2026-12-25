@@ -48,31 +48,37 @@ pub trait Keyring: Send + Sync {
     fn delete(&self, id: &str) -> Result<(), String>;
 }
 
-const NO_KEYRING: &str = "Portachiavi del sistema non disponibile: usa ~/.pgpass o la variabile OPEN_SCHEMA_PASSWORD_<ID>";
+fn no_keyring() -> String {
+    open_schema_core::lang::pick(
+        "Portachiavi del sistema non disponibile: usa ~/.pgpass o la variabile OPEN_SCHEMA_PASSWORD_<ID>",
+        "System keychain not available: use ~/.pgpass or the variable OPEN_SCHEMA_PASSWORD_<ID>",
+    )
+    .into()
+}
 
 /// The OS keyring (Keychain, Credential Manager, Secret Service), service `open-schema`, user = datasource id.
 pub struct OsKeyring;
 
 impl Keyring for OsKeyring {
     fn get(&self, id: &str) -> Result<Option<String>, String> {
-        let e = keyring::Entry::new(SERVICE, id).map_err(|_| NO_KEYRING.to_string())?;
+        let e = keyring::Entry::new(SERVICE, id).map_err(|_| no_keyring())?;
         match e.get_password() {
             Ok(p) => Ok(Some(p)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err(NO_KEYRING.into()),
+            Err(_) => Err(no_keyring()),
         }
     }
 
     fn set(&self, id: &str, password: &str) -> Result<(), String> {
-        let e = keyring::Entry::new(SERVICE, id).map_err(|_| NO_KEYRING.to_string())?;
-        e.set_password(password).map_err(|_| NO_KEYRING.to_string())
+        let e = keyring::Entry::new(SERVICE, id).map_err(|_| no_keyring())?;
+        e.set_password(password).map_err(|_| no_keyring())
     }
 
     fn delete(&self, id: &str) -> Result<(), String> {
-        let e = keyring::Entry::new(SERVICE, id).map_err(|_| NO_KEYRING.to_string())?;
+        let e = keyring::Entry::new(SERVICE, id).map_err(|_| no_keyring())?;
         match e.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(_) => Err(NO_KEYRING.into()),
+            Err(_) => Err(no_keyring()),
         }
     }
 }
@@ -139,7 +145,7 @@ pub(crate) mod tests {
     impl Keyring for FakeKeyring {
         fn get(&self, id: &str) -> Result<Option<String>, String> {
             if self.1 {
-                return Err(NO_KEYRING.into());
+                return Err(no_keyring());
             }
             Ok(self.0.lock().unwrap().get(id).cloned())
         }

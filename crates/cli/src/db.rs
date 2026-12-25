@@ -53,28 +53,28 @@ fn sign(c: &Change) -> &'static str {
 
 fn side(s: Side) -> &'static str {
     match s {
-        Side::Project => "Progetto",
+        Side::Project => open_schema_core::lang::pick("Progetto", "Project"),
         Side::Db => "database",
         Side::Conflict => "CONFLITTO",
-        Side::TwoWay => "da allineare",
+        Side::TwoWay => open_schema_core::lang::pick("da allineare", "to align"),
     }
 }
 
 fn print_changes(out: &mut dyn Write, c: &Compared) -> std::io::Result<()> {
-    writeln!(out, "{} ({}, PostgreSQL {}): {} differenze", c.target.ds.label(), c.database, c.version, c.cmp.changes.len())?;
+    writeln!(out, "{}", open_schema_core::tr!("{} ({}, PostgreSQL {}): {} differenze", "{} ({}, PostgreSQL {}): {} differences", c.target.ds.label(), c.database, c.version, c.cmp.changes.len()))?;
     for w in &c.warnings {
-        writeln!(out, "avviso: {w}")?;
+        writeln!(out, "{}", open_schema_core::tr!("avviso: {w}", "warning: {w}"))?;
     }
     for ch in &c.cmp.changes {
-        let rename = ch.rename.as_ref().map(|r| format!(" (rename da {}{})", r.from, if r.proposed { "?" } else { "" })).unwrap_or_default();
+        let rename = ch.rename.as_ref().map(|r| open_schema_core::tr!(" (rename da {}{})", " (renamed from {}{})", r.from, if r.proposed { "?" } else { "" })).unwrap_or_default();
         writeln!(out, "{:<4} {:<12} {}{rename}", sign(ch), side(ch.side), ch.id)?;
     }
     Ok(())
 }
 
 pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<String> + Sync), out: &mut dyn Write) -> R {
-    let env_name = a.env.ok_or((2, format!("{cmd} vuole --env <ambiente>")))?;
-    let path = datasources_path(env).ok_or((3, "Cartella di configurazione dell'utente non trovata".to_string()))?;
+    let env_name = a.env.ok_or((2, open_schema_core::tr!("{cmd} vuole --env <ambiente>", "{cmd} needs --env <environment>")))?;
+    let path = datasources_path(env).ok_or((3, open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found").to_string()))?;
     let all = Datasources::load(&path).map_err(|e| (3, e))?;
     let project = Project::open(root).map_err(|e| (3, e))?;
     let target = by_env(&project, &all, env_name).map_err(|e| (2, e))?;
@@ -85,7 +85,7 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
         let (mut conn, mut c) = run_compare(&project, target, &secrets).await.map_err(|e| (3, e))?;
         let dirty = uncommitted(root);
         if c.target.protected && !dirty.is_empty() && matches!(cmd, "plan" | "apply") {
-            c.warnings.push(format!("Modifiche non committate nel Progetto: {}", dirty.join(", ")));
+            c.warnings.push(open_schema_core::tr!("Modifiche non committate nel Progetto: {}", "Uncommitted changes in the Project: {}", dirty.join(", ")));
         }
         match cmd {
             "diff" => {
@@ -106,27 +106,27 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
             _ => {
                 let p = build_plan(&mut conn, &project, &c, &default_apply(&c.cmp), &a.options).await.map_err(|e| (3, e))?;
                 if p.steps.is_empty() {
-                    writeln!(out, "Niente da applicare").map_err(io)?;
+                    writeln!(out, "{}", open_schema_core::tr!("Niente da applicare", "Nothing to apply")).map_err(io)?;
                     return Ok(0);
                 }
                 let destructive: Vec<&str> = p.steps.iter().filter(|s| s.destructive).map(|s| s.sql.as_str()).collect();
                 if !destructive.is_empty() && !a.allow_destructive {
-                    return Err((2, format!("Il piano contiene operazioni distruttive (usa --allow-destructive):\n{}", destructive.join("\n"))));
+                    return Err((2, open_schema_core::tr!("Il piano contiene operazioni distruttive (usa --allow-destructive):\n{}", "The plan has destructive operations (use --allow-destructive):\n{}", destructive.join("\n"))));
                 }
                 let confirm = match (a.confirm, c.target.protected) {
                     (Some(x), _) => Some(x.to_string()),
                     (None, false) => None,
                     (None, true) if std::io::stdin().is_terminal() => {
-                        eprint!("Ambiente protetto: scrivi il nome del database ({}) per confermare: ", c.database);
+                        eprint!("{}", open_schema_core::tr!("Ambiente protetto: scrivi il nome del database ({}) per confermare: ", "Protected environment: type the database name ({}) to confirm: ", c.database));
                         let mut line = String::new();
                         std::io::stdin().lock().read_line(&mut line).map_err(io)?;
                         Some(line.trim().to_string())
                     }
-                    (None, true) => return Err((2, format!("Ambiente protetto: serve --confirm {}", c.database))),
+                    (None, true) => return Err((2, open_schema_core::tr!("Ambiente protetto: serve --confirm {}", "Protected environment: --confirm {} is needed", c.database))),
                 };
                 check_apply(&c.target.ds, c.target.protected, &c.database, confirm.as_deref()).map_err(|e| (2, e))?;
                 for w in &c.warnings {
-                    writeln!(out, "avviso: {w}").map_err(io)?;
+                    writeln!(out, "{}", open_schema_core::tr!("avviso: {w}", "warning: {w}")).map_err(io)?;
                 }
                 let o = run_apply(&mut conn, &project, &c, &p, &a.options, confirm.as_deref()).await.map_err(|e| (3, e))?;
                 if a.json {
@@ -145,10 +145,10 @@ fn print_plan(out: &mut dyn Write, c: &Compared, p: &Plan, o: &PlanOptions, json
         return writeln!(out, "{}", serde_json::json!({ "database": c.database, "warnings": c.warnings, "plan": p, "script": script(p, &c.database, o) }));
     }
     for w in &c.warnings {
-        writeln!(out, "-- avviso: {w}")?;
+        writeln!(out, "{}", open_schema_core::tr!("-- avviso: {w}", "-- warning: {w}"))?;
     }
     for (id, why) in &p.excluded {
-        writeln!(out, "-- escluso {id}: {why}")?;
+        writeln!(out, "{}", open_schema_core::tr!("-- escluso {id}: {why}", "-- left out {id}: {why}"))?;
     }
     write!(out, "{}", script(p, &format!("→ {} (PostgreSQL {})", c.database, c.version), o))
 }
@@ -163,19 +163,19 @@ fn sync(project: Project, c: &Compared, json: bool, out: &mut dyn Write) -> R {
         s.apply(ops.into_iter().map(Op::Model).collect(), None).map_err(|e| (3, e))?;
         let report = s.save().map_err(|e| (3, e))?;
         if !report.conflicts.is_empty() {
-            return Err((3, format!("File modificati nel frattempo, non sovrascritti: {}", report.conflicts.join(", "))));
+            return Err((3, open_schema_core::tr!("File modificati nel frattempo, non sovrascritti: {}", "Files changed in the meantime, not overwritten: {}", report.conflicts.join(", "))));
         }
     }
     finish_sync(&s.project, c, &choice).map_err(|e| (3, e))?;
     if json {
         writeln!(out, "{}", serde_json::json!({ "imported": choice.import, "conflicts": conflicts })).map_err(io)?;
     } else {
-        writeln!(out, "Importate {} modifiche da {}", choice.import.len(), c.database).map_err(io)?;
+        writeln!(out, "{}", open_schema_core::tr!("Importate {} modifiche da {}", "Imported {} changes from {}", choice.import.len(), c.database)).map_err(io)?;
         for id in &choice.import {
             writeln!(out, "  {id}").map_err(io)?;
         }
         for id in &conflicts {
-            writeln!(out, "conflitto non importato: {id}").map_err(io)?;
+            writeln!(out, "{}", open_schema_core::tr!("conflitto non importato: {id}", "conflict not imported: {id}")).map_err(io)?;
         }
     }
     Ok(i32::from(!conflicts.is_empty()))

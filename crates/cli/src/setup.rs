@@ -32,18 +32,19 @@ pub struct Agent {
     pub file: &'static str,
     /// What the user still has to do after the files are written.
     pub steps: &'static str,
+    pub steps_en: &'static str,
     /// How `launch` takes an initial prompt: `Some("")` as the first argument, `Some(flag)` after a
     /// flag, `None` when it cannot (SPEC §7.2, "Analizza").
     pub prompt_arg: Option<&'static str>,
 }
 
 pub const AGENTS: &[Agent] = &[
-    Agent { id: "claude", name: "Claude Code", bin: "claude", launch: "claude", file: ".mcp.json", steps: "Avvia `claude` nella cartella del Progetto e approva il server open-schema quando lo chiede (oppure da /mcp).", prompt_arg: Some("") },
-    Agent { id: "codex", name: "Codex", bin: "codex", launch: "codex", file: ".codex/config.toml", steps: "Codex legge .codex/config.toml solo nei progetti fidati: avvia `codex` nella cartella e confermala come fidata.", prompt_arg: Some("") },
-    Agent { id: "gemini", name: "Gemini CLI", bin: "gemini", launch: "gemini", file: ".gemini/settings.json", steps: "Avvia `gemini` nella cartella e rendila fidata quando lo chiede (oppure con /trust).", prompt_arg: Some("-i") },
-    Agent { id: "cursor", name: "Cursor", bin: "cursor-agent", launch: "cursor-agent", file: ".cursor/mcp.json", steps: "In Cursor apri Impostazioni → MCP e abilita open-schema.", prompt_arg: Some("") },
-    Agent { id: "opencode", name: "opencode", bin: "opencode", launch: "opencode", file: "opencode.json", steps: "Nessuna approvazione: opencode avvia il server da solo.", prompt_arg: Some("--prompt") },
-    Agent { id: "copilot", name: "GitHub Copilot (VS Code)", bin: "code", launch: "code .", file: ".mcp.json", steps: "In VS Code apri .mcp.json, premi Avvia sul server open-schema e conferma la fiducia.", prompt_arg: None },
+    Agent { id: "claude", name: "Claude Code", bin: "claude", launch: "claude", file: ".mcp.json", steps: "Avvia `claude` nella cartella del Progetto e approva il server open-schema quando lo chiede (oppure da /mcp).", steps_en: "Start `claude` in the Project folder and approve the open-schema server when it asks (or from /mcp).", prompt_arg: Some("") },
+    Agent { id: "codex", name: "Codex", bin: "codex", launch: "codex", file: ".codex/config.toml", steps: "Codex legge .codex/config.toml solo nei progetti fidati: avvia `codex` nella cartella e confermala come fidata.", steps_en: "Codex reads .codex/config.toml only in trusted projects: start `codex` in the folder and confirm it as trusted.", prompt_arg: Some("") },
+    Agent { id: "gemini", name: "Gemini CLI", bin: "gemini", launch: "gemini", file: ".gemini/settings.json", steps: "Avvia `gemini` nella cartella e rendila fidata quando lo chiede (oppure con /trust).", steps_en: "Start `gemini` in the folder and trust it when it asks (or with /trust).", prompt_arg: Some("-i") },
+    Agent { id: "cursor", name: "Cursor", bin: "cursor-agent", launch: "cursor-agent", file: ".cursor/mcp.json", steps: "In Cursor apri Impostazioni → MCP e abilita open-schema.", steps_en: "In Cursor open Settings → MCP and enable open-schema.", prompt_arg: Some("") },
+    Agent { id: "opencode", name: "opencode", bin: "opencode", launch: "opencode", file: "opencode.json", steps: "Nessuna approvazione: opencode avvia il server da solo.", steps_en: "No approval needed: opencode starts the server by itself.", prompt_arg: Some("--prompt") },
+    Agent { id: "copilot", name: "GitHub Copilot (VS Code)", bin: "code", launch: "code .", file: ".mcp.json", steps: "In VS Code apri .mcp.json, premi Avvia sul server open-schema e conferma la fiducia.", steps_en: "In VS Code open .mcp.json, press Start on the open-schema server and confirm that you trust it.", prompt_arg: None },
 ];
 
 /// Environment variable of the terminal that holds the "Analizza" prompt.
@@ -121,8 +122,8 @@ fn parse_obj(text: Option<&str>) -> Result<Map<String, Value>, String> {
         Some(t) if t.trim().is_empty() => Ok(Map::new()),
         Some(t) => match serde_json::from_str::<Value>(t) {
             Ok(Value::Object(m)) => Ok(m),
-            Ok(_) => Err("non è un oggetto JSON".into()),
-            Err(e) => Err(format!("JSON non valido ({e}): non modificato")),
+            Ok(_) => Err(open_schema_core::lang::pick("non è un oggetto JSON", "not a JSON object").into()),
+            Err(e) => Err(open_schema_core::tr!("JSON non valido ({e}): non modificato", "Invalid JSON ({e}): not changed")),
         },
     }
 }
@@ -140,18 +141,18 @@ fn link_json(file: &str, text: Option<&str>) -> Result<String, String> {
     let mut obj = &mut root;
     for k in keys {
         let v = obj.entry(k.to_string()).or_insert_with(|| Value::Object(Map::new()));
-        obj = v.as_object_mut().ok_or_else(|| format!("{k} non è un oggetto: non modificato"))?;
+        obj = v.as_object_mut().ok_or_else(|| open_schema_core::tr!("{k} non è un oggetto: non modificato", "{k} is not an object: not changed"))?;
     }
     obj.insert(SERVER.into(), entry);
     if file == ".gemini/settings.json" {
-        let ctx = root.entry("context").or_insert_with(|| Value::Object(Map::new())).as_object_mut().ok_or("context non è un oggetto: non modificato")?;
+        let ctx = root.entry("context").or_insert_with(|| Value::Object(Map::new())).as_object_mut().ok_or(open_schema_core::lang::pick("context non è un oggetto: non modificato", "context is not an object: not changed"))?;
         let names = match ctx.get("fileName") {
             None => Some(vec![json!(AGENTS_MD), json!("GEMINI.md")]),
             Some(Value::String(s)) if s == AGENTS_MD => None,
             Some(Value::String(s)) => Some(vec![json!(s), json!(AGENTS_MD)]),
             Some(Value::Array(a)) if a.iter().any(|n| n == AGENTS_MD) => None,
             Some(Value::Array(a)) => Some(a.iter().cloned().chain([json!(AGENTS_MD)]).collect()),
-            Some(_) => return Err("context.fileName non valido: non modificato".into()),
+            Some(_) => return Err(open_schema_core::lang::pick("context.fileName non valido: non modificato", "invalid context.fileName: not changed").into()),
         };
         if let Some(names) = names {
             ctx.insert("fileName".into(), Value::Array(names));
@@ -207,13 +208,13 @@ fn unlink_json(file: &str, text: &str) -> Result<Option<String>, String> {
 }
 
 fn link_toml(text: Option<&str>) -> Result<String, String> {
-    let mut doc: toml_edit::DocumentMut = text.unwrap_or("").parse().map_err(|e| format!("TOML non valido ({e}): non modificato"))?;
+    let mut doc: toml_edit::DocumentMut = text.unwrap_or("").parse().map_err(|e| open_schema_core::tr!("TOML non valido ({e}): non modificato", "Invalid TOML ({e}): not changed"))?;
     let servers = doc.entry("mcp_servers").or_insert_with(|| {
         let mut t = toml_edit::Table::new();
         t.set_implicit(true);
         toml_edit::Item::Table(t)
     });
-    let servers = servers.as_table_mut().ok_or("mcp_servers non è una tabella: non modificato")?;
+    let servers = servers.as_table_mut().ok_or(open_schema_core::lang::pick("mcp_servers non è una tabella: non modificato", "mcp_servers is not a table: not changed"))?;
     let mut t = toml_edit::Table::new();
     t["command"] = toml_edit::value(SERVER);
     let mut args = toml_edit::Array::new();
@@ -224,7 +225,7 @@ fn link_toml(text: Option<&str>) -> Result<String, String> {
 }
 
 fn unlink_toml(text: &str) -> Result<Option<String>, String> {
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("TOML non valido ({e}): non modificato"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| open_schema_core::tr!("TOML non valido ({e}): non modificato", "Invalid TOML ({e}): not changed"))?;
     if let Some(servers) = doc.get_mut("mcp_servers").and_then(|s| s.as_table_mut()) {
         servers.remove(SERVER);
         if servers.is_empty() {
@@ -309,7 +310,7 @@ fn through_link(root: &Path, path: &str) -> bool {
 fn change(root: &Path, path: &str, f: impl FnOnce(Option<&str>) -> Result<Option<String>, String>) -> FileChange {
     let before = read(root, path);
     if through_link(root, path) {
-        return FileChange { path: path.into(), after: before.clone(), before, error: Some("collegamento simbolico: non modificato".into()) };
+        return FileChange { path: path.into(), after: before.clone(), before, error: Some(open_schema_core::lang::pick("collegamento simbolico: non modificato", "symbolic link: not changed").into()) };
     }
     match f(before.as_deref()) {
         Ok(after) => FileChange { path: path.into(), before, after, error: None },
@@ -321,7 +322,7 @@ fn change(root: &Path, path: &str, f: impl FnOnce(Option<&str>) -> Result<Option
 pub fn plan_link(root: &Path, ids: &[&str]) -> Result<Vec<FileChange>, String> {
     let mut files: Vec<&str> = vec![];
     for id in ids {
-        let a = agent(id).ok_or_else(|| format!("agent sconosciuto: {id}"))?;
+        let a = agent(id).ok_or_else(|| open_schema_core::tr!("agent sconosciuto: {id}", "unknown agent: {id}"))?;
         if !files.contains(&a.file) {
             files.push(a.file);
         }
@@ -373,7 +374,7 @@ pub fn plan_unlink(root: &Path) -> Vec<FileChange> {
 pub fn apply(root: &Path, changes: &[FileChange]) -> Result<Vec<String>, String> {
     let ok: Vec<&FileChange> = changes.iter().filter(|c| c.error.is_none()).collect();
     if let Some(c) = ok.iter().find(|c| read(root, &c.path) != c.before) {
-        return Err(format!("{} è cambiato nel frattempo: riapri l'anteprima", c.path));
+        return Err(open_schema_core::tr!("{} è cambiato nel frattempo: riapri l'anteprima", "{} changed in the meantime: open the preview again", c.path));
     }
     let mut done = vec![];
     for c in ok {
@@ -451,7 +452,7 @@ pub fn install_command(exe: &Path, home: &Path) -> Result<PathBuf, String> {
         let target = dir.join("open-schema");
         match fs::symlink_metadata(&target) {
             Ok(m) if m.file_type().is_symlink() => fs::remove_file(&target).map_err(|e| e.to_string())?,
-            Ok(_) => return Err(format!("{} esiste già e non è un collegamento: non sovrascritto", target.display())),
+            Ok(_) => return Err(open_schema_core::tr!("{} esiste già e non è un collegamento: non sovrascritto", "{} already exists and is not a link: not overwritten", target.display())),
             Err(_) => {}
         }
         std::os::unix::fs::symlink(exe, &target).map_err(|e| e.to_string())?;

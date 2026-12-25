@@ -1,13 +1,14 @@
+import { tr } from './lang';
 /** Pixel size of a baseline/progressive JPEG, read from its start-of-frame marker. */
 export function jpegSize(b: Uint8Array): { w: number; h: number } {
-  if (b[0] !== 0xff || b[1] !== 0xd8) throw new Error('Non è un JPEG');
+  if (b[0] !== 0xff || b[1] !== 0xd8) throw new Error(tr('Non è un JPEG', 'Not a JPEG'));
   for (let i = 2; i + 9 < b.length;) {
     if (b[i] !== 0xff) { i++; continue; }
     const m = b[i + 1];
     if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: (b[i + 5] << 8) | b[i + 6], w: (b[i + 7] << 8) | b[i + 8] };
     i += 2 + ((b[i + 2] << 8) | b[i + 3]);
   }
-  throw new Error('JPEG senza dimensioni');
+  throw new Error(tr('JPEG senza dimensioni', 'JPEG without dimensions'));
 }
 
 /** A one-page PDF showing `jpeg` over a page of `w` × `h` points (the picture's own pixels are kept). */

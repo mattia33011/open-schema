@@ -619,7 +619,7 @@ fn put(s: &mut State, t: &Target, value: Option<Node>, pos: Option<usize>) -> Re
                         upsert(&mut tab.indexes, f, c, pos)
                     }
                     (Target::Index { name, .. }, None) => tab.indexes.retain(|x| x.name != *name),
-                    _ => return Err("valore non coerente con l'oggetto".into()),
+                    _ => return Err(crate::lang::pick("valore non coerente con l'oggetto", "value that does not match the object").into()),
                 }
                 return Ok(());
             }
@@ -627,7 +627,7 @@ fn put(s: &mut State, t: &Target, value: Option<Node>, pos: Option<usize>) -> Re
                 Target::Entity { path, .. }
                 | Target::Area { path, .. }
                 | Target::Note { path, .. } => path,
-                _ => return Err("valore non coerente con l'oggetto".into()),
+                _ => return Err(crate::lang::pick("valore non coerente con l'oggetto", "value that does not match the object").into()),
             };
             let Some(d) = s.diagrams.get_mut(path) else {
                 return Ok(());
@@ -654,10 +654,10 @@ fn put(s: &mut State, t: &Target, value: Option<Node>, pos: Option<usize>) -> Re
                             d.notes.remove(i);
                         }
                         (None, None) => {}
-                        _ => return Err("valore non coerente con l'oggetto".into()),
+                        _ => return Err(crate::lang::pick("valore non coerente con l'oggetto", "value that does not match the object").into()),
                     }
                 }
-                _ => return Err("valore non coerente con l'oggetto".into()),
+                _ => return Err(crate::lang::pick("valore non coerente con l'oggetto", "value that does not match the object").into()),
             }
         }
     }

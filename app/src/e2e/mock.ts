@@ -149,7 +149,8 @@ export function installMock() {
       case 'git_abort_merge': { const i = gitInfo(); i.merging = false; i.conflicts = []; return null; }
       case 'git_refs': return state.git?.refs ?? [];
       case 'git_diff': return state.git?.diff ?? [];
-      case 'project_view': return null;
+      case 'project_view': return structuredClone(state.view);
+      case 'set_language': return null;
       case 'project_close': return null;
       case 'ddl_full': return 'SET check_function_bodies = false;\n\nCREATE TABLE public.customer (\n  id bigint\n);\n';
       case 'model_apply': {

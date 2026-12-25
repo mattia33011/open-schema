@@ -4,6 +4,7 @@ import type { ProjectView } from '../api/bindings';
 import { startDrag, startTableDrag } from '../lib/tableDrag';
 import { diagramList, MAIN_DIAGRAM, schemaColor, schemasOf, tkey } from '../lib/model';
 import { ContextMenu, Menu, Resizer } from './ui';
+import { tr } from '../lib/lang';
 
 interface Props {
   view: ProjectView;
@@ -67,7 +68,7 @@ function Group({ label, count, indent, children, open: initial = false, force = 
   );
 }
 
-const KINDS: [string, string, ReactNode][] = [['view', 'Viste', <Eye size={13} />], ['function', 'Funzioni', <FunctionSquare size={13} />], ['type', 'Tipi', <List size={13} />], ['sequence', 'Sequenze', <Braces size={13} />]];
+const KINDS = (): [string, string, ReactNode][] => [['view', tr('Viste', 'Views'), <Eye size={13} />], ['function', tr('Funzioni', 'Functions'), <FunctionSquare size={13} />], ['type', tr('Tipi', 'Types'), <List size={13} />], ['sequence', tr('Sequenze', 'Sequences'), <Braces size={13} />]];
 
 function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMoveFolder, onRenameDiagram, onDeleteDiagram }: Pick<Props, 'view' | 'diagram' | 'onDiagram' | 'onNewDiagram' | 'onMoveDiagram' | 'onMoveFolder' | 'onRenameDiagram' | 'onDeleteDiagram'>) {
   // Consecutive diagrams of one folder (the list is sorted by folder). The whole list is the drop zone of the root, each folder group its own.
@@ -79,10 +80,10 @@ function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMov
   const [ctx, setCtx] = useState<{ x: number; y: number; folder: string }>();
   return (
     <div className="tree" data-drop-folder="" style={{ minHeight: 40 }}>
-      {ctx && <ContextMenu x={ctx.x} y={ctx.y} label={`Cartella ${ctx.folder}`} onClose={() => setCtx(undefined)} items={[
-        { label: <><Plus size={13} />Nuovo diagramma qui</>, onClick: () => onNewDiagram(ctx.folder) },
-        { label: <><Pencil size={13} />Rinomina cartella…</>, onClick: () => onMoveFolder(ctx.folder, null) },
-        { label: <><FolderOutput size={13} />Sposta nella radice</>, onClick: () => onMoveFolder(ctx.folder, '') },
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} label={tr(`Cartella ${ctx.folder}`, `Folder ${ctx.folder}`)} onClose={() => setCtx(undefined)} items={[
+        { label: <><Plus size={13} />{tr('Nuovo diagramma qui', 'New diagram here')}</>, onClick: () => onNewDiagram(ctx.folder) },
+        { label: <><Pencil size={13} />{tr('Rinomina cartella…', 'Rename folder…')}</>, onClick: () => onMoveFolder(ctx.folder, null) },
+        { label: <><FolderOutput size={13} />{tr('Sposta nella radice', 'Move to the root')}</>, onClick: () => onMoveFolder(ctx.folder, '') },
       ]} />}
       {groups.map((g) => (
         <div key={g.folder} data-drop-folder={g.folder}>
@@ -90,22 +91,22 @@ function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMov
             <div className="faint grp-h" style={{ padding: '4px 8px 2px', fontSize: 11, display: 'flex', alignItems: 'center' }}
               onContextMenu={(e) => { e.preventDefault(); setCtx({ x: e.clientX, y: e.clientY, folder: g.folder }); }}>
               <span className="grow">{g.folder}/</span>
-              <button className="icon-btn hover-act" style={{ width: 16, height: 16 }} aria-label={`Nuovo diagramma in ${g.folder}`} title={`Nuovo diagramma in ${g.folder}/`} onClick={() => onNewDiagram(g.folder)}><Plus size={11} /></button>
+              <button className="icon-btn hover-act" style={{ width: 16, height: 16 }} aria-label={tr(`Nuovo diagramma in ${g.folder}`, `New diagram in ${g.folder}`)} title={tr(`Nuovo diagramma in ${g.folder}/`, `New diagram in ${g.folder}/`)} onClick={() => onNewDiagram(g.folder)}><Plus size={11} /></button>
             </div>
           )}
           {g.items.map((d) => {
             const main = d.path === MAIN_DIAGRAM;
             return (
               <div key={d.path} className={`tree-row${d.path === diagram ? ' on' : ''}`} style={{ paddingLeft: d.folder ? 20 : 8, display: 'flex' }}
-                title={main ? undefined : 'Trascinalo su una cartella per spostarlo'}
+                title={main ? undefined : tr('Trascinalo su una cartella per spostarlo', 'Drag it onto a folder to move it')}
                 onPointerDown={main ? undefined : (e) => { if (!(e.target as HTMLElement).closest('.row-actions')) startDrag(e, d.name, '[data-drop-folder]', (zone) => { if (zone) onMoveDiagram(d.path, (zone as HTMLElement).dataset.dropFolder ?? ''); }); }}>
                 <button className="grow" style={{ all: 'unset', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', flex: 1, minWidth: 0 }} aria-current={d.path === diagram} onClick={() => onDiagram(d.path)}>
                   {main ? <LayoutGrid size={13} /> : <Network size={13} />}<span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{d.name}</span>
                 </button>
                 {!main && (
                   <span className="row-actions" style={{ display: 'flex', gap: 2 }}>
-                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={`Rinomina ${d.name}`} onClick={() => onRenameDiagram(d.path)}><Pencil size={11} /></button>
-                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={`Elimina ${d.name}`} onClick={() => onDeleteDiagram(d.path)}><Trash2 size={11} /></button>
+                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr(`Rinomina ${d.name}`, `Rename ${d.name}`)} onClick={() => onRenameDiagram(d.path)}><Pencil size={11} /></button>
+                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr(`Elimina ${d.name}`, `Delete ${d.name}`)} onClick={() => onDeleteDiagram(d.path)}><Trash2 size={11} /></button>
                   </span>
                 )}
               </div>
@@ -127,40 +128,40 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
   const anyMatch = view.tables.some((t) => match(t.name.name)) || view.objects.some((o) => o.name && match(o.name.name));
   return (
     <aside className="sidebar">
-      <Section as="nav" label="Diagrammi" open={diagOpen} onToggle={() => toggle('diagrams')}
+      <Section as="nav" label={tr('Diagrammi', 'Diagrams')} open={diagOpen} onToggle={() => toggle('diagrams')}
         style={diagOpen ? (schemaOpen ? { height: diagramsHeight } : { flex: 1 }) : undefined}
-        action={<Menu align="right" label="Nuovo" trigger={(open) => <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label="Nuovo diagramma" title="Nuovo diagramma o cartella" aria-haspopup="menu" onClick={open}><Plus size={12} /></button>}
-          items={[{ label: <><Network size={13} />Nuovo diagramma</>, onClick: () => diagrams.onNewDiagram('') }, { label: <><FolderPlus size={13} />Nuova cartella…</>, onClick: diagrams.onNewFolder }]} />}>
+        action={<Menu align="right" label={tr('Nuovo', 'New')} trigger={(open) => <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr('Nuovo diagramma', 'New diagram')} title={tr('Nuovo diagramma o cartella', 'New diagram or folder')} aria-haspopup="menu" onClick={open}><Plus size={12} /></button>}
+          items={[{ label: <><Network size={13} />{tr('Nuovo diagramma', 'New diagram')}</>, onClick: () => diagrams.onNewDiagram('') }, { label: <><FolderPlus size={13} />{tr('Nuova cartella…', 'New folder…')}</>, onClick: diagrams.onNewFolder }]} />}>
         <Diagrams view={view} {...diagrams} />
       </Section>
       {diagOpen && schemaOpen && (
-        <Resizer edge="bottom" label="Altezza dei diagrammi" value={diagramsHeight} min={60} max={Math.round(window.innerHeight * 0.7)} onChange={onDiagramsHeight} />
+        <Resizer edge="bottom" label={tr('Altezza dei diagrammi', 'Height of the diagrams')} value={diagramsHeight} min={60} max={Math.round(window.innerHeight * 0.7)} onChange={onDiagramsHeight} />
       )}
-      <Section label="Schema SQL" open={schemaOpen} onToggle={() => toggle('schema')} style={schemaOpen ? { flex: 1 } : undefined}>
+      <Section label={tr('Schema SQL', 'SQL Schema')} open={schemaOpen} onToggle={() => toggle('schema')} style={schemaOpen ? { flex: 1 } : undefined}>
       <div className="search">
-        <label><Search size={13} /><input placeholder="Cerca oggetti…" aria-label="Cerca oggetti" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQ('')} />
-          {q && <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label="Cancella ricerca" onClick={() => setQ('')}><X size={12} /></button>}</label>
+        <label><Search size={13} /><input placeholder={tr('Cerca oggetti…', 'Search objects…')} aria-label={tr('Cerca oggetti', 'Search objects')} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === 'Escape' && setQ('')} />
+          {q && <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr('Cancella ricerca', 'Clear search')} onClick={() => setQ('')}><X size={12} /></button>}</label>
       </div>
       <div className="tree">
-        {q && !anyMatch && <div className="faint" style={{ padding: '4px 8px' }}>Nessun risultato per “{q}”</div>}
+        {q && !anyMatch && <div className="faint" style={{ padding: '4px 8px' }}>{tr('Nessun risultato per “', 'No results for “')}{q}”</div>}
         {schemas.map((s) => {
           const tables = view.tables.filter((t) => t.name.schema === s && match(t.name.name));
           const objects = view.objects.filter((o) => o.name?.schema === s && match(o.name.name));
           if (q && !tables.length && !objects.length) return null;
           return (
-            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={`Nuova tabella in ${s}`}>
+            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={tr(`Nuova tabella in ${s}`, `New table in ${s}`)}>
               {tables.map((t) => {
                 const k = tkey(t);
                 return (
                   <button key={k} className={`tree-row${k === selected ? ' on' : ''}`} style={{ paddingLeft: 26 }} onClick={() => onSelect(k)}
-                    title="Trascinala nel diagramma per aggiungerla o spostarla"
+                    title={tr('Trascinala nel diagramma per aggiungerla o spostarla', 'Drag it into the diagram to add or move it')}
                     onPointerDown={(e) => startTableDrag(e, k, t.name.name)}>
                     <Table2 size={13} /><span className="grow mono">{t.name.name}</span>
-                    {bad.has(k) && <TriangleAlert size={12} color="var(--red)" aria-label="Errori" />}
+                    {bad.has(k) && <TriangleAlert size={12} color="var(--red)" aria-label={tr('Errori', 'Errors')} />}
                   </button>
                 );
               })}
-              {KINDS.map(([kind, label, icon]) => {
+              {KINDS().map(([kind, label, icon]) => {
                 const list = objects.filter((o) => o.kind === kind);
                 if (!list.length) return null;
                 return (
@@ -187,14 +188,14 @@ function Checklist({ steps }: { steps: NonNullable<Props['steps']> }) {
   const done = steps.filter((s) => s.done).length;
   if (hidden || done === steps.length) return null;
   if (!open) return (
-    <section className="checklist folded" aria-label="Per iniziare">
-      <button className="checklist-t" aria-expanded={false} onClick={() => setOpen(true)}>Per iniziare<span className="spacer" />{done} di {steps.length}<ChevronRight size={13} /></button>
+    <section className="checklist folded" aria-label={tr('Per iniziare', 'Getting started')}>
+      <button className="checklist-t" aria-expanded={false} onClick={() => setOpen(true)}>{tr('Per iniziare', 'Getting started')}<span className="spacer" />{done}{tr(' di ', ' of ')}{steps.length}<ChevronRight size={13} /></button>
     </section>
   );
   return (
-    <section className="checklist" aria-label="Per iniziare">
-      <div className="checklist-h"><button className="checklist-t" aria-expanded onClick={() => setOpen(false)}><b>Per iniziare · {done} di {steps.length}</b><ChevronDown size={13} /></button>
-        <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label="Nascondi Per iniziare" title="Non mostrare più" onClick={() => { setHidden(true); try { localStorage.setItem(HIDE_KEY, '1'); } catch { /* storage unavailable */ } }}><X size={12} /></button></div>
+    <section className="checklist" aria-label={tr('Per iniziare', 'Getting started')}>
+      <div className="checklist-h"><button className="checklist-t" aria-expanded onClick={() => setOpen(false)}><b>{tr('Per iniziare · ', 'Getting started · ')}{done}{tr(' di ', ' of ')}{steps.length}</b><ChevronDown size={13} /></button>
+        <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr('Nascondi Per iniziare', 'Hide Getting started')} title={tr('Non mostrare più', 'Don\'t show again')} onClick={() => { setHidden(true); try { localStorage.setItem(HIDE_KEY, '1'); } catch { /* storage unavailable */ } }}><X size={12} /></button></div>
       <div className="checklist-bar"><div style={{ width: `${(done / steps.length) * 100}%` }} /></div>
       {steps.map((st) => (
         <button key={st.label} className={`checklist-step${st.done ? ' done' : ''}`} disabled={st.done || !st.go} onClick={st.go}>

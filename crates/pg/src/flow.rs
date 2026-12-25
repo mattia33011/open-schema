@@ -32,14 +32,14 @@ pub fn by_env(project: &Project, all: &Datasources, env: &str) -> Result<Target,
     let targets = Targets::load(&project.root)?;
     if !project.config.environments().iter().any(|e| e.name == env) {
         let names: Vec<String> = project.config.environments().into_iter().map(|e| e.name).collect();
-        return Err(format!("Ambiente {env} non definito nel Progetto (ambienti: {})", names.join(", ")));
+        return Err(open_schema_core::tr!("Ambiente {env} non definito nel Progetto (ambienti: {})", "Environment {env} not defined in the Project (environments: {})", names.join(", ")));
     }
-    let id = targets.0.get(env).ok_or_else(|| format!("Nessun datasource collegato all'ambiente {env}: collegalo dall'app o in .open-schema/targets.yaml"))?;
+    let id = targets.0.get(env).ok_or_else(|| open_schema_core::tr!("Nessun datasource collegato all'ambiente {env}: collegalo dall'app o in .open-schema/targets.yaml", "No datasource connected to the environment {env}: connect it from the app or in .open-schema/targets.yaml"))?;
     by_id(project, all, id)
 }
 
 pub fn by_id(project: &Project, all: &Datasources, id: &str) -> Result<Target, String> {
-    let ds = all.get(id).cloned().ok_or_else(|| format!("Datasource {id} non trovato in datasources.yaml"))?;
+    let ds = all.get(id).cloned().ok_or_else(|| open_schema_core::tr!("Datasource {id} non trovato in datasources.yaml", "Datasource {id} not found in datasources.yaml"))?;
     let targets = Targets::load(&project.root)?;
     Ok(Target { env: targets.env_of(id).map(String::from), protected: protected(&project.config, &targets, id), ds })
 }
@@ -136,7 +136,7 @@ pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, f
         .map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()))?;
     let columns: Vec<String> = cols.iter().map(|r| r.get(0)).collect();
     if columns.is_empty() {
-        return Err(format!("{table} non ha colonne leggibili"));
+        return Err(open_schema_core::tr!("{table} non ha colonne leggibili", "{table} has no readable columns"));
     }
     let list = columns.iter().map(|c| format!("{}::text", open_schema_core::sql::pg::quote_ident(c))).collect::<Vec<_>>().join(", ");
     let filter = filter.trim();
@@ -187,7 +187,7 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
     open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.database, confirm)?;
     let (now, _) = introspect(conn, &c.target.ds, grants).await?;
     if now != c.db {
-        return Err("Il database è cambiato dopo il confronto: ricalcola il piano".into());
+        return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
     let out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
     let ids = apply::applied_items(&out);

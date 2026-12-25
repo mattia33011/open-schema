@@ -43,7 +43,7 @@ fn vars(k: &str) -> Option<String> {
 }
 
 fn ds_path() -> Res<PathBuf> {
-    datasources_path(&vars).ok_or_else(|| "Cartella di configurazione dell'utente non trovata".to_string())
+    datasources_path(&vars).ok_or_else(|| open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found").to_string())
 }
 
 fn root(state: &AppState) -> Res<PathBuf> {
@@ -93,7 +93,7 @@ pub fn ds_save(state: State<'_, AppState>, ds: Datasource, previous: Option<Stri
     let mut all = Datasources::load(&path)?;
     let old = previous.as_deref().unwrap_or(&ds.id).to_string();
     if old != ds.id && all.get(&ds.id).is_some() {
-        return Err(format!("Esiste già un datasource {}", ds.id));
+        return Err(open_schema_core::tr!("Esiste già un datasource {}", "A datasource {} already exists", ds.id));
     }
     match all.datasources.iter_mut().find(|d| d.id == old) {
         Some(d) => {
@@ -139,7 +139,7 @@ pub fn ds_delete(state: State<'_, AppState>, id: String) -> Res<DatasourcesView>
 pub fn ds_password(state: State<'_, AppState>, id: String, password: Option<String>) -> Res<DatasourcesView> {
     let path = ds_path()?;
     let mut all = Datasources::load(&path)?;
-    let d = all.datasources.iter_mut().find(|d| d.id == id).ok_or_else(|| format!("Datasource {id} non trovato"))?;
+    let d = all.datasources.iter_mut().find(|d| d.id == id).ok_or_else(|| open_schema_core::tr!("Datasource {id} non trovato", "Datasource {id} not found"))?;
     match password.filter(|p| !p.is_empty()) {
         Some(p) => {
             OsKeyring.set(&id, &p)?;
@@ -268,7 +268,7 @@ pub async fn compare_run(state: State<'_, AppState>, pending: State<'_, Pending>
 #[tauri::command(async)]
 pub async fn sync_import(app: AppHandle, state: State<'_, AppState>, pending: State<'_, Pending>, choice: SyncChoice, ignore: Vec<String>) -> Res<ApplyResult> {
     let mut guard = pending.lock().await;
-    let cur = guard.as_ref().ok_or("Nessun confronto in corso: premi di nuovo Sincronizza")?;
+    let cur = guard.as_ref().ok_or(open_schema_core::lang::pick("Nessun confronto in corso: premi di nuovo Sincronizza", "No comparison in progress: press Synchronize again"))?;
     let c = &cur.compared;
     let r = with_session(&state, |s| {
         let prepared = prepare_db(&c.db, &options(&s.project, &c.target)?);
@@ -301,7 +301,7 @@ pub struct PlanView {
 pub async fn plan_build(state: State<'_, AppState>, pending: State<'_, Pending>, selected: Vec<String>, options: PlanOptions) -> Res<PlanView> {
     let project = with_session(&state, |s| Ok(s.project.clone()))?;
     let mut guard = pending.lock().await;
-    let cur = guard.as_mut().ok_or("Nessun confronto in corso: premi di nuovo Applica")?;
+    let cur = guard.as_mut().ok_or(open_schema_core::lang::pick("Nessun confronto in corso: premi di nuovo Applica", "No comparison in progress: press Apply again"))?;
     let p = build_plan(&mut cur.conn, &project, &cur.compared, &selected, &options).await?;
     let c = &cur.compared;
     let token = TOKENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -322,13 +322,13 @@ pub struct ApplyView {
 #[tauri::command(async)]
 pub async fn apply_run(pending: State<'_, Pending>, token: u64, confirm: Option<String>, destructive: bool) -> Res<ApplyView> {
     let mut guard = pending.lock().await;
-    let cur = guard.as_mut().ok_or("Nessun confronto in corso")?;
-    let planned = cur.plan.take().ok_or("Nessun piano da eseguire")?;
+    let cur = guard.as_mut().ok_or(open_schema_core::lang::pick("Nessun confronto in corso", "No comparison in progress"))?;
+    let planned = cur.plan.take().ok_or(open_schema_core::lang::pick("Nessun piano da eseguire", "No plan to run"))?;
     if planned.token != token {
-        return Err("Il piano è cambiato: controllalo di nuovo prima di eseguire".into());
+        return Err(open_schema_core::lang::pick("Il piano è cambiato: controllalo di nuovo prima di eseguire", "The plan changed: check it again before running it").into());
     }
     if planned.plan.steps.iter().any(|s| s.destructive) && !destructive {
-        return Err("Il piano contiene operazioni distruttive non confermate".into());
+        return Err(open_schema_core::lang::pick("Il piano contiene operazioni distruttive non confermate", "The plan has destructive operations that are not confirmed").into());
     }
     // `read_only` and the environment as they are now, not as they were at compare time.
     let all = Datasources::load(&ds_path()?)?;
@@ -346,7 +346,7 @@ pub async fn apply_run(pending: State<'_, Pending>, token: u64, confirm: Option<
 #[tauri::command(async)]
 pub fn save_text(app: AppHandle, name: String, content: String) -> Res<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
-    let picked = app.dialog().file().set_title("Salva").set_file_name(&name).blocking_save_file();
+    let picked = app.dialog().file().set_title(open_schema_core::lang::pick("Salva", "Save")).set_file_name(&name).blocking_save_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     std::fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(path.to_string_lossy().into_owned()))

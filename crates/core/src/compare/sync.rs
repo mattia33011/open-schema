@@ -172,7 +172,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
     let mut objects: BTreeMap<ItemKey, (String, String)> = BTreeMap::new();
     for ch in chosen(cmp, &c.import) {
         if ch.side == Side::Project {
-            return Err(format!("{} è una modifica del Progetto: si porta nel database con Applica", ch.id));
+            return Err(crate::tr!("{} è una modifica del Progetto: si porta nel database con Applica", "{} is a change of the Project: it goes to the database with Apply", ch.id));
         }
         let split = c.split.contains(&ch.id);
         if let Some(old) = old_key(ch) {
@@ -228,7 +228,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
             }
             _ => {
                 if !work.tables.contains_key(&ch.key.name) {
-                    return Err(format!("{}: importa anche la tabella {} (o il suo rename)", ch.id, ch.key.name));
+                    return Err(crate::tr!("{}: importa anche la tabella {} (o il suo rename)", "{}: also import the table {} (or its rename)", ch.id, ch.key.name));
                 }
                 let mut v = get_part(db, &ch.key);
                 // The Project's annotations stay on the part it already had.

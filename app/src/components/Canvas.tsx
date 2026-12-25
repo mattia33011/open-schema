@@ -15,6 +15,7 @@ import { looksLikeDdl } from '../lib/importing';
 import { DROP_TABLE, type DropTable } from '../lib/tableDrag';
 import type { Mark } from '../lib/review';
 import { FAR_ZOOM, nameWidth, sketchAll, zoomStep, type Sketch, type SketchItem } from '../lib/sketch';
+import { tr, useLang } from '../lib/lang';
 
 export type TableData = { table: Table; cols: string[]; selected: boolean; hl: Set<string>; bad: boolean; /** Changes to review. */ mark?: Mark; /** The one under review now. */ at?: boolean; /** An agent is reading it. */ reading?: boolean; ghost?: 'new' | 'conflict' };
 type AreaData = { name: string; color: string; onRename: () => void; onColor: (c: string) => void; onDelete: () => void };
@@ -70,13 +71,14 @@ const Rows = memo(({ t, cols, hl, touched, lite }: { t: Table; cols: string[]; h
 });
 
 export const TableNode = memo(({ id, data }: NodeProps<Node<TableData>>) => {
+  useLang();
   const { table: t } = data;
   const far = useContext(Sketches);
   const sk = far?.of.get(id);
   const n = t.columns.length;
   return (<>
     {data.mark && !far && <span className={`tmark ${data.mark.kind}`}>{data.mark.label}</span>}
-    {data.reading && !data.mark && !far && <span className="tmark">In lettura</span>}
+    {data.reading && !data.mark && !far && <span className="tmark">{tr('In lettura', 'Being read')}</span>}
     <div className={`tnode${data.mark ? ` m-${data.mark.kind}` : ''}${data.at ? ' at' : ''}${data.reading ? ' reading' : ''}${data.selected ? ' sel' : ''}${data.bad ? ' bad' : ''}${data.ghost ? ` ghost ${data.ghost}` : ''}${far ? ` sk${far.zoom < FAR_ZOOM ? ' far' : ''}${data.hl.size ? ' linked' : ''}` : ''}`}
       style={{ '--sc': schemaColor(t.name.schema), ...(far && { '--px': `${1 / far.zoom}px` }) } as React.CSSProperties}>
       <div className="tnode-h"><Table2 size={13} className="muted" />{t.name.name}</div>
@@ -87,10 +89,10 @@ export const TableNode = memo(({ id, data }: NodeProps<Node<TableData>>) => {
           <span className="sk-name" style={{ fontSize: sk.size }}>
             {sk.lines.map((l, i) => <span key={i}>{l.split(/(_+)/).map((p, j) => (p.startsWith('_') ? <i key={j}>{p}</i> : p))}</span>)}
           </span>
-          {sk.count && <span className="sk-count">{n} {n === 1 ? 'colonna' : 'colonne'}</span>}
+          {sk.count && <span className="sk-count">{n} {n === 1 ? tr('colonna', 'column') : tr('colonne', 'columns')}</span>}
         </div>
       )}
-      {far && data.mark && <span className="sk-ai" title={`Da rivedere: ${data.mark.label}`} />}
+      {far && data.mark && <span className="sk-ai" title={tr(`Da rivedere: ${data.mark.label}`, `To review: ${data.mark.label}`)} />}
     </div>
   </>);
 });
@@ -107,7 +109,7 @@ export function FkEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition,
       {data!.hovered && (
         <EdgeLabelRenderer>
           <div className="edge-tip" style={{ transform: `translate(-50%, -120%) translate(${lx}px,${ly}px)` }}>
-            <div><b>{data!.from} → {data!.to}</b><span className="card">{data!.card}</span>{data!.opt && <span className="card">opzionale</span>}</div>
+            <div><b>{data!.from} → {data!.to}</b><span className="card">{data!.card}</span>{data!.opt && <span className="card">{tr('opzionale', 'optional')}</span>}</div>
             <div className="muted" style={{ marginTop: 4 }}>{data!.fk.columns.join(',')} → {data!.toCols.join(',')}</div>
             <div className="faint" style={{ marginTop: 3, fontFamily: 'var(--sans)' }}>{data!.fk.name} · ON DELETE {ACTION[data!.fk.on_delete]}</div>
           </div>
@@ -122,28 +124,32 @@ const AreaNode = memo(({ data, width, height }: NodeProps<Node<AreaData>>) => (
 ));
 
 /** The area's name, above the tables (the box itself stays behind them and takes no clicks). */
-const AreaLabelNode = memo(({ data }: NodeProps<Node<AreaData>>) => (
-  <div>
-    <Menu trigger={(open) => <button className="area-label" style={{ color: data.color }} onClick={open} aria-label={`Area ${data.name}`}><Group size={12} />{data.name}</button>}
-      items={[
-        { label: 'Rinomina…', onClick: data.onRename },
-        ...AREA_COLORS.map((c) => ({ label: <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ width: 10, height: 10, borderRadius: 3, background: c }} />Colore {c}</span>, onClick: () => data.onColor(c) })),
-        { label: 'Elimina area', onClick: data.onDelete, danger: true },
-      ]} />
-  </div>
-));
+const AreaLabelNode = memo(({ data }: NodeProps<Node<AreaData>>) => {
+  useLang();
+  return (
+    <div>
+      <Menu trigger={(open) => <button className="area-label" style={{ color: data.color }} onClick={open} aria-label={`Area ${data.name}`}><Group size={12} />{data.name}</button>}
+        items={[
+          { label: tr('Rinomina…', 'Rename…'), onClick: data.onRename },
+          ...AREA_COLORS.map((c) => ({ label: <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ width: 10, height: 10, borderRadius: 3, background: c }} />{tr('Colore ', 'Color ')}{c}</span>, onClick: () => data.onColor(c) })),
+          { label: tr('Elimina area', 'Delete area'), onClick: data.onDelete, danger: true },
+        ]} />
+    </div>
+  );
+});
 
 const NoteNode = memo(({ data }: NodeProps<Node<NoteData>>) => {
+  useLang();
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(data.text);
   const save = () => { setEditing(false); if (text.trim() && text !== data.text) data.onEdit(text.trim()); };
   return (
     <div className="note" style={data.color ? { borderColor: data.color } : undefined} onDoubleClick={() => { setText(data.text); setEditing(true); }}>
       {editing ? (
-        <textarea className="nodrag" aria-label="Testo della nota" autoFocus value={text} onChange={(e) => setText(e.target.value)} onBlur={save}
+        <textarea className="nodrag" aria-label={tr('Testo della nota', 'Note text')} autoFocus value={text} onChange={(e) => setText(e.target.value)} onBlur={save}
           onKeyDown={(e) => { if (e.key === 'Escape') { setText(data.text); setEditing(false); } if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) save(); }} />
       ) : <div className="note-text">{data.text}</div>}
-      <button className="icon-btn note-x nodrag" aria-label="Elimina nota" onClick={data.onDelete}><X size={11} /></button>
+      <button className="icon-btn note-x nodrag" aria-label={tr('Elimina nota', 'Delete note')} onClick={data.onDelete}><X size={11} /></button>
     </div>
   );
 });
@@ -233,11 +239,11 @@ function ZoomControls() {
   const zoom = useStore((st) => st.transform[2]);
   return (
     <div className="zoom" role="group" aria-label="Zoom">
-      <button className="icon-btn" aria-label="Riduci zoom" onClick={() => void rf.zoomOut()}><Minus size={14} /></button>
+      <button className="icon-btn" aria-label={tr('Riduci zoom', 'Zoom out')} onClick={() => void rf.zoomOut()}><Minus size={14} /></button>
       <span className="zoom-val">{Math.round(zoom * 100)}%</span>
-      <button className="icon-btn" aria-label="Aumenta zoom" onClick={() => void rf.zoomIn()}><Plus size={14} /></button>
+      <button className="icon-btn" aria-label={tr('Aumenta zoom', 'Zoom in')} onClick={() => void rf.zoomIn()}><Plus size={14} /></button>
       <span className="vsep" style={{ height: 16 }} />
-      <button className="icon-btn" aria-label="Adatta alla vista" onClick={() => void rf.fitView({ padding: 0.1 })}><Maximize size={14} /></button>
+      <button className="icon-btn" aria-label={tr('Adatta alla vista', 'Fit to view')} onClick={() => void rf.fitView({ padding: 0.1 })}><Maximize size={14} /></button>
     </div>
   );
 }
@@ -411,7 +417,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       if (!box) continue;
       const data: AreaData = {
         name: a.name, color: a.color ?? '#8b9bff',
-        onRename: () => onAskName('Rinomina area', a.name, (name) => onDiagramOps([d({ op: 'UpdateArea', name: a.name, area: { ...a, name } })])),
+        onRename: () => onAskName(tr('Rinomina area', 'Rename area'), a.name, (name) => onDiagramOps([d({ op: 'UpdateArea', name: a.name, area: { ...a, name } })])),
         onColor: (c: string) => onDiagramOps([d({ op: 'UpdateArea', name: a.name, area: { ...a, color: c } })]),
         onDelete: () => onDiagramOps([d({ op: 'RemoveArea', name: a.name })]),
       };
@@ -469,10 +475,10 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
   };
 
   const colors = (pick: (c: string) => void): MenuItem[] => AREA_COLORS.map((c) => ({
-    label: <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ width: 10, height: 10, borderRadius: 3, background: c }} />Colore {c}</span>, onClick: () => pick(c),
+    label: <span style={{ display: 'flex', gap: 8, alignItems: 'center' }}><span style={{ width: 10, height: 10, borderRadius: 3, background: c }} />{tr('Colore ', 'Color ')}{c}</span>, onClick: () => pick(c),
   }));
-  const newNote = (at: Pos) => onDiagramOps([d({ op: 'AddNote', note: { text: 'Nota', x: at.x, y: at.y, color: null, attach: null } })]);
-  const newArea = () => onAskName('Nuova area', '', (name) => { void onDiagramOps([d({ op: 'AddArea', area: { name, color: null, tables: picked } })]); setPicked([]); });
+  const newNote = (at: Pos) => onDiagramOps([d({ op: 'AddNote', note: { text: tr('Nota', 'Note'), x: at.x, y: at.y, color: null, attach: null } })]);
+  const newArea = () => onAskName(tr('Nuova area', 'New area'), '', (name) => { void onDiagramOps([d({ op: 'AddArea', area: { name, color: null, tables: picked } })]); setPicked([]); });
 
   /** End of a drag from a column: onto a row (that column) or the header of a table, then pick the Cardinality. */
   const onConnectEnd = (e: MouseEvent | TouchEvent, c: FinalConnectionState) => {
@@ -489,10 +495,10 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const name = (k: string) => k.slice(k.indexOf('.') + 1);
     const opt = (kind: LinkKind, what: string): MenuItem => ({ label: <><b className="mono">{kind}</b><span className="faint">{what}</span></>, onClick: () => onLink(from, fromCol, to, toCol, kind) });
     setCtx({
-      x: p.clientX, y: p.clientY, label: 'Tipo di relazione', items: [
-        opt('N:1', `chiave esterna su ${name(from)}`),
-        opt('1:1', `chiave esterna + UNIQUE su ${name(from)}`),
-        ...(from === to ? [] : [opt('1:N', `chiave esterna su ${name(to)}`)]),
+      x: p.clientX, y: p.clientY, label: tr('Tipo di relazione', 'Relationship type'), items: [
+        opt('N:1', tr(`chiave esterna su ${name(from)}`, `foreign key on ${name(from)}`)),
+        opt('1:1', tr(`chiave esterna + UNIQUE su ${name(from)}`, `foreign key + UNIQUE on ${name(from)}`)),
+        ...(from === to ? [] : [opt('1:N', tr(`chiave esterna su ${name(to)}`, `foreign key on ${name(to)}`))]),
       ],
     });
   };
@@ -504,30 +510,30 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       const t = (n.data as TableData).table, k = n.id;
       const entity = entities.get(k);
       const mode = (m: Show): MenuItem => {
-        const label = { columns: 'Tutte le colonne', keys: 'Solo chiavi', names: 'Solo nome' }[m];
+        const label = { columns: tr('Tutte le colonne', 'All columns'), keys: tr('Solo chiavi', 'Keys only'), names: tr('Solo nome', 'Name only') }[m];
         const want = visibleColumns(t, undefined, m);
         const now = visibleColumns(t, entity, show);
         return { label, checked: entity?.columns ? now.join() === want.join() : m === show, onClick: () => onDiagramOps([d({ op: 'SetEntityColumns', table: k, columns: m === show ? null : want })]) };
       };
       setCtx({
-        ...at, label: `Tabella ${k}`, items: [
-          { label: "Apri nell'Inspector", onClick: () => onSelect(k) },
-          ...(onReadData ? [{ label: 'Leggi dati…', onClick: () => onReadData(k) }] : []),
-          ...(onAnalyze ? [{ label: <><Sparkles size={13} />Analizza questa tabella</>, onClick: () => onAnalyze(k) }] : []),
+        ...at, label: tr(`Tabella ${k}`, `Table ${k}`), items: [
+          { label: tr('Apri nell\'Inspector', 'Open in the Inspector'), onClick: () => onSelect(k) },
+          ...(onReadData ? [{ label: tr('Leggi dati…', 'Read data…'), onClick: () => onReadData(k) }] : []),
+          ...(onAnalyze ? [{ label: <><Sparkles size={13} />{tr('Analizza questa tabella', 'Analyze this table')}</>, onClick: () => onAnalyze(k) }] : []),
           'sep', mode('columns'), mode('keys'), mode('names'), 'sep',
-          ...(path === MAIN_DIAGRAM ? [] : [{ label: 'Togli dal diagramma', onClick: () => void onDiagramOps([d({ op: 'RemoveEntities', tables: [k] })]) }]),
-          { label: 'Elimina tabella…', danger: true, onClick: () => onDeleteTable(k) },
+          ...(path === MAIN_DIAGRAM ? [] : [{ label: tr('Togli dal diagramma', 'Remove from the diagram'), onClick: () => void onDiagramOps([d({ op: 'RemoveEntities', tables: [k] })]) }]),
+          { label: tr('Elimina tabella…', 'Delete table…'), danger: true, onClick: () => onDeleteTable(k) },
         ],
       });
     } else if (n.type === 'area' || n.type === 'areaLabel') {
       const a = n.data as AreaData;
-      setCtx({ ...at, label: `Area ${a.name}`, items: [{ label: 'Rinomina…', onClick: a.onRename }, ...colors(a.onColor), 'sep', { label: 'Elimina area', danger: true, onClick: a.onDelete }] });
+      setCtx({ ...at, label: `Area ${a.name}`, items: [{ label: tr('Rinomina…', 'Rename…'), onClick: a.onRename }, ...colors(a.onColor), 'sep', { label: tr('Elimina area', 'Delete area'), danger: true, onClick: a.onDelete }] });
     } else if (n.type === 'note') {
       const note = n.data as NoteData;
       setCtx({
-        ...at, label: 'Nota', items: [
-          { label: 'Modifica testo…', onClick: () => onAskName('Modifica nota', note.text, note.onEdit) },
-          ...colors(note.onColor), 'sep', { label: 'Elimina nota', danger: true, onClick: note.onDelete },
+        ...at, label: tr('Nota', 'Note'), items: [
+          { label: tr('Modifica testo…', 'Edit text…'), onClick: () => onAskName(tr('Modifica nota', 'Edit note'), note.text, note.onEdit) },
+          ...colors(note.onColor), 'sep', { label: tr('Elimina nota', 'Delete note'), danger: true, onClick: note.onDelete },
         ],
       });
     }
@@ -539,10 +545,10 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const t = tables.find((x) => tkey(x) === from)!;
     const card = cardinality(t, fk), lock = cardinalityLock(t, fk);
     setCtx({
-      x: e.clientX, y: e.clientY, label: `Chiave esterna ${fk.name}`, items: [
-        { label: '1:1 · uno a uno', checked: card === '1:1', onClick: () => onCardinality(from, fk.name, '1:1') },
-        { label: 'N:1 · molti a uno', checked: card === 'N:1', disabled: !!lock, title: lock, onClick: () => onCardinality(from, fk.name, 'N:1') },
-        'sep', { label: 'Elimina chiave esterna', danger: true, onClick: () => onDropFk(from, fk.name) },
+      x: e.clientX, y: e.clientY, label: tr(`Chiave esterna ${fk.name}`, `Foreign key ${fk.name}`), items: [
+        { label: tr('1:1 · uno a uno', '1:1 · one to one'), checked: card === '1:1', onClick: () => onCardinality(from, fk.name, '1:1') },
+        { label: tr('N:1 · molti a uno', 'N:1 · many to one'), checked: card === 'N:1', disabled: !!lock, title: lock, onClick: () => onCardinality(from, fk.name, 'N:1') },
+        'sep', { label: tr('Elimina chiave esterna', 'Delete foreign key'), danger: true, onClick: () => onDropFk(from, fk.name) },
       ],
     });
   };
@@ -551,14 +557,14 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     e.preventDefault();
     const at = flowAt(e.clientX, e.clientY);
     setCtx({
-      x: e.clientX, y: e.clientY, label: 'Diagramma', items: [
-        { label: 'Nuova tabella qui', onClick: () => onAddTable(at) },
-        { label: 'Nuova nota', onClick: () => void newNote(at) },
-        { label: picked.length ? `Nuova area (${picked.length} tabelle)` : 'Nuova area', disabled: !picked.length, title: picked.length ? undefined : 'Seleziona prima le tabelle con Maiusc+clic', onClick: newArea },
+      x: e.clientX, y: e.clientY, label: tr('Diagramma', 'Diagram'), items: [
+        { label: tr('Nuova tabella qui', 'New table here'), onClick: () => onAddTable(at) },
+        { label: tr('Nuova nota', 'New note'), onClick: () => void newNote(at) },
+        { label: picked.length ? tr(`Nuova area (${picked.length} tabelle)`, `New area (${picked.length} tables)`) : tr('Nuova area', 'New area'), disabled: !picked.length, title: picked.length ? undefined : tr('Seleziona prima le tabelle con Maiusc+clic', 'First select the tables with Shift+click'), onClick: newArea },
         'sep',
-        { label: 'Disponi', onClick: onAutoLayout },
-        { label: 'Adatta alla vista', onClick: () => void rf.fitView({ padding: 0.08, maxZoom: 1, duration: 200 }) },
-        ...(onAnalyze ? ['sep' as const, { label: <><Sparkles size={13} />{path === MAIN_DIAGRAM ? 'Analizza il Progetto' : 'Analizza il diagramma'}</>, onClick: () => onAnalyze() }] : []),
+        { label: tr('Disponi', 'Arrange'), onClick: onAutoLayout },
+        { label: tr('Adatta alla vista', 'Fit to view'), onClick: () => void rf.fitView({ padding: 0.08, maxZoom: 1, duration: 200 }) },
+        ...(onAnalyze ? ['sep' as const, { label: <><Sparkles size={13} />{path === MAIN_DIAGRAM ? tr('Analizza il Progetto', 'Analyze the Project') : tr('Analizza il diagramma', 'Analyze the diagram')}</>, onClick: () => onAnalyze() }] : []),
       ],
     });
   };
@@ -585,21 +591,21 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
         <MiniMap pannable zoomable position="bottom-right" nodeBorderRadius={3} nodeColor="var(--raised)" nodeStrokeColor="var(--border-strong)" maskColor="var(--mask)" />
       </ReactFlow>
       </SketchProvider>
-      <div className="canvas-tools" role="toolbar" aria-label="Strumenti" aria-orientation="vertical">
-        <button className="tool primary" onClick={addAtCentre} aria-label="Tabella" title="Nuova tabella (N)"><Plus size={18} /></button>
-        <button className="tool" aria-label="Nota" title="Nuova nota" onClick={() => {
+      <div className="canvas-tools" role="toolbar" aria-label={tr('Strumenti', 'Tools')} aria-orientation="vertical">
+        <button className="tool primary" onClick={addAtCentre} aria-label={tr('Tabella', 'Table')} title={tr('Nuova tabella (N)', 'New table (N)')}><Plus size={18} /></button>
+        <button className="tool" aria-label={tr('Nota', 'Note')} title={tr('Nuova nota', 'New note')} onClick={() => {
           const r = document.querySelector('.canvas')!.getBoundingClientRect();
           void newNote(flowAt(r.left + r.width / 2, r.top + r.height / 4));
         }}><StickyNote size={17} /></button>
-        {picked.length > 0 && <button className="tool" aria-label={`Crea area (${picked.length})`} title={`Raggruppa le ${picked.length} tabelle selezionate in un'area`} onClick={newArea}><Group size={17} /></button>}
+        {picked.length > 0 && <button className="tool" aria-label={tr(`Crea area (${picked.length})`, `Create area (${picked.length})`)} title={tr(`Raggruppa le ${picked.length} tabelle selezionate in un'area`, `Group the ${picked.length} selected tables in an area`)} onClick={newArea}><Group size={17} /></button>}
         <span className="tool-sep" />
-        <button className="tool" aria-label="Disponi" title="Disponi le tabelle automaticamente (si annulla con Ctrl+Z)" onClick={onAutoLayout}><LayoutTemplate size={17} /></button>
-        <Menu label="Vista" trigger={(open) => <button className="tool" aria-label="Vista" title="Cosa mostrare nelle tabelle" aria-haspopup="menu" onClick={open}><Eye size={17} /></button>}
+        <button className="tool" aria-label={tr('Disponi', 'Arrange')} title={tr('Disponi le tabelle automaticamente (si annulla con Ctrl+Z)', 'Arrange the tables automatically (undo with Ctrl+Z)')} onClick={onAutoLayout}><LayoutTemplate size={17} /></button>
+        <Menu label={tr('Vista', 'View')} trigger={(open) => <button className="tool" aria-label={tr('Vista', 'View')} title={tr('Cosa mostrare nelle tabelle', 'What to show in the tables')} aria-haspopup="menu" onClick={open}><Eye size={17} /></button>}
           items={[
-            { heading: 'Mostra nelle tabelle' },
-            ...([['columns', 'Colonne'], ['keys', 'Solo chiavi'], ['names', 'Solo nomi']] as const).map(([v, label]) => ({ label, checked: show === v, onClick: () => onDiagramOps([d({ op: 'SetShow', show: v })]) })),
-            'sep', { heading: 'Legenda' },
-            { label: <span className="legend-item"><b>PK</b> chiave primaria · <b>FK</b> chiave esterna · <b>NN</b> not null · <b>UQ</b> unique · <b>DF</b> default</span>, disabled: true, onClick: () => {} },
+            { heading: tr('Mostra nelle tabelle', 'Show in the tables') },
+            ...([['columns', tr('Colonne', 'Columns')], ['keys', tr('Solo chiavi', 'Keys only')], ['names', tr('Solo nomi', 'Names only')]] as const).map(([v, label]) => ({ label, checked: show === v, onClick: () => onDiagramOps([d({ op: 'SetShow', show: v })]) })),
+            'sep', { heading: tr('Legenda', 'Legend') },
+            { label: <span className="legend-item"><b>PK</b>{tr(' chiave primaria · ', ' primary key · ')}<b>FK</b>{tr(' chiave esterna · ', ' foreign key · ')}<b>NN</b> not null · <b>UQ</b> unique · <b>DF</b> default</span>, disabled: true, onClick: () => {} },
           ]} />
       </div>
       <ZoomControls />
@@ -607,9 +613,9 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       {tables.length === 0 && (
         <div className="canvas-hint">
           <div>
-            <div style={{ fontSize: 14, fontWeight: 600 }}>Il Progetto è vuoto</div>
-            <div className="muted" style={{ margin: '6px 0 14px' }}>Aggiungi la prima tabella, oppure scrivi file .sql nella cartella schema/.</div>
-            <button className="btn primary" onClick={addAtCentre}><Plus size={14} />Nuova tabella</button>
+            <div style={{ fontSize: 14, fontWeight: 600 }}>{tr('Il Progetto è vuoto', 'The Project is empty')}</div>
+            <div className="muted" style={{ margin: '6px 0 14px' }}>{tr('Aggiungi la prima tabella, oppure scrivi file .sql nella cartella schema/.', 'Add the first table, or write .sql files in the schema/ folder.')}</div>
+            <button className="btn primary" onClick={addAtCentre}><Plus size={14} />{tr('Nuova tabella', 'New table')}</button>
           </div>
         </div>
       )}

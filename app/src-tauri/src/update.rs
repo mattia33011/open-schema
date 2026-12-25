@@ -30,8 +30,8 @@ async fn find(app: &AppHandle) -> Res<Option<Update>> {
         // On Windows the installer takes over at once: what `RunEvent::Exit` does is done here.
         .on_before_exit(move || closing.state::<AppState>().terminals.close_all())
         .build()
-        .map_err(|e| format!("Aggiornamenti non disponibili: {e}"))?;
-    updater.check().await.map_err(|e| format!("Impossibile controllare gli aggiornamenti: {e}"))
+        .map_err(|e| open_schema_core::tr!("Aggiornamenti non disponibili: {e}", "Updates not available: {e}"))?;
+    updater.check().await.map_err(|e| open_schema_core::tr!("Impossibile controllare gli aggiornamenti: {e}", "Cannot check for updates: {e}"))
 }
 
 /// The newer version, if there is one.
@@ -43,7 +43,7 @@ pub async fn update_check(app: AppHandle) -> Res<Option<UpdateInfo>> {
 /// Downloads, saves the open Project, installs and restarts. Nothing is installed if saving fails.
 #[tauri::command]
 pub async fn update_install(app: AppHandle, state: State<'_, AppState>, on_progress: Channel<Progress>) -> Res<()> {
-    let mut update = find(&app).await?.ok_or("Hai già l'ultima versione")?;
+    let mut update = find(&app).await?.ok_or(open_schema_core::lang::pick("Hai già l'ultima versione", "You already have the latest version"))?;
     update.timeout = None; // that was for the check: a slow download may take minutes
     let mut done = 0;
     let bytes = update
@@ -55,13 +55,13 @@ pub async fn update_install(app: AppHandle, state: State<'_, AppState>, on_progr
             || {},
         )
         .await
-        .map_err(|e| format!("Aggiornamento non scaricato: {e}"))?;
+        .map_err(|e| open_schema_core::tr!("Aggiornamento non scaricato: {e}", "Update not downloaded: {e}"))?;
     let _ = on_progress.send(Progress { done, total: Some(done), installing: true });
-    save_now(&app, &state).map_err(|e| format!("Modifiche non salvate, aggiornamento annullato: {e}"))?;
+    save_now(&app, &state).map_err(|e| open_schema_core::tr!("Modifiche non salvate, aggiornamento annullato: {e}", "Changes not saved, update cancelled: {e}"))?;
     tauri::async_runtime::spawn_blocking(move || update.install(bytes))
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Aggiornamento non installato: {e}"))?;
+        .map_err(|e| open_schema_core::tr!("Aggiornamento non installato: {e}", "Update not installed: {e}"))?;
     app.request_restart(); // through ExitRequested and Exit: saves again and closes the terminals
     Ok(())
 }

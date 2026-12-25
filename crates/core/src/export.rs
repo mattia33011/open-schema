@@ -74,7 +74,7 @@ pub fn doc_of_diagram(p: &Project, path: &str) -> Result<ExportDoc, String> {
             d.diagrams = BTreeMap::from([(path.to_string(), diagram)]);
         }
         None if path == "diagrams/main.yaml" => d.diagrams.clear(),
-        None => return Err(format!("Diagramma {path} inesistente")),
+        None => return Err(crate::tr!("Diagramma {path} inesistente", "Diagram {path} does not exist")),
     }
     d.single = Some(path.to_string());
     Ok(d)
@@ -96,9 +96,9 @@ pub fn embed_json(doc: &ExportDoc) -> String {
 
 /// The template with the Project in its data slot.
 pub fn render(template: &str, doc: &ExportDoc) -> Result<String, String> {
-    let (before, after) = template.split_once(DATA_SLOT).ok_or("Template di esportazione senza il punto dei dati")?;
+    let (before, after) = template.split_once(DATA_SLOT).ok_or(crate::lang::pick("Template di esportazione senza il punto dei dati", "Export template without the slot for the data"))?;
     if after.contains(DATA_SLOT) {
-        return Err("Template di esportazione con più punti dei dati".into());
+        return Err(crate::lang::pick("Template di esportazione con più punti dei dati", "Export template with more than one slot for the data").into());
     }
     let json = embed_json(doc);
     Ok(format!("{before}{}{json}</script>{after}", DATA_SLOT.trim_end_matches("</script>")))

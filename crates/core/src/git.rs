@@ -34,7 +34,7 @@ fn run(dir: &Path, args: &[&str]) -> Res<Output> {
     let mut c = command(dir, args);
     // Only these transports: a pasted `ext::…` URL would run a command.
     c.env("GIT_ALLOW_PROTOCOL", "file:git:http:https:ssh");
-    c.output().map_err(|e| format!("git non trovato o non eseguibile: {e}"))
+    c.output().map_err(|e| crate::tr!("git non trovato o non eseguibile: {e}", "git not found or not executable: {e}"))
 }
 
 fn text(o: &Output) -> String {
@@ -62,7 +62,7 @@ fn top(path: &str) -> String {
 /// becoming options or leaving the repository.
 fn safe_arg(v: &str, what: &str) -> Res<()> {
     if v.is_empty() || v.starts_with('-') || v.chars().any(char::is_control) {
-        return Err(format!("{what} non valido: {v:?}"));
+        return Err(crate::tr!("{what} non valido: {v:?}", "Invalid {what}: {v:?}"));
     }
     Ok(())
 }
@@ -120,10 +120,10 @@ pub struct Status {
 
 /// Parses `git status --porcelain=v2 -z --branch` (ignored files are not asked for, and skipped).
 pub fn parse_status(raw: &[u8]) -> Res<Status> {
-    let text = std::str::from_utf8(raw).map_err(|_| "Percorso non UTF-8 nel repository: non gestito".to_string())?;
+    let text = std::str::from_utf8(raw).map_err(|_| crate::lang::pick("Percorso non UTF-8 nel repository: non gestito", "Path that is not UTF-8 in the repository: not supported").to_string())?;
     let mut st = Status::default();
     let mut records = text.split('\0');
-    let bad = |r: &str| format!("Stato Git non riconosciuto: {r:?}");
+    let bad = |r: &str| crate::tr!("Stato Git non riconosciuto: {r:?}", "Unknown Git status: {r:?}");
     while let Some(rec) = records.next() {
         if let Some(h) = rec.strip_prefix("# ") {
             let (key, value) = h.split_once(' ').unwrap_or((h, ""));
@@ -232,7 +232,7 @@ pub fn info(dir: &Path) -> GitInfo {
 pub fn ignored(dir: &Path) -> Res<Vec<String>> {
     let mut args = vec!["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--"];
     args.extend(TRACKED);
-    let raw = String::from_utf8(ok_bytes(dir, &args)?).map_err(|_| "Percorso non UTF-8 nel repository: non gestito".to_string())?;
+    let raw = String::from_utf8(ok_bytes(dir, &args)?).map_err(|_| crate::lang::pick("Percorso non UTF-8 nel repository: non gestito", "Path that is not UTF-8 in the repository: not supported").to_string())?;
     Ok(raw.split('\0').filter(|p| !p.is_empty()).map(str::to_string).collect())
 }
 
@@ -260,10 +260,10 @@ pub enum PullOutcome {
 pub fn pull(dir: &Path, stash: bool) -> Res<PullOutcome> {
     let before = status(dir)?;
     if merging(dir) || !conflicts_of(&before).is_empty() {
-        return Err("C'è già un'unione in corso: risolvi i conflitti o annullala".into());
+        return Err(crate::lang::pick("C'è già un'unione in corso: risolvi i conflitti o annullala", "A merge is already in progress: resolve the conflicts or abort it").into());
     }
     if before.upstream.is_none() {
-        return Err("Il ramo non ha un ramo remoto da cui prendere le modifiche".into());
+        return Err(crate::lang::pick("Il ramo non ha un ramo remoto da cui prendere le modifiche", "The branch has no remote branch to pull from").into());
     }
     let local = in_project(dir, &before);
     let dirty = !local.is_empty();
@@ -288,7 +288,7 @@ pub fn pull(dir: &Path, stash: bool) -> Res<PullOutcome> {
         if !found.is_empty() {
             return Ok(PullOutcome::Conflicts { files: found });
         }
-        let note = if dirty { " Le tue modifiche sono al sicuro nello stash di Git." } else { "" };
+        let note = if dirty { crate::lang::pick(" Le tue modifiche sono al sicuro nello stash di Git.", " Your changes are safe in Git's stash.") } else { "" };
         return Err(format!("{}.{note}", failure(&args, &o)));
     }
     if dirty { stash_apply(dir) } else { Ok(PullOutcome::Merged) }
@@ -296,7 +296,7 @@ pub fn pull(dir: &Path, stash: bool) -> Res<PullOutcome> {
 
 /// Applies the stash a pull took, and drops it once it applied cleanly; on conflicts it stays.
 pub fn stash_apply(dir: &Path) -> Res<PullOutcome> {
-    let n = stash_index(dir).ok_or("Nessuna modifica messa da parte da riapplicare")?;
+    let n = stash_index(dir).ok_or(crate::lang::pick("Nessuna modifica messa da parte da riapplicare", "No changes set aside to reapply"))?;
     let entry = format!("stash@{{{n}}}");
     let o = run(dir, &["stash", "apply", &entry])?;
     let found = conflicts_of(&status(dir)?);
@@ -305,7 +305,7 @@ pub fn stash_apply(dir: &Path) -> Res<PullOutcome> {
         return Ok(PullOutcome::Conflicts { files: found });
     }
     if !o.status.success() {
-        return Err(format!("{} Le modifiche restano nello stash di Git.", failure(&["stash apply"], &o)));
+        return Err(crate::tr!("{} Le modifiche restano nello stash di Git.", "{} The changes stay in Git's stash.", failure(&["stash apply"], &o)));
     }
     ok(dir, &["stash", "drop", &entry])?;
     Ok(PullOutcome::Merged)
@@ -344,7 +344,7 @@ pub enum Side {
 pub fn resolve(dir: &Path, path: &str, side: Side) -> Res<()> {
     let st = status(dir)?;
     let found = conflicts_of(&st);
-    let c = found.iter().find(|c| c.path == path).ok_or_else(|| format!("{path} non è in conflitto"))?;
+    let c = found.iter().find(|c| c.path == path).ok_or_else(|| crate::tr!("{path} non è in conflitto", "{path} is not in conflict"))?;
     let merge = merging(dir);
     // In a merge the local side is `ours`; in an applied stash it is the stash, `theirs`.
     let ours = (side == Side::Mine) == merge;
@@ -362,10 +362,10 @@ pub fn resolve(dir: &Path, path: &str, side: Side) -> Res<()> {
 /// Hands one conflicted file to the merge tool the user configured in Git.
 pub fn resolve_with_tool(dir: &Path, path: &str) -> Res<()> {
     let found = conflicts_of(&status(dir)?);
-    let c = found.iter().find(|c| c.path == path).ok_or_else(|| format!("{path} non è in conflitto"))?;
+    let c = found.iter().find(|c| c.path == path).ok_or_else(|| crate::tr!("{path} non è in conflitto", "{path} is not in conflict"))?;
     // Delete/modify conflicts make the tool ask on a terminal and leave `_BASE_`/`_LOCAL_` files in the Project.
     if !["UU", "AA"].contains(&c.code.as_str()) {
-        return Err("Questo conflitto (file eliminato da un lato) si risolve con Mia o Loro".into());
+        return Err(crate::lang::pick("Questo conflitto (file eliminato da un lato) si risolve con Mia o Loro", "This conflict (file deleted on one side) is resolved with Mine or Theirs").into());
     }
     ok(dir, &["-c", "mergetool.keepBackup=false", "mergetool", "--no-prompt", "--", &top(path)])?;
     settle_stash(dir, merging(dir))
@@ -374,10 +374,10 @@ pub fn resolve_with_tool(dir: &Path, path: &str) -> Res<()> {
 /// Concludes a merge whose conflicts are all resolved.
 pub fn finish_merge(dir: &Path) -> Res<()> {
     if !merging(dir) {
-        return Err("Nessuna unione in corso".into());
+        return Err(crate::lang::pick("Nessuna unione in corso", "No merge in progress").into());
     }
     if !conflicts_of(&status(dir)?).is_empty() {
-        return Err("Restano file in conflitto".into());
+        return Err(crate::lang::pick("Restano file in conflitto", "There are still files in conflict").into());
     }
     ok(dir, &["commit", "--no-edit"]).map(|_| ())
 }
@@ -386,7 +386,7 @@ pub fn finish_merge(dir: &Path) -> Res<()> {
 /// are restored by Git.
 pub fn abort_merge(dir: &Path) -> Res<()> {
     if !merging(dir) {
-        return Err("Nessuna unione in corso".into());
+        return Err(crate::lang::pick("Nessuna unione in corso", "No merge in progress").into());
     }
     ok(dir, &["merge", "--abort"]).map(|_| ())
 }
@@ -402,10 +402,10 @@ pub fn trailer(assisted: &[String]) -> Option<String> {
 pub fn commit(dir: &Path, message: &str, assisted: &[String]) -> Res<String> {
     let message = message.trim();
     if message.is_empty() {
-        return Err("Il messaggio del commit è vuoto".into());
+        return Err(crate::lang::pick("Il messaggio del commit è vuoto", "The commit message is empty").into());
     }
     if merging(dir) {
-        return Err("Un'unione è in corso: concludila prima".into());
+        return Err(crate::lang::pick("Un'unione è in corso: concludila prima", "A merge is in progress: finish it first").into());
     }
     let full = match trailer(assisted) {
         Some(t) => format!("{message}\n\n{t}"),
@@ -423,10 +423,10 @@ pub fn commit(dir: &Path, message: &str, assisted: &[String]) -> Res<String> {
     let mut diff = vec!["diff", "--cached", "--name-only", "-z", "--no-renames", "--"];
     diff.extend(TRACKED);
     let staged = ok_bytes(dir, &diff)?;
-    let staged = String::from_utf8(staged).map_err(|_| "Percorso non UTF-8 nel repository: non gestito".to_string())?;
+    let staged = String::from_utf8(staged).map_err(|_| crate::lang::pick("Percorso non UTF-8 nel repository: non gestito", "Path that is not UTF-8 in the repository: not supported").to_string())?;
     let specs: Vec<String> = staged.split('\0').filter(|p| !p.is_empty()).map(top).collect();
     if specs.is_empty() {
-        return Err("Nessuna modifica del Progetto da committare".into());
+        return Err(crate::lang::pick("Nessuna modifica del Progetto da committare", "No Project changes to commit").into());
     }
     let mut args = vec!["commit", "-m", &full, "--"];
     args.extend(specs.iter().map(String::as_str));
@@ -448,8 +448,8 @@ pub enum PushOutcome {
 /// remote there is (and becomes its upstream).
 pub fn push(dir: &Path) -> Res<PushOutcome> {
     let st = status(dir)?;
-    let branch = st.branch.as_deref().ok_or("Nessun ramo da inviare (HEAD staccato)")?;
-    safe_arg(branch, "Nome del ramo")?;
+    let branch = st.branch.as_deref().ok_or(crate::lang::pick("Nessun ramo da inviare (HEAD staccato)", "No branch to push (detached HEAD)"))?;
+    safe_arg(branch, crate::lang::pick("Nome del ramo", "branch name"))?;
     let args: Vec<String> = if st.upstream.is_some() {
         vec!["push".into()]
     } else {
@@ -458,10 +458,10 @@ pub fn push(dir: &Path) -> Res<PushOutcome> {
         // (a remote named like an option is refused below)
         let remote = match (it.next(), it.next()) {
             (Some(r), None) => r,
-            (None, _) => return Err("Nessun remoto configurato".into()),
-            _ => return Err("Più remoti configurati: imposta il ramo remoto con Git".into()),
+            (None, _) => return Err(crate::lang::pick("Nessun remoto configurato", "No remote configured").into()),
+            _ => return Err(crate::lang::pick("Più remoti configurati: imposta il ramo remoto con Git", "More than one remote configured: set the remote branch with Git").into()),
         };
-        safe_arg(remote, "Nome del remoto")?;
+        safe_arg(remote, crate::lang::pick("Nome del remoto", "remote name"))?;
         vec!["push".into(), "-u".into(), remote.into(), branch.into()]
     };
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -479,8 +479,8 @@ pub fn push(dir: &Path) -> Res<PushOutcome> {
 pub fn clone(url: &str, into: &Path) -> Res<()> {
     safe_arg(url, "URL")?;
     let parent = into.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let name = into.file_name().and_then(|n| n.to_str()).ok_or("Cartella di destinazione non valida")?;
-    safe_arg(name, "Cartella")?;
+    let name = into.file_name().and_then(|n| n.to_str()).ok_or(crate::lang::pick("Cartella di destinazione non valida", "Invalid destination folder"))?;
+    safe_arg(name, crate::lang::pick("Cartella", "folder"))?;
     ok(parent, &["clone", "--quiet", "--", url, name]).map(|_| ())
 }
 
@@ -499,7 +499,7 @@ pub struct RemoteScan {
 /// into a temporary folder, then only the list of its files. An empty repository holds nothing.
 pub fn probe(url: &str) -> Res<RemoteScan> {
     safe_arg(url, "URL")?;
-    let tmp = tempfile::tempdir().map_err(|e| format!("Cartella temporanea non creata: {e}"))?;
+    let tmp = tempfile::tempdir().map_err(|e| crate::tr!("Cartella temporanea non creata: {e}", "Temporary folder not created: {e}"))?;
     ok(tmp.path(), &["clone", "--quiet", "--no-checkout", "--depth", "1", "--filter=blob:none", "--", url, "r"])?;
     let Ok(list) = ok_bytes(&tmp.path().join("r"), &["ls-tree", "-r", "-z", "--name-only", "HEAD"]) else { return Ok(RemoteScan::default()) };
     let mut out = RemoteScan::default();
@@ -525,7 +525,7 @@ pub fn init(dir: &Path, remote: Option<&str>) -> Res<()> {
     }
     if let Some(u) = remote {
         if ok(dir, &["remote"])?.lines().any(|r| r == "origin") {
-            return Err("Il remoto origin esiste già".into());
+            return Err(crate::lang::pick("Il remoto origin esiste già", "The remote origin already exists").into());
         }
         ok(dir, &["remote", "add", "origin", "--", u])?;
     }
@@ -567,17 +567,17 @@ pub fn refs(dir: &Path) -> Res<Vec<RefInfo>> {
 /// The Project as it was at a commit or branch (`None` before the first commit).
 pub fn state_at(dir: &Path, rev: Option<&str>) -> Res<State> {
     let Some(rev) = rev else { return Ok(State::default()) };
-    safe_arg(rev, "Riferimento")?;
-    let oid = ok(dir, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).map_err(|_| format!("Riferimento Git sconosciuto: {rev}"))?;
+    safe_arg(rev, crate::lang::pick("Riferimento", "reference"))?;
+    let oid = ok(dir, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).map_err(|_| crate::tr!("Riferimento Git sconosciuto: {rev}", "Unknown Git reference: {rev}"))?;
     let prefix = ok(dir, &["rev-parse", "--show-prefix"])?;
     let mut args = vec!["ls-tree", "-r", "-z", "--name-only", oid.as_str(), "--"];
     args.extend(TRACKED);
-    let listing = String::from_utf8(ok_bytes(dir, &args)?).map_err(|_| "Percorso non UTF-8 nel repository: non gestito".to_string())?;
+    let listing = String::from_utf8(ok_bytes(dir, &args)?).map_err(|_| crate::lang::pick("Percorso non UTF-8 nel repository: non gestito", "Path that is not UTF-8 in the repository: not supported").to_string())?;
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     for rel in listing.split('\0').filter(|p| !p.is_empty()) {
         // Paths come from the repository, still never write outside the folder.
         if Path::new(rel).components().any(|c| !matches!(c, Component::Normal(_))) {
-            return Err(format!("Percorso non valido nel repository: {rel}"));
+            return Err(crate::tr!("Percorso non valido nel repository: {rel}", "Invalid path in the repository: {rel}"));
         }
         // `ls-tree` lists from the working folder; `show` wants the path from the top.
         let content = ok_bytes(dir, &["show", &format!("{oid}:{prefix}{rel}")])?;

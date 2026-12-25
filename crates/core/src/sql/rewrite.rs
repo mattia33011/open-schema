@@ -9,8 +9,8 @@ use pg_query::{DeparseOptions, NodeEnum, NodeMut};
 fn first_stmt(sql: &str) -> Result<NodeEnum, String> {
     let r = pg_query::parse(sql, 0).map_err(|e| e.to_string())?;
     match r.protobuf.stmts.as_slice() {
-        [s] => s.stmt.as_ref().and_then(|n| n.node.clone()).ok_or_else(|| "istruzione vuota".into()),
-        _ => Err("attesa una sola istruzione".into()),
+        [s] => s.stmt.as_ref().and_then(|n| n.node.clone()).ok_or_else(|| crate::lang::pick("istruzione vuota", "empty statement").into()),
+        _ => Err(crate::lang::pick("attesa una sola istruzione", "expected a single statement").into()),
     }
 }
 
@@ -19,11 +19,11 @@ pub fn canonical_type(t: &str) -> Result<String, String> {
     match first_stmt(&format!("CREATE TABLE t (c {t})"))? {
         NodeEnum::CreateStmt(c) => match c.table_elts.first().and_then(|e| e.node.as_ref()) {
             Some(NodeEnum::ColumnDef(cd)) if c.table_elts.len() == 1 && cd.constraints.is_empty() && cd.coll_clause.is_none() => {
-                deparse_type(cd.type_name.as_ref().ok_or("tipo mancante")?)
+                deparse_type(cd.type_name.as_ref().ok_or(crate::lang::pick("tipo mancante", "missing type"))?)
             }
-            _ => Err(format!("tipo non valido: {t}")),
+            _ => Err(crate::tr!("tipo non valido: {t}", "invalid type: {t}")),
         },
-        _ => Err(format!("tipo non valido: {t}")),
+        _ => Err(crate::tr!("tipo non valido: {t}", "invalid type: {t}")),
     }
 }
 
@@ -31,10 +31,10 @@ pub fn canonical_type(t: &str) -> Result<String, String> {
 pub fn canonical_expr(e: &str) -> Result<String, String> {
     match first_stmt(&format!("SELECT {e}"))? {
         NodeEnum::SelectStmt(s) if s.target_list.len() == 1 && s.from_clause.is_empty() => match s.target_list[0].node.as_ref() {
-            Some(NodeEnum::ResTarget(rt)) if rt.name.is_empty() => deparse_expr(rt.val.as_deref().ok_or("espressione vuota")?),
-            _ => Err(format!("espressione non valida: {e}")),
+            Some(NodeEnum::ResTarget(rt)) if rt.name.is_empty() => deparse_expr(rt.val.as_deref().ok_or(crate::lang::pick("espressione vuota", "empty expression"))?),
+            _ => Err(crate::tr!("espressione non valida: {e}", "invalid expression: {e}")),
         },
-        _ => Err(format!("espressione non valida: {e}")),
+        _ => Err(crate::tr!("espressione non valida: {e}", "invalid expression: {e}")),
     }
 }
 
@@ -54,17 +54,17 @@ fn rename_columns(root: &mut NodeEnum, old: &str, new: &str) {
 
 /// Expression with column `old` renamed to `new`.
 pub fn rename_column_in_expr(expr: &str, old: &str, new: &str) -> Result<String, String> {
-    let NodeEnum::SelectStmt(mut s) = first_stmt(&format!("SELECT {expr}"))? else { return Err("espressione non valida".into()) };
+    let NodeEnum::SelectStmt(mut s) = first_stmt(&format!("SELECT {expr}"))? else { return Err(crate::lang::pick("espressione non valida", "invalid expression").into()) };
     let rt = s.target_list.first_mut().and_then(|n| n.node.as_mut());
-    let Some(NodeEnum::ResTarget(rt)) = rt else { return Err("espressione non valida".into()) };
-    let mut val = rt.val.as_deref().and_then(|n| n.node.clone()).ok_or("espressione vuota")?;
+    let Some(NodeEnum::ResTarget(rt)) = rt else { return Err(crate::lang::pick("espressione non valida", "invalid expression").into()) };
+    let mut val = rt.val.as_deref().and_then(|n| n.node.clone()).ok_or(crate::lang::pick("espressione vuota", "empty expression"))?;
     rename_columns(&mut val, old, new);
     deparse_expr(&Node { node: Some(val) })
 }
 
 /// `CREATE INDEX` definition with its table and/or a column renamed.
 pub fn rename_in_index(def: &str, table: Option<&QName>, column: Option<(&str, &str)>) -> Result<String, String> {
-    let NodeEnum::IndexStmt(mut ix) = first_stmt(def)? else { return Err("definizione di indice non valida".into()) };
+    let NodeEnum::IndexStmt(mut ix) = first_stmt(def)? else { return Err(crate::lang::pick("definizione di indice non valida", "invalid index definition").into()) };
     if let (Some(t), Some(rv)) = (table, ix.relation.as_mut()) {
         rv.schemaname = t.schema.clone();
         rv.relname = t.name.clone();
@@ -114,7 +114,7 @@ pub fn index_uses_column(def: &str, col: &str) -> bool {
 
 /// `CREATE INDEX` definition with a new index name.
 pub fn rename_index(def: &str, name: &str) -> Result<String, String> {
-    let NodeEnum::IndexStmt(mut ix) = first_stmt(def)? else { return Err("definizione di indice non valida".into()) };
+    let NodeEnum::IndexStmt(mut ix) = first_stmt(def)? else { return Err(crate::lang::pick("definizione di indice non valida", "invalid index definition").into()) };
     ix.idxname = name.to_string();
     deparse_index(NodeEnum::IndexStmt(ix))
 }

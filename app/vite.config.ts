@@ -7,6 +7,7 @@ export default defineConfig({
   plugins: [react()],
   test: {
     include: ['src/**/*.test.ts'],
+    setupFiles: ['src/test-setup.ts'],
     coverage: { include: ['src/lib/**'], thresholds: { lines: 100, branches: 100, functions: 100, statements: 100 } },
   },
 })

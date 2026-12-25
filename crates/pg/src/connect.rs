@@ -94,8 +94,8 @@ pub fn tls_connector(ds: &Datasource) -> Result<Option<native_tls::TlsConnector>
         b.danger_accept_invalid_hostnames(true);
     }
     if let Some(path) = &ds.ssl_root_cert {
-        let pem = std::fs::read(path).map_err(|e| format!("Certificato CA {path}: {e}"))?;
-        let cert = native_tls::Certificate::from_pem(&pem).map_err(|e| format!("Certificato CA {path}: {e}"))?;
+        let pem = std::fs::read(path).map_err(|e| open_schema_core::tr!("Certificato CA {path}: {e}", "CA certificate {path}: {e}"))?;
+        let cert = native_tls::Certificate::from_pem(&pem).map_err(|e| open_schema_core::tr!("Certificato CA {path}: {e}", "CA certificate {path}: {e}"))?;
         b.add_root_certificate(cert);
     }
     b.build().map(Some).map_err(|e| format!("TLS: {e}"))
@@ -104,7 +104,7 @@ pub fn tls_connector(ds: &Datasource) -> Result<Option<native_tls::TlsConnector>
 /// A warning when a protected environment is reached without verified encryption.
 pub fn ssl_warning(ds: &Datasource, protected: bool) -> Option<String> {
     (protected && matches!(ds.ssl, SslMode::Disable | SslMode::Prefer))
-        .then(|| format!("Ambiente protetto con SSL «{}»: la connessione può non essere cifrata. Usa almeno «require».", ssl_name(ds.ssl)))
+        .then(|| open_schema_core::tr!("Ambiente protetto con SSL «{}»: la connessione può non essere cifrata. Usa almeno «require».", "Protected environment with SSL “{}”: the connection may not be encrypted. Use at least “require”.", ssl_name(ds.ssl)))
 }
 
 pub fn ssl_name(m: SslMode) -> &'static str {
@@ -168,7 +168,7 @@ pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, Str
         cfg.ssl_mode(if ds.ssl == SslMode::Prefer { tokio_postgres::config::SslMode::Prefer } else { tokio_postgres::config::SslMode::Require });
     }
     let unreachable = |e: std::io::Error| red(format!("{}:{}: {e}", ds.host, ds.port));
-    let late = || format!("{}:{}: nessuna risposta entro 15 s", ds.host, ds.port);
+    let late = || open_schema_core::tr!("{}:{}: nessuna risposta entro 15 s", "{}:{}: no answer within 15 s", ds.host, ds.port);
     // TLS checks the datasource's real host name, also through the tunnel.
     let started = match tunnel.as_ref().map(|t| &t.endpoint) {
         #[cfg(unix)]
@@ -186,10 +186,10 @@ pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, Str
             handshake(&cfg, stream, tls, &ds.host).await
         }
     };
-    let (client, notices, task) = started.map_err(|_| "Connessione: nessuna risposta entro 15 s".to_string())?.map_err(|e| {
+    let (client, notices, task) = started.map_err(|_| open_schema_core::lang::pick("Connessione: nessuna risposta entro 15 s", "Connection: no answer within 15 s").to_string())?.map_err(|e| {
         // The driver reports a missing password as a bare "invalid configuration".
         if password.is_none() && e.as_db_error().is_none() && e.to_string() == "invalid configuration" {
-            return "Il server richiede una password: salvala nel portachiavi, in ~/.pgpass o in OPEN_SCHEMA_PASSWORD_<ID>".to_string();
+            return open_schema_core::lang::pick("Il server richiede una password: salvala nel portachiavi, in ~/.pgpass o in OPEN_SCHEMA_PASSWORD_<ID>", "The server asks for a password: save it in the keychain, in ~/.pgpass or in OPEN_SCHEMA_PASSWORD_<ID>").to_string();
         }
         red(error_text(&e))
     })?;

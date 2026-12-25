@@ -71,7 +71,7 @@ pub async fn impacts(c: &mut Conn, plan: &mut Plan) -> Result<(), String> {
         let text = match r {
             Ok(0) if !s.destructive => None,
             Ok(n) => Some(impact_text(&i.message, n)),
-            Err(e) => Some(format!("controllo non riuscito: {}", c.redact(&e))),
+            Err(e) => Some(open_schema_core::tr!("controllo non riuscito: {}", "check failed: {}", c.redact(&e))),
         };
         s.note = match (s.note.take(), text) {
             (Some(a), Some(b)) => Some(format!("{a} — {b}")),
@@ -171,15 +171,15 @@ pub fn applied_items(o: &Outcome) -> Vec<String> {
 
 /// Plain-text log of an outcome ("Scarica log").
 pub fn log(o: &Outcome, header: &str) -> String {
-    let mut out = format!("{header}\n{} in {} ms\n\n", if o.ok { "Completato" } else { "Non riuscito" }, o.ms);
+    let mut out = format!("{header}\n{} in {} ms\n\n", if o.ok { open_schema_core::lang::pick("Completato", "Completed") } else { open_schema_core::lang::pick("Non riuscito", "Failed") }, o.ms);
     for s in &o.steps {
         let st = match s.status {
             Status::Ok => "OK",
-            Status::Failed => "ERRORE",
-            Status::Skipped => "NON ESEGUITA",
-            Status::RolledBack => "ANNULLATA",
+            Status::Failed => open_schema_core::lang::pick("ERRORE", "ERROR"),
+            Status::Skipped => open_schema_core::lang::pick("NON ESEGUITA", "NOT RUN"),
+            Status::RolledBack => open_schema_core::lang::pick("ANNULLATA", "ROLLED BACK"),
         };
-        out.push_str(&format!("[{st}] {} ms{}\n{}\n", s.ms, s.rows.map(|r| format!(" · {r} righe")).unwrap_or_default(), s.sql));
+        out.push_str(&format!("[{st}] {} ms{}\n{}\n", s.ms, s.rows.map(|r| open_schema_core::tr!(" · {r} righe", " · {r} rows")).unwrap_or_default(), s.sql));
         for n in &s.notices {
             out.push_str(&format!("  {n}\n"));
         }
@@ -191,10 +191,16 @@ pub fn log(o: &Outcome, header: &str) -> String {
     out
 }
 
-/// The impact message with its count; Italian singular for one row or value.
+/// The impact message with its count; singular for one row or value.
 fn impact_text(message: &str, n: i64) -> String {
-    let m = if n == 1 { message.replace("{n} righe", "1 riga").replace("{n} valori più lunghi", "1 valore più lungo") } else { message.to_string() };
-    m.replace("{n}", &n.to_string())
+    const ONE: [(&str, &str); 4] = [
+        ("{n} righe", "1 riga"),
+        ("{n} valori più lunghi", "1 valore più lungo"),
+        ("{n} rows", "1 row"),
+        ("{n} values longer", "1 value longer"),
+    ];
+    let one = if n == 1 { &ONE[..] } else { &[] };
+    one.iter().fold(message.to_string(), |m, (many, single)| m.replace(many, single)).replace("{n}", &n.to_string())
 }
 
 #[cfg(test)]
@@ -208,6 +214,9 @@ mod tests {
         assert_eq!(impact_text("{n} valori più lunghi di 10 caratteri", 1), "1 valore più lungo di 10 caratteri");
         assert_eq!(impact_text("{n} valori più lunghi di 10 caratteri", 0), "0 valori più lunghi di 10 caratteri");
         assert_eq!(impact_text("fallirà se la tabella ha righe ({n})", 1), "fallirà se la tabella ha righe (1)");
+        assert_eq!(impact_text("Deletes {n} rows", 1), "Deletes 1 row");
+        assert_eq!(impact_text("{n} values longer than 10 characters", 1), "1 value longer than 10 characters");
+        assert_eq!(impact_text("{n} values longer than 10 characters", 2), "2 values longer than 10 characters");
     }
 
     use super::*;

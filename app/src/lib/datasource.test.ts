@@ -3,7 +3,7 @@ import type { CompareChange, Datasource, Part, Plan, CompareSide as Side, Step }
 import type { EnvView, Outcome, StepOutcome } from '../api/core';
 import {
   bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
-  items, label, outcomeSummary, parseRoles, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, STATUS_IT, syncChoice,
+  items, label, outcomeSummary, parseRoles, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, STATUS_LABEL, syncChoice,
 } from './datasource';
 
 const ch = (id: string, part: Part, side: Side, project: string | null, db: string | null, extra: Partial<CompareChange> = {}, name = { schema: 'shop', name: 'orders' }): CompareChange =>
@@ -159,7 +159,7 @@ describe('outcome', () => {
     expect(duration(2000)).toBe('2 s');
     expect(seconds(600)).toBe('0,6 s');
     expect(clock(new Date(2026, 10, 12, 9, 5))).toBe('09:05');
-    expect(STATUS_IT.RolledBack).toContain('rollback');
+    expect(STATUS_LABEL().RolledBack).toContain('rollback');
   });
   it('summarises a success', () => {
     const o: Outcome = { steps: [so('Ok'), so('Ok', ['n1', 'n2'])], ok: true, ms: 1840 };

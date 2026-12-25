@@ -486,7 +486,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             cmp.ignored += 1;
             continue;
         }
-        let blocked = o.lint_errors.contains(&k.name).then(|| "Errori di lint nel Progetto: esclusa da Applica".to_string());
+        let blocked = o.lint_errors.contains(&k.name).then(|| crate::lang::pick("Errori di lint nel Progetto: esclusa da Applica", "Lint errors in the Project: left out of Apply").to_string());
         let (rename, project, db) = match rename {
             // A renamed table or column shows its old definition on the side that still has it.
             Some((r, rp, rd)) => (Some(r.clone()), if r.proposed { rp.clone() } else { p.map(|t| t.show) }, if r.proposed { d.map(|t| t.show) } else { rd.clone() }),

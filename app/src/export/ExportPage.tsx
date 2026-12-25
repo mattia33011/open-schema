@@ -3,10 +3,11 @@ import type { Diagram, ExportDoc, ProjectView, Usage } from '../api/bindings';
 import { DocsView, TableDoc } from '../components/Docs';
 import { autoLayout, MAIN_DIAGRAM, tkey } from '../lib/model';
 import { ExportDiagram } from './ExportDiagram';
+import { tr } from '../lib/lang';
 
 /** "Tutte le tabelle" when the Project has no main diagram file: every table, laid out like the app does. */
 const allTables = (doc: ExportDoc): Diagram => ({
-  diagram: 'Tutte le tabelle', show: 'columns', areas: [], notes: [],
+  diagram: tr('Tutte le tabelle', 'All tables'), show: 'columns', areas: [], notes: [],
   entities: [...autoLayout(doc.tables)].map(([ref, p]) => ({ ref, x: p.x, y: p.y, color: null, columns: null, ai: null })),
 });
 
@@ -44,17 +45,17 @@ function SingleDiagram({ doc }: { doc: ExportDoc }) {
       <header className="topbar"><b className="grow">{doc.name}</b><span className="muted">{diagram.diagram}</span></header>
       <div id="diagram"><ExportDiagram diagram={diagram} tables={doc.tables} onOpen={goDoc} heightPx={heightPx} /></div>
       <main className="docs-page" style={{ maxWidth: 900, margin: '0 auto' }}>
-        <h1 style={{ fontSize: 18 }}>Tabelle del diagramma ({tables.length})</h1>
+        <h1 style={{ fontSize: 18 }}>{tr('Tabelle del diagramma (', 'Tables in the diagram (')}{tables.length})</h1>
         {tables.map((t) => {
           const k = tkey(t);
           return (
-            <section key={k} id={`doc:${k}`} aria-label={`Tabella ${k}`} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
+            <section key={k} id={`doc:${k}`} aria-label={tr(`Tabella ${k}`, `Table ${k}`)} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
               <TableDoc table={t} tables={doc.tables} usages={usagesOf(k)} onGo={goDoc} />
-              <a className="btn" href="#diagram" onClick={(e) => { e.preventDefault(); scroller.current?.scrollTo({ top: 0, behavior: 'smooth' }); }}>↑ Torna al diagramma</a>
+              <a className="btn" href="#diagram" onClick={(e) => { e.preventDefault(); scroller.current?.scrollTo({ top: 0, behavior: 'smooth' }); }}>{tr('↑ Torna al diagramma', '↑ Back to the diagram')}</a>
             </section>
           );
         })}
-        {!tables.length && <p className="faint">Il diagramma non ha tabelle.</p>}
+        {!tables.length && <p className="faint">{tr('Il diagramma non ha tabelle.', 'The diagram has no tables.')}</p>}
       </main>
     </div>
   );
@@ -66,8 +67,8 @@ export function ExportPage({ doc }: { doc: ExportDoc }) {
   const top = (
     <header className="topbar">
       <b className="grow">{doc.name}</b>
-      <a className="btn" href="#/doc">Documentazione</a>
-      <a className="btn" href="#/diagram">Diagrammi</a>
+      <a className="btn" href="#/doc">{tr('Documentazione', 'Documentation')}</a>
+      <a className="btn" href="#/diagram">{tr('Diagrammi', 'Diagrams')}</a>
     </header>
   );
   const view: ProjectView = { root: '', name: doc.name, tables: doc.tables, objects: [], diagrams: doc.diagrams, issues: [], review: [], can_undo: false, can_redo: false };
@@ -76,13 +77,13 @@ export function ExportPage({ doc }: { doc: ExportDoc }) {
     const synthetic = !doc.diagrams[MAIN_DIAGRAM] && doc.tables.length > 0;
     const diagram = rest ? doc.diagrams[rest] ?? (synthetic && rest === MAIN_DIAGRAM ? allTables(doc) : undefined) : undefined;
     if (!rest) {
-      const list: [string, { diagram: string }][] = [...(synthetic ? [[MAIN_DIAGRAM, { diagram: 'Tutte le tabelle' }] as [string, { diagram: string }]] : []), ...Object.entries(doc.diagrams)];
+      const list: [string, { diagram: string }][] = [...(synthetic ? [[MAIN_DIAGRAM, { diagram: tr('Tutte le tabelle', 'All tables') }] as [string, { diagram: string }]] : []), ...Object.entries(doc.diagrams)];
       return (
         <>
           {top}
           <main className="docs-page">
             {list.length ? <ul>{list.map(([path, d]) => <li key={path}><a href={`#/diagram/${encodeURIComponent(path)}`}>{d.diagram}</a></li>)}</ul>
-              : <p className="faint">Nessun diagramma.</p>}
+              : <p className="faint">{tr('Nessun diagramma.', 'No diagrams.')}</p>}
           </main>
         </>
       );
@@ -91,7 +92,7 @@ export function ExportPage({ doc }: { doc: ExportDoc }) {
       <>
         {top}
         {diagram ? <ExportDiagram diagram={diagram} tables={doc.tables} onOpen={(k) => { location.hash = `#/doc/${encodeURIComponent(k)}`; }} />
-          : <p className="faint" style={{ padding: 16 }}>Diagramma non trovato.</p>}
+          : <p className="faint" style={{ padding: 16 }}>{tr('Diagramma non trovato.', 'Diagram not found.')}</p>}
       </>
     );
   }

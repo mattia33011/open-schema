@@ -7,6 +7,7 @@ import { ChevronDown, PanelBottom, PanelRight, Sparkles, SquareTerminal, X } fro
 import { core, errorText, type AgentRow } from '../api/core';
 import { startable } from '../lib/agents';
 import { Menu } from './ui';
+import { tr } from '../lib/lang';
 
 export type Dock = 'bottom' | 'right';
 type Tab = { key: number; title: string; launch: string | null; analyze?: string[] };
@@ -133,34 +134,34 @@ export function TerminalPanel({ visible, dock, onDock, onHide, onEmpty, onError,
     if (!e.detail || (e.target as Element).closest('[aria-haspopup], [role=menu], .rev')) return;
     requestAnimationFrame(() => panel.current?.querySelector<HTMLElement>('.term-view:not([hidden]) .xterm-helper-textarea')?.focus());
   };
-  const move = dock === 'bottom' ? 'Sposta a destra' : 'Sposta in basso';
+  const move = dock === 'bottom' ? tr('Sposta a destra', 'Move to the right') : tr('Sposta in basso', 'Move to the bottom');
   return (
-    <section ref={panel} className="term-panel" aria-label="Agente" hidden={!visible} onClick={refocus}>
+    <section ref={panel} className="term-panel" aria-label={tr('Agente', 'Agent')} hidden={!visible} onClick={refocus}>
       <div className="agent-h">
         <Sparkles size={16} className="agent-i" />
-        <b>Agente</b>{working && <span className="agent-dot" role="img" aria-label="Al lavoro" title="Al lavoro" />}
+        <b>{tr('Agente', 'Agent')}</b>{working && <span className="agent-dot" role="img" aria-label={tr('Al lavoro', 'Working')} title={tr('Al lavoro', 'Working')} />}
         <span className="spacer" />
-        <Menu align="right" label="Agenti e terminali" trigger={(open) => <button className="agent-chip" aria-label="Agenti e terminali" aria-haspopup="menu" onClick={open}><span>{current?.title ?? 'Avvia agente'}</span><ChevronDown size={12} /></button>}
+        <Menu align="right" label={tr('Agenti e terminali', 'Agents and terminals')} trigger={(open) => <button className="agent-chip" aria-label={tr('Agenti e terminali', 'Agents and terminals')} aria-haspopup="menu" onClick={open}><span>{current?.title ?? tr('Avvia agente', 'Start an agent')}</span><ChevronDown size={12} /></button>}
           items={[
-            { heading: 'Avvia' },
-            ...(found.length ? found.map((a) => ({ label: a.name, onClick: () => add(a.name, a.launch) })) : [{ label: 'Nessun coding agent trovato nel PATH', onClick: () => {}, disabled: true }]),
-            { label: <><SquareTerminal size={13} />Nuovo terminale</>, onClick: () => add('Shell', null) },
-            ...(current ? ['sep' as const, { label: <><X size={13} />Chiudi {current.title}</>, danger: true, onClick: () => close(current.key) }] : []),
+            { heading: tr('Avvia', 'Start') },
+            ...(found.length ? found.map((a) => ({ label: a.name, onClick: () => add(a.name, a.launch) })) : [{ label: tr('Nessun coding agent trovato nel PATH', 'No coding agent found in the PATH'), onClick: () => {}, disabled: true }]),
+            { label: <><SquareTerminal size={13} />{tr('Nuovo terminale', 'New terminal')}</>, onClick: () => add('Shell', null) },
+            ...(current ? ['sep' as const, { label: <><X size={13} />{tr('Chiudi ', 'Close ')}{current.title}</>, danger: true, onClick: () => close(current.key) }] : []),
           ]} />
         {current && <button className="icon-btn sm" aria-label={move} title={move} onClick={() => onDock(dock === 'bottom' ? 'right' : 'bottom')}>{dock === 'bottom' ? <PanelRight size={15} /> : <PanelBottom size={15} />}</button>}
-        <button className="icon-btn sm" aria-label="Nascondi agente" title={current ? 'Nascondi (continua a lavorare)' : 'Nascondi'} onClick={onHide}><X size={15} /></button>
+        <button className="icon-btn sm" aria-label={tr('Nascondi agente', 'Hide agent')} title={current ? tr('Nascondi (continua a lavorare)', 'Hide (it keeps working)') : tr('Nascondi', 'Hide')} onClick={onHide}><X size={15} /></button>
       </div>
-      {dock === 'right' && <div className="agent-sub muted">Lavora su tutto il progetto {project}</div>}
+      {dock === 'right' && <div className="agent-sub muted">{tr('Lavora su tutto il progetto ', 'Works on the whole project ')}{project}</div>}
       <div className="agent-b">
         {review}
         {tabs.length > 0 && (
           <div className="term-box">
             {tabs.length > 1 && (
-              <div className="term-tabs" role="tablist" aria-label="Terminali aperti">
+              <div className="term-tabs" role="tablist" aria-label={tr('Terminali aperti', 'Open terminals')}>
                 {tabs.map((t) => (
                   <div key={t.key} role="tab" aria-selected={t.key === active} className={`term-tab${t.key === active ? ' on' : ''}`} onClick={() => setActive(t.key)}>
                     <span>{t.title}</span>
-                    <button className="icon-btn xs" aria-label={`Chiudi ${t.title}`} onClick={(e) => { e.stopPropagation(); close(t.key); }}><X size={12} /></button>
+                    <button className="icon-btn xs" aria-label={tr(`Chiudi ${t.title}`, `Close ${t.title}`)} onClick={(e) => { e.stopPropagation(); close(t.key); }}><X size={12} /></button>
                   </div>
                 ))}
               </div>

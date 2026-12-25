@@ -28,6 +28,7 @@ impl Agent {
         let mut child = Command::new(env!("CARGO_BIN_EXE_open-schema-cli"))
             .args(["--project", s.root().to_str().unwrap(), "mcp"])
             .env_clear()
+            .env("LC_ALL", "it_IT.UTF-8")
             // Coverage of the spawned server counts too (cargo llvm-cov).
             .envs(std::env::vars().filter(|(k, _)| k.starts_with("LLVM_PROFILE")))
             .env("HOME", cfg)

@@ -112,16 +112,16 @@ const OBJECT_KINDS: [&str; 6] = ["view", "function", "trigger", "type", "sequenc
 type R = Result<(), String>;
 
 fn table<'a>(s: &'a mut State, q: &QName) -> Result<&'a mut Table, String> {
-    s.tables.get_mut(q).ok_or_else(|| format!("Tabella {q} inesistente"))
+    s.tables.get_mut(q).ok_or_else(|| crate::tr!("Tabella {q} inesistente", "Table {q} does not exist"))
 }
 
 fn column_index(t: &Table, c: &str) -> Result<usize, String> {
-    t.columns.iter().position(|x| x.name == c).ok_or_else(|| format!("Colonna {}.{c} inesistente", t.name))
+    t.columns.iter().position(|x| x.name == c).ok_or_else(|| crate::tr!("Colonna {}.{c} inesistente", "Column {}.{c} does not exist", t.name))
 }
 
 fn check_name(name: &str) -> R {
     if name.is_empty() || name.len() > 63 || name.contains('\0') {
-        Err(format!("Nome non valido: {name:?} (1-63 byte)"))
+        Err(crate::tr!("Nome non valido: {name:?} (1-63 byte)", "Invalid name: {name:?} (1-63 bytes)"))
     } else {
         Ok(())
     }
@@ -140,7 +140,7 @@ fn canonical_column(mut c: Column) -> Result<Column, String> {
         g.expr = canonical_expr(&g.expr)?;
     }
     if c.identity.is_some() && (c.default.is_some() || c.generated.is_some()) {
-        return Err(format!("{}: IDENTITY non può avere DEFAULT o GENERATED", c.name));
+        return Err(crate::tr!("{}: IDENTITY non può avere DEFAULT o GENERATED", "{}: IDENTITY cannot have DEFAULT or GENERATED", c.name));
     }
     Ok(c)
 }
@@ -163,7 +163,7 @@ fn record_rename(annotations: &mut Vec<Annotation>, old: &str, new: &str) {
 
 fn check_columns(t: &Table, cols: &[String]) -> R {
     if cols.is_empty() {
-        return Err("Serve almeno una colonna".into());
+        return Err(crate::lang::pick("Serve almeno una colonna", "At least one column is needed").into());
     }
     cols.iter().try_for_each(|c| column_index(t, c).map(|_| ()))
 }
@@ -174,13 +174,13 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             check_name(&t.name.schema)?;
             check_name(&t.name.name)?;
             if s.tables.contains_key(&t.name) {
-                return Err(format!("La tabella {} esiste già", t.name));
+                return Err(crate::tr!("La tabella {} esiste già", "The table {} already exists", t.name));
             }
             t.columns = t.columns.into_iter().map(canonical_column).collect::<Result<_, _>>()?;
             s.tables.insert(t.name.clone(), t);
         }
         ModelOp::DropTable { table: q } => {
-            s.tables.remove(&q).ok_or_else(|| format!("Tabella {q} inesistente"))?;
+            s.tables.remove(&q).ok_or_else(|| crate::tr!("Tabella {q} inesistente", "Table {q} does not exist"))?;
             for t in s.tables.values_mut() {
                 t.foreign_keys.retain(|f| f.ref_table != q);
             }
@@ -194,9 +194,9 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             check_name(&new_name.schema)?;
             check_name(&new_name.name)?;
             if s.tables.contains_key(&new_name) {
-                return Err(format!("La tabella {new_name} esiste già"));
+                return Err(crate::tr!("La tabella {new_name} esiste già", "The table {new_name} already exists"));
             }
-            let mut t = s.tables.remove(&q).ok_or_else(|| format!("Tabella {q} inesistente"))?;
+            let mut t = s.tables.remove(&q).ok_or_else(|| crate::tr!("Tabella {q} inesistente", "Table {q} does not exist"))?;
             if q.schema == new_name.schema {
                 record_rename(&mut t.annotations, &q.name, &new_name.name);
             }
@@ -222,7 +222,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let c = canonical_column(column)?;
             let t = table(s, &q)?;
             if t.columns.iter().any(|x| x.name == c.name) {
-                return Err(format!("La colonna {} esiste già", c.name));
+                return Err(crate::tr!("La colonna {} esiste già", "The column {} already exists", c.name));
             }
             let at = position.map_or(t.columns.len(), |p| p as usize).min(t.columns.len());
             t.columns.insert(at, c);
@@ -261,7 +261,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             t.foreign_keys.retain(|f| !uses(&f.columns));
             t.indexes.retain(|ix| !uses(&ix.columns) && !index_uses_column(&ix.definition, &column));
             if t.columns.iter().any(|c| c.generated.as_ref().is_some_and(|g| expr_uses_column(&g.expr, &column))) {
-                return Err(format!("La colonna {column} è usata da una colonna generata: elimina prima quella"));
+                return Err(crate::tr!("La colonna {column} è usata da una colonna generata: elimina prima quella", "The column {column} is used by a generated column: delete that one first"));
             }
             let r = q.to_string();
             for other in s.tables.values_mut() {
@@ -280,7 +280,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let t = table(s, &q)?;
             let i = column_index(t, &column)?;
             if t.columns.iter().any(|c| c.name == new_name) {
-                return Err(format!("La colonna {new_name} esiste già"));
+                return Err(crate::tr!("La colonna {new_name} esiste già", "The column {new_name} already exists"));
             }
             let ren = |v: &mut Vec<String>| v.iter_mut().filter(|c| **c == column).for_each(|c| *c = new_name.clone());
             record_rename(&mut t.columns[i].annotations, &column, &new_name);
@@ -329,12 +329,12 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             check_name(&constraint.name)?;
             let t = table(s, &q)?;
             if name_taken(t, &constraint.name) {
-                return Err(format!("Il nome {} è già usato", constraint.name));
+                return Err(crate::tr!("Il nome {} è già usato", "The name {} is already used", constraint.name));
             }
             match &mut constraint.kind {
                 ConstraintKind::PrimaryKey { columns } => {
                     if t.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::PrimaryKey { .. })) {
-                        return Err(format!("{} ha già una chiave primaria", t.name));
+                        return Err(crate::tr!("{} ha già una chiave primaria", "{} already has a primary key", t.name));
                     }
                     check_columns(t, columns)?
                 }
@@ -348,22 +348,22 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let n = t.constraints.len();
             t.constraints.retain(|c| c.name != name);
             if t.constraints.len() == n {
-                return Err(format!("Vincolo {name} inesistente"));
+                return Err(crate::tr!("Vincolo {name} inesistente", "Constraint {name} does not exist"));
             }
         }
         ModelOp::AddForeignKey { table: q, foreign_key: fk } => {
             check_name(&fk.name)?;
-            let target = s.tables.get(&fk.ref_table).ok_or_else(|| format!("Tabella referenziata {} inesistente", fk.ref_table))?.clone();
+            let target = s.tables.get(&fk.ref_table).ok_or_else(|| crate::tr!("Tabella referenziata {} inesistente", "Referenced table {} does not exist", fk.ref_table))?.clone();
             if !fk.ref_columns.is_empty() {
                 check_columns(&target, &fk.ref_columns)?;
                 if fk.ref_columns.len() != fk.columns.len() {
-                    return Err("Colonne della FK e colonne referenziate in numero diverso".into());
+                    return Err(crate::lang::pick("Colonne della FK e colonne referenziate in numero diverso", "The FK columns and the referenced columns differ in number").into());
                 }
             }
             let t = table(s, &q)?;
             check_columns(t, &fk.columns)?;
             if name_taken(t, &fk.name) {
-                return Err(format!("Il nome {} è già usato", fk.name));
+                return Err(crate::tr!("Il nome {} è già usato", "The name {} is already used", fk.name));
             }
             t.foreign_keys.push(fk);
         }
@@ -372,7 +372,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let n = t.foreign_keys.len();
             t.foreign_keys.retain(|f| f.name != name);
             if t.foreign_keys.len() == n {
-                return Err(format!("FK {name} inesistente"));
+                return Err(crate::tr!("FK {name} inesistente", "FK {name} does not exist"));
             }
         }
         ModelOp::AddIndex { table: q, name, columns, unique } => {
@@ -380,14 +380,14 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let t = table(s, &q)?;
             check_columns(t, &columns)?;
             if name_taken(t, &name) {
-                return Err(format!("Il nome {name} è già usato"));
+                return Err(crate::tr!("Il nome {name} è già usato", "The name {name} is already used"));
             }
             use crate::sql::pg::{quote_ident, quote_list, quote_qname};
             let sql = format!("CREATE {}INDEX {} ON {} ({})", if unique { "UNIQUE " } else { "" }, quote_ident(&name), quote_qname(&q), quote_list(&columns));
             let (stmts, _) = parse_file(&sql)?;
             match stmts.into_iter().next().map(|s| s.item) {
                 Some(crate::sql::read::Item::Index { index, .. }) => t.indexes.push(index),
-                _ => return Err("indice non valido".into()),
+                _ => return Err(crate::lang::pick("indice non valido", "invalid index").into()),
             }
         }
         ModelOp::DropIndex { table: q, name } => {
@@ -395,7 +395,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let n = t.indexes.len();
             t.indexes.retain(|i| i.name != name);
             if t.indexes.len() == n {
-                return Err(format!("Indice {name} inesistente"));
+                return Err(crate::tr!("Indice {name} inesistente", "Index {name} does not exist"));
             }
         }
         ModelOp::SetComment { table: q, column, comment } => {
@@ -411,7 +411,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
         }
         ModelOp::SetAnnotations { table: q, column, annotations } => {
             if annotations.iter().any(|a| a.raw.contains('\n')) {
-                return Err("Un'Annotazione sta su una riga sola".into());
+                return Err(crate::lang::pick("Un'Annotazione sta su una riga sola", "An Annotation stays on a single line").into());
             }
             let t = table(s, &q)?;
             match column {
@@ -429,14 +429,14 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                 return Err(i.message.clone());
             }
             if !schema.opaque.is_empty() || schema.tables.len() != 1 {
-                return Err("Serve esattamente una CREATE TABLE con i suoi vincoli, indici e commenti".into());
+                return Err(crate::lang::pick("Serve esattamente una CREATE TABLE con i suoi vincoli, indici e commenti", "Exactly one CREATE TABLE is needed, with its constraints, indexes and comments").into());
             }
             let t = schema.tables.into_values().next().unwrap();
             if t.name != q {
-                return Err(format!("Il testo definisce {} invece di {q}", t.name));
+                return Err(crate::tr!("Il testo definisce {} invece di {q}", "The text defines {} instead of {q}", t.name));
             }
             if !s.tables.contains_key(&q) {
-                return Err(format!("Tabella {q} inesistente"));
+                return Err(crate::tr!("Tabella {q} inesistente", "Table {q} does not exist"));
             }
             s.tables.insert(q, t);
         }
@@ -447,17 +447,17 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                 return Err(i.message.clone());
             }
             if !schema.tables.is_empty() || schema.opaque.is_empty() {
-                return Err("Servono viste, funzioni, trigger o tipi, senza tabelle".into());
+                return Err(crate::lang::pick("Servono viste, funzioni, trigger o tipi, senza tabelle", "Views, functions, triggers or types are needed, without tables").into());
             }
             for mut o in schema.opaque {
                 if !OBJECT_KINDS.contains(&o.kind.as_str()) || o.name.is_none() {
-                    return Err(format!("Istruzione non ammessa qui: {}", o.sql.lines().next().unwrap_or("")));
+                    return Err(crate::tr!("Istruzione non ammessa qui: {}", "Statement not allowed here: {}", o.sql.lines().next().unwrap_or("")));
                 }
                 // Functions may be overloaded and triggers live on their table: only views, types,
                 // sequences and extensions must have a new name.
                 let unique = matches!(o.kind.as_str(), "view" | "type" | "sequence" | "extension");
                 if unique && s.opaque.iter().any(|x| x.kind == o.kind && x.name == o.name) {
-                    return Err(format!("{} esiste già", o.name.as_ref().map(|n| n.to_string()).unwrap_or_default()));
+                    return Err(crate::tr!("{} esiste già", "{} already exists", o.name.as_ref().map(|n| n.to_string()).unwrap_or_default()));
                 }
                 o.source = None;
                 s.opaque.push(o);
@@ -474,11 +474,11 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                 }
                 // An unmodeled table may be read back as a modeled one: only the object itself is allowed.
                 if !schema.tables.is_empty() {
-                    return Err(format!("{name}: atteso un oggetto {kind}, trovata una tabella"));
+                    return Err(crate::tr!("{name}: atteso un oggetto {kind}, trovata una tabella", "{name}: expected a {kind}, found a table"));
                 }
                 for mut o in schema.opaque {
                     if !same_kind(&o.kind) || o.name.as_ref() != Some(&name) {
-                        return Err(format!("Istruzione non ammessa per {kind} {name}: {}", o.sql.lines().next().unwrap_or("")));
+                        return Err(crate::tr!("Istruzione non ammessa per {kind} {name}: {}", "Statement not allowed for {kind} {name}: {}", o.sql.lines().next().unwrap_or("")));
                     }
                     o.source = None;
                     new.push(o);
@@ -500,10 +500,10 @@ fn free_diagram_path(s: &State, path: &str, except: Option<&str>) -> R {
         p.split('/').all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg.chars().all(|c| c.is_ascii_alphanumeric() || "-_.%".contains(c)))
     });
     if !ok {
-        return Err(format!("Percorso di diagramma non valido: {path}"));
+        return Err(crate::tr!("Percorso di diagramma non valido: {path}", "Invalid diagram path: {path}"));
     }
     if s.diagrams.keys().any(|k| Some(k.as_str()) != except && k.eq_ignore_ascii_case(path)) {
-        return Err(format!("Il diagramma {path} esiste già"));
+        return Err(crate::tr!("Il diagramma {path} esiste già", "The diagram {path} already exists"));
     }
     Ok(())
 }
@@ -511,16 +511,16 @@ fn free_diagram_path(s: &State, path: &str, except: Option<&str>) -> R {
 /// A named area of tables that are on the diagram (an area of absent tables could not be seen).
 fn check_area(a: &Area, d: &Diagram) -> R {
     if a.name.trim().is_empty() || a.name.contains('\0') {
-        return Err("Il nome dell'area non può essere vuoto".into());
+        return Err(crate::lang::pick("Il nome dell'area non può essere vuoto", "The area name cannot be empty").into());
     }
     if let Some(t) = a.tables.iter().find(|t| !d.entities.iter().any(|e| e.table == **t)) {
-        return Err(format!("{t} non è nel diagramma"));
+        return Err(crate::tr!("{t} non è nel diagramma", "{t} is not in the diagram"));
     }
     Ok(())
 }
 
 fn diagram<'a>(s: &'a mut State, path: &str) -> Result<&'a mut Diagram, String> {
-    s.diagrams.get_mut(path).ok_or_else(|| format!("Diagramma {path} inesistente"))
+    s.diagrams.get_mut(path).ok_or_else(|| crate::tr!("Diagramma {path} inesistente", "Diagram {path} does not exist"))
 }
 
 pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
@@ -531,9 +531,9 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
         }
         DiagramOp::RenameDiagram { path, name, new_path } => {
             if name.trim().is_empty() {
-                return Err("Il nome del diagramma non può essere vuoto".into());
+                return Err(crate::lang::pick("Il nome del diagramma non può essere vuoto", "The diagram name cannot be empty").into());
             }
-            let mut d = s.diagrams.remove(&path).ok_or_else(|| format!("Diagramma {path} inesistente"))?;
+            let mut d = s.diagrams.remove(&path).ok_or_else(|| crate::tr!("Diagramma {path} inesistente", "Diagram {path} does not exist"))?;
             let to = new_path.unwrap_or_else(|| path.clone());
             if let Err(e) = free_diagram_path(s, &to, Some(&path)) {
                 s.diagrams.insert(path, d);
@@ -543,18 +543,18 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
             s.diagrams.insert(to, d);
         }
         DiagramOp::DeleteDiagram { path } => {
-            s.diagrams.remove(&path).ok_or_else(|| format!("Diagramma {path} inesistente"))?;
+            s.diagrams.remove(&path).ok_or_else(|| crate::tr!("Diagramma {path} inesistente", "Diagram {path} does not exist"))?;
         }
         DiagramOp::SetShow { path, show } => diagram(s, &path)?.show = show,
         DiagramOp::SetEntityColumns { path, table: t, columns } => {
             let d = diagram(s, &path)?;
-            d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| format!("{t} non è nel diagramma"))?.columns = columns;
+            d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| crate::tr!("{t} non è nel diagramma", "{t} is not in the diagram"))?.columns = columns;
         }
         DiagramOp::AddArea { path, area } => {
             let d = diagram(s, &path)?;
             check_area(&area, d)?;
             if d.areas.iter().any(|a| a.name == area.name) {
-                return Err(format!("L'area {} esiste già", area.name));
+                return Err(crate::tr!("L'area {} esiste già", "The area {} already exists", area.name));
             }
             d.areas.push(area);
         }
@@ -562,22 +562,22 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
             let d = diagram(s, &path)?;
             check_area(&area, d)?;
             if area.name != name && d.areas.iter().any(|a| a.name == area.name) {
-                return Err(format!("L'area {} esiste già", area.name));
+                return Err(crate::tr!("L'area {} esiste già", "The area {} already exists", area.name));
             }
-            *d.areas.iter_mut().find(|a| a.name == name).ok_or_else(|| format!("Area {name} inesistente"))? = area;
+            *d.areas.iter_mut().find(|a| a.name == name).ok_or_else(|| crate::tr!("Area {name} inesistente", "Area {name} does not exist"))? = area;
         }
         DiagramOp::RemoveArea { path, name } => {
             let d = diagram(s, &path)?;
-            let i = d.areas.iter().position(|a| a.name == name).ok_or_else(|| format!("Area {name} inesistente"))?;
+            let i = d.areas.iter().position(|a| a.name == name).ok_or_else(|| crate::tr!("Area {name} inesistente", "Area {name} does not exist"))?;
             d.areas.remove(i);
         }
         DiagramOp::UpdateNote { path, index, note } => {
-            *diagram(s, &path)?.notes.get_mut(index as usize).ok_or("Nota inesistente")? = note;
+            *diagram(s, &path)?.notes.get_mut(index as usize).ok_or(crate::lang::pick("Nota inesistente", "The note does not exist"))? = note;
         }
         DiagramOp::RemoveNote { path, index } => {
             let d = diagram(s, &path)?;
             if index as usize >= d.notes.len() {
-                return Err("Nota inesistente".into());
+                return Err(crate::lang::pick("Nota inesistente", "The note does not exist").into());
             }
             d.notes.remove(index as usize);
         }
@@ -585,7 +585,7 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
             let d = diagram(s, &path)?;
             for e in entities {
                 if d.entities.iter().any(|x| x.table == e.table) {
-                    return Err(format!("{} è già nel diagramma", e.table));
+                    return Err(crate::tr!("{} è già nel diagramma", "{} is already in the diagram", e.table));
                 }
                 d.entities.push(e);
             }
@@ -593,7 +593,7 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
         DiagramOp::MoveEntities { path, moves } => {
             let d = diagram(s, &path)?;
             for (t, x, y) in moves {
-                let e = d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| format!("{t} non è nel diagramma"))?;
+                let e = d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| crate::tr!("{t} non è nel diagramma", "{t} is not in the diagram"))?;
                 (e.x, e.y) = (x, y);
             }
         }
@@ -628,7 +628,7 @@ pub fn apply_diagram_op(s: &mut State, op: DiagramOp) -> R {
         }
         DiagramOp::SetEntityColor { path, table: t, color } => {
             let d = diagram(s, &path)?;
-            d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| format!("{t} non è nel diagramma"))?.color = color;
+            d.entities.iter_mut().find(|e| e.table == t).ok_or_else(|| crate::tr!("{t} non è nel diagramma", "{t} is not in the diagram"))?.color = color;
         }
         DiagramOp::RemoveEntities { path, tables } => {
             let d = diagram(s, &path)?;

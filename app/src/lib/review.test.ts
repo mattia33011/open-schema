@@ -23,7 +23,7 @@ describe('review labels', () => {
       'public.orders', 'view public.orders', 'diagramma sales', 'public.orders.id', 'public.orders vincolo c',
       'public.orders FK f', 'public.orders indice i', 'sales: public.orders', 'sales: area A', 'sales: nota «hi»',
     ]);
-    expect(CHANGE_LABEL.Removed).toBe('rimossa');
+    expect(CHANGE_LABEL().Removed).toBe('rimossa');
   });
 
   it('shows origin and time', () => {

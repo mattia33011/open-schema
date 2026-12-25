@@ -8,7 +8,7 @@ import type { ApplyResult, BaselineMeta, CompareChange, Conversion, Datasource, 
 
 /** A coding agent in the "Collega" dialog (crates/cli/src/setup.rs). */
 /** `prompt_arg` null = the agent cannot start with a prompt (no "Analizza"). */
-export interface AgentRow { id: string; name: string; bin: string; launch: string; file: string; steps: string; prompt_arg: string | null; found: boolean; linked: boolean }
+export interface AgentRow { id: string; name: string; bin: string; launch: string; file: string; steps: string; steps_en: string; prompt_arg: string | null; found: boolean; linked: boolean }
 export interface AgentsStatus { agents: AgentRow[]; command: string | null }
 /** One file "Collega"/"Scollega" would write: `after` null = deleted, `error` = left untouched. */
 export interface FileChange { path: string; before: string | null; after: string | null; error: string | null }
@@ -58,6 +58,8 @@ export const core = {
   apply: (ops: Op[], key?: string) => invoke<ApplyResult>('model_apply', { ops, key: key ?? null }),
   undo: () => invoke<ApplyResult>('model_undo'),
   redo: () => invoke<ApplyResult>('model_redo'),
+  /** The language of what the core says (errors, problems, plans). */
+  setLanguage: (lang: 'it' | 'en') => invoke<void>('set_language', { lang }),
   ddl: () => invoke<string>('ddl_full'),
   tableSql: (table: QName) => invoke<string>('table_sql', { table }),
   usages: (table: QName, column: string | null) => invoke<Usage[]>('object_usages', { table, column }),

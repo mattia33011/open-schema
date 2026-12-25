@@ -25,13 +25,13 @@ impl<'de> Deserialize<'de> for Color {
         let raw = match serde_norway::Value::deserialize(d)? {
             serde_norway::Value::String(s) => s,
             serde_norway::Value::Number(n) => format!("{n:0>6}"),
-            other => return Err(serde::de::Error::custom(format!("colore non valido: {other:?}"))),
+            other => return Err(serde::de::Error::custom(crate::tr!("colore non valido: {other:?}", "invalid color: {other:?}"))),
         };
         let hex = raw.trim_start_matches('#').to_ascii_lowercase();
         if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
             Ok(Color(format!("#{hex}")))
         } else {
-            Err(serde::de::Error::custom(format!("colore non valido: {raw}")))
+            Err(serde::de::Error::custom(crate::tr!("colore non valido: {raw}", "invalid color: {raw}")))
         }
     }
 }
@@ -116,7 +116,7 @@ impl Diagram {
         let d: Self = serde_norway::from_str(text).map_err(|e| e.to_string())?;
         // Unknown keys are written back as read: a value the writer cannot express makes the file
         // invalid (left untouched) instead of failing at save time.
-        serde_norway::to_string(&d.other).map_err(|e| format!("chiavi sconosciute non riscrivibili: {e}"))?;
+        serde_norway::to_string(&d.other).map_err(|e| crate::tr!("chiavi sconosciute non riscrivibili: {e}", "unknown keys that cannot be written back: {e}"))?;
         Ok(d)
     }
 

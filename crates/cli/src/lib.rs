@@ -69,23 +69,23 @@ fn parse(args: &[String]) -> Result<Args, String> {
         match x.as_str() {
             "--json" => a.json = true,
             "--strict" => a.strict = true,
-            "--project" => a.project = Some(it.next().ok_or("--project vuole una cartella")?.into()),
-            "--dialect" => a.dialect = Some(it.next().ok_or("--dialect vuole un dialetto")?.clone()),
-            "--env" => a.env = Some(it.next().ok_or("--env vuole un ambiente")?.clone()),
-            "--confirm" => a.confirm = Some(it.next().ok_or("--confirm vuole il nome del database")?.clone()),
+            "--project" => a.project = Some(it.next().ok_or(open_schema_core::lang::pick("--project vuole una cartella", "--project needs a folder"))?.into()),
+            "--dialect" => a.dialect = Some(it.next().ok_or(open_schema_core::lang::pick("--dialect vuole un dialetto", "--dialect needs a dialect"))?.clone()),
+            "--env" => a.env = Some(it.next().ok_or(open_schema_core::lang::pick("--env vuole un ambiente", "--env needs an environment"))?.clone()),
+            "--confirm" => a.confirm = Some(it.next().ok_or(open_schema_core::lang::pick("--confirm vuole il nome del database", "--confirm needs the database name"))?.clone()),
             "--allow-destructive" => a.allow_destructive = true,
             "--concurrently" => a.concurrently = true,
             "--not-valid" => a.not_valid = true,
             "--baseline" => a.baseline = true,
             "--force" => a.force = true,
-            "--from" => a.from = Some(it.next().ok_or("--from vuole un riferimento Git")?.clone()),
-            "--from-env" => a.from_env = Some(it.next().ok_or("--from-env vuole un ambiente")?.clone()),
-            "--desc" => a.desc = Some(it.next().ok_or("--desc vuole un testo")?.clone()),
-            "--out" => a.out = Some(it.next().ok_or("--out vuole un file")?.into()),
+            "--from" => a.from = Some(it.next().ok_or(open_schema_core::lang::pick("--from vuole un riferimento Git", "--from needs a Git reference"))?.clone()),
+            "--from-env" => a.from_env = Some(it.next().ok_or(open_schema_core::lang::pick("--from-env vuole un ambiente", "--from-env needs an environment"))?.clone()),
+            "--desc" => a.desc = Some(it.next().ok_or(open_schema_core::lang::pick("--desc vuole un testo", "--desc needs a text"))?.clone()),
+            "--out" => a.out = Some(it.next().ok_or(open_schema_core::lang::pick("--out vuole un file", "--out needs a file"))?.into()),
             "--help" | "-h" => a.command = Some("help".into()),
             "--version" => a.command = Some("version".into()),
             c if !c.starts_with('-') && a.command.is_none() => a.command = Some(c.to_string()),
-            other => return Err(format!("argomento sconosciuto: {other}")),
+            other => return Err(open_schema_core::tr!("argomento sconosciuto: {other}", "unknown argument: {other}")),
         }
     }
     Ok(a)
@@ -94,9 +94,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
 /// The Project folder: `dir` if given, else the nearest one upwards from `from`.
 pub fn find_project(dir: Option<&Path>, from: &Path) -> Result<PathBuf, String> {
     if let Some(d) = dir {
-        return if d.join(CONFIG_FILE).is_file() { Ok(d.to_path_buf()) } else { Err(format!("{}: {CONFIG_FILE} non trovato", d.display())) };
+        return if d.join(CONFIG_FILE).is_file() { Ok(d.to_path_buf()) } else { Err(open_schema_core::tr!("{}: {CONFIG_FILE} non trovato", "{}: {CONFIG_FILE} not found", d.display())) };
     }
-    from.ancestors().find(|p| p.join(CONFIG_FILE).is_file()).map(Path::to_path_buf).ok_or_else(|| format!("Nessun Progetto open-schema in {} o nelle cartelle sopra", from.display()))
+    from.ancestors().find(|p| p.join(CONFIG_FILE).is_file()).map(Path::to_path_buf).ok_or_else(|| open_schema_core::tr!("Nessun Progetto open-schema in {} o nelle cartelle sopra", "No open-schema Project in {} or in the folders above", from.display()))
 }
 
 /// Runs a command with explicit output streams; returns the exit code.
@@ -135,10 +135,10 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
         Some("lint") => project().map_err(|e| (3, e)).and_then(|root| lint(&root, a.json, a.strict, out).map_err(|e| (3, e))),
         Some("ddl") => match a.dialect.as_deref() {
             None | Some("postgres") => project().map_err(|e| (3, e)).and_then(|root| ddl(&root, a.json, out).map_err(|e| (3, e))),
-            Some(d) => Err((2, format!("dialetto {d} non ancora supportato: per ora solo postgres"))),
+            Some(d) => Err((2, open_schema_core::tr!("dialetto {d} non ancora supportato: per ora solo postgres", "dialect {d} not supported yet: only postgres for now"))),
         },
         Some("docs") => match a.out.as_deref() {
-            None => Err((2, "docs vuole --out <file.html>".into())),
+            None => Err((2, open_schema_core::lang::pick("docs vuole --out <file.html>", "docs needs --out <file.html>").into())),
             Some(o) => project().map_err(|e| (3, e)).and_then(|root| docs(&root, o, a.json, out).map_err(|e| (3, e))),
         },
         Some("mcp") => project().map_err(|e| (3, e)).and_then(|root| mcp::serve_stdio(root).map(|_| 0).map_err(|e| (3, e))),
@@ -151,7 +151,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             let d = db::DbArgs { env: a.env.as_deref(), json: a.json, confirm: a.confirm.as_deref(), allow_destructive: a.allow_destructive, options };
             db::run(cmd, &root, &d, env, out)
         }),
-        Some(other) => Err((2, format!("comando sconosciuto: {other}\n\n{USAGE}"))),
+        Some(other) => Err((2, open_schema_core::tr!("comando sconosciuto: {other}\n\n{USAGE}", "unknown command: {other}\n\n{USAGE}"))),
     };
     match result {
         Ok(code) => code,
@@ -164,6 +164,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
 
 /// `main` of the binary: real streams and current folder.
 pub fn main_with(args: Vec<String>) -> i32 {
+    open_schema_core::lang::from_env(|k| std::env::var(k).ok());
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     run(&args, &cwd, &mut std::io::stdout(), &mut std::io::stderr())
 }
@@ -175,8 +176,8 @@ fn lint(root: &Path, json: bool, strict: bool, out: &mut dyn Write) -> Result<i3
     } else {
         for i in &issues {
             let sev = match i.severity {
-                Severity::Error => "errore",
-                Severity::Warning => "avviso",
+                Severity::Error => open_schema_core::lang::pick("errore", "error"),
+                Severity::Warning => open_schema_core::lang::pick("avviso", "warning"),
                 Severity::Info => "info",
             };
             let place = match (&i.file, i.line, &i.object) {
@@ -206,7 +207,7 @@ fn docs(root: &Path, to: &Path, json: bool, out: &mut dyn Write) -> Result<i32, 
     let r = if json {
         writeln!(out, "{}", serde_json::json!({ "out": to, "bytes": bytes, "tables": p.schema.tables.len() }))
     } else {
-        writeln!(out, "{}: {} tabelle, {} KB", to.display(), p.schema.tables.len(), bytes.div_ceil(1024))
+        writeln!(out, "{}", open_schema_core::tr!("{}: {} tabelle, {} KB", "{}: {} tables, {} KB", to.display(), p.schema.tables.len(), bytes.div_ceil(1024)))
     };
     r.map_err(|e| e.to_string())?;
     Ok(0)

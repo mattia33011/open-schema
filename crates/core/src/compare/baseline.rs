@@ -21,7 +21,7 @@ pub struct Meta {
 
 pub fn dir(root: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_id(id) {
-        return Err(format!("Id di datasource non valido: {id:?}"));
+        return Err(crate::tr!("Id di datasource non valido: {id:?}", "Invalid datasource id: {id:?}"));
     }
     Ok(root.join(".open-schema/baseline").join(id))
 }

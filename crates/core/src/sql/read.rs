@@ -82,14 +82,14 @@ pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
         let ann = Annotation::new(body);
         let (start, end) = (t.start as usize, t.end as usize);
         if ann.key().is_none() {
-            issues.push(issue(Severity::Warning, "bad-annotation", format!("Annotazione malformata: {raw}"), line_of(text, start)));
+            issues.push(issue(Severity::Warning, "bad-annotation", crate::tr!("Annotazione malformata: {raw}", "Malformed annotation: {raw}"), line_of(text, start)));
         }
         if let Some(i) = spans.iter().position(|&(s, e)| s <= start && start < e) {
             inner[i].push((end, ann));
         } else if let Some(i) = spans.iter().position(|&(s, _)| s > start) {
             leading[i].push(ann);
         } else if let Some(last) = leading.last_mut() {
-            issues.push(issue(Severity::Warning, "bad-annotation", format!("Annotazione senza oggetto dopo l'ultima istruzione: {raw}"), line_of(text, start)));
+            issues.push(issue(Severity::Warning, "bad-annotation", crate::tr!("Annotazione senza oggetto dopo l'ultima istruzione: {raw}", "Annotation without an object after the last statement: {raw}"), line_of(text, start)));
             last.push(ann);
         }
     }
@@ -117,7 +117,7 @@ pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
                     // have covered but did not.
                     let modelable = matches!(n, NodeEnum::CreateStmt(_) | NodeEnum::AlterTableStmt(_) | NodeEnum::IndexStmt(_) | NodeEnum::CommentStmt(_));
                     if modelable && !is_schema_comment(n) {
-                        issues.push(issue(Severity::Info, "opaque-statement", format!("Istruzione conservata come testo: {reason}"), line));
+                        issues.push(issue(Severity::Info, "opaque-statement", crate::tr!("Istruzione conservata come testo: {reason}", "Statement kept as text: {reason}"), line));
                     }
                     opaque_item(n)
                 }
@@ -183,7 +183,7 @@ fn expand_schema(cs: &protobuf::CreateSchemaStmt, annotations: Vec<Annotation>, 
         let item = match classify(&node, &[]) {
             Ok((item, _)) => item,
             Err(reason) => {
-                issues.push(issue(Severity::Info, "opaque-statement", format!("Istruzione conservata come testo: {reason}"), line));
+                issues.push(issue(Severity::Info, "opaque-statement", crate::tr!("Istruzione conservata come testo: {reason}", "Statement kept as text: {reason}"), line));
                 opaque_item(&node)
             }
         };
@@ -235,7 +235,7 @@ fn classify(node: &NodeEnum, inner: &[(usize, Annotation)]) -> Result<(Item, Vec
         NodeEnum::AlterTableStmt(a) => Ok((alter_item(a)?, inner.iter().map(|(_, a)| a.clone()).collect())),
         NodeEnum::IndexStmt(ix) => Ok((index_item(ix)?, vec![])),
         NodeEnum::CommentStmt(c) => Ok((comment_item(c)?, vec![])),
-        _ => Err("tipo di istruzione non modellato".into()),
+        _ => Err(crate::lang::pick("tipo di istruzione non modellato", "kind of statement not modelled").into()),
     }
 }
 
@@ -300,15 +300,15 @@ fn constr(n: &Node) -> Option<&protobuf::Constraint> {
 }
 
 fn table_from(cs: &protobuf::CreateStmt, inner: &[(usize, Annotation)]) -> Result<(Table, Vec<Annotation>), String> {
-    let rv = cs.relation.as_ref().ok_or("CREATE TABLE senza nome")?;
+    let rv = cs.relation.as_ref().ok_or(crate::lang::pick("CREATE TABLE senza nome", "CREATE TABLE without a name"))?;
     if rv.relpersistence != "p" {
-        return unsupported("tabella temporanea o unlogged");
+        return unsupported(crate::lang::pick("tabella temporanea o unlogged", "temporary or unlogged table"));
     }
     if !cs.inh_relations.is_empty() || cs.partbound.is_some() || cs.partspec.is_some() || cs.of_typename.is_some() {
-        return unsupported("ereditarietà, partizioni o tipo OF");
+        return unsupported(crate::lang::pick("ereditarietà, partizioni o tipo OF", "inheritance, partitions or OF type"));
     }
     if !cs.options.is_empty() || !cs.tablespacename.is_empty() || !cs.access_method.is_empty() || !cs.constraints.is_empty() {
-        return unsupported("opzioni di storage, tablespace o access method");
+        return unsupported(crate::lang::pick("opzioni di storage, tablespace o access method", "storage options, tablespace or access method"));
     }
     let mut table = Table::new(qname(rv));
     let tname = table.name.name.clone();
@@ -319,7 +319,7 @@ fn table_from(cs: &protobuf::CreateStmt, inner: &[(usize, Annotation)]) -> Resul
         let loc = match &e.node {
             Some(NodeEnum::ColumnDef(c)) => c.location,
             Some(NodeEnum::Constraint(c)) => c.location,
-            _ => return unsupported("elemento di tabella non modellato (LIKE …)"),
+            _ => return unsupported(crate::lang::pick("elemento di tabella non modellato (LIKE …)", "table element not modelled (LIKE …)")),
         };
         locs.push((loc.max(0) as usize, i));
     }
@@ -398,9 +398,9 @@ fn first_column(expr: &Node) -> Option<String> {
 
 fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: &mut Names, annotations: Vec<Annotation>) -> Result<Column, String> {
     if !cd.compression.is_empty() || !cd.storage.is_empty() || !cd.storage_name.is_empty() || !cd.fdwoptions.is_empty() {
-        return unsupported("colonna con compression, storage o opzioni FDW");
+        return unsupported(crate::lang::pick("colonna con compression, storage o opzioni FDW", "column with compression, storage or FDW options"));
     }
-    let tn = cd.type_name.as_ref().ok_or("colonna senza tipo")?;
+    let tn = cd.type_name.as_ref().ok_or(crate::lang::pick("colonna senza tipo", "column without a type"))?;
     let mut col = Column {
         name: cd.colname.clone(),
         data_type: deparse_type(tn)?,
@@ -417,19 +417,19 @@ fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: 
         match ConstrType::try_from(c.contype) {
             Ok(ConstrType::ConstrNull) => {}
             Ok(ConstrType::ConstrNotnull) => col.not_null = true,
-            Ok(ConstrType::ConstrDefault) => col.default = Some(deparse_expr(c.raw_expr.as_deref().ok_or("DEFAULT vuoto")?)?),
+            Ok(ConstrType::ConstrDefault) => col.default = Some(deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("DEFAULT vuoto", "empty DEFAULT"))?)?),
             Ok(ConstrType::ConstrIdentity) => {
                 if !c.options.is_empty() {
-                    return unsupported("IDENTITY con opzioni di sequenza");
+                    return unsupported(crate::lang::pick("IDENTITY con opzioni di sequenza", "IDENTITY with sequence options"));
                 }
                 col.identity = Some(if c.generated_when == "a" { Identity::Always } else { Identity::ByDefault });
             }
             Ok(ConstrType::ConstrGenerated) => {
-                let expr = deparse_expr(c.raw_expr.as_deref().ok_or("GENERATED vuoto")?)?;
+                let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("GENERATED vuoto", "empty GENERATED"))?)?;
                 col.generated = Some(Generated { expr, stored: c.generated_kind != "v" });
             }
             Ok(ConstrType::ConstrAttrDeferrable | ConstrType::ConstrAttrDeferred | ConstrType::ConstrAttrNotDeferrable | ConstrType::ConstrAttrImmediate) => {
-                let fk = table.foreign_keys.last_mut().filter(|f| f.columns == colname).ok_or("DEFERRABLE fuori da una FK")?;
+                let fk = table.foreign_keys.last_mut().filter(|f| f.columns == colname).ok_or(crate::lang::pick("DEFERRABLE fuori da una FK", "DEFERRABLE outside a FK"))?;
                 match ConstrType::try_from(c.contype) {
                     Ok(ConstrType::ConstrAttrDeferrable) => fk.deferrable = true,
                     Ok(ConstrType::ConstrAttrDeferred) => fk.initially_deferred = true,
@@ -461,7 +461,7 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
                 _ => c.raw_expr.as_deref().and_then(first_column),
             };
             let name = names.pick(&c.conname, (tname, col.as_deref().unwrap_or(""), "check"));
-            let expr = deparse_expr(c.raw_expr.as_deref().ok_or("CHECK vuoto")?)?;
+            let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("CHECK vuoto", "empty CHECK"))?)?;
             table.constraints.push(Constraint { name, kind: ConstraintKind::Check { expr }, annotations });
         }
         Ok(ConstrType::ConstrForeign) => {
@@ -469,14 +469,14 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
             fk.annotations = annotations;
             table.foreign_keys.push(fk);
         }
-        _ => return unsupported("vincolo non modellato (EXCLUDE, NO INHERIT, opzioni di indice…)"),
+        _ => return unsupported(crate::lang::pick("vincolo non modellato (EXCLUDE, NO INHERIT, opzioni di indice…)", "constraint not modelled (EXCLUDE, NO INHERIT, index options…)")),
     }
     Ok(())
 }
 
 fn fk_from(c: &protobuf::Constraint, tname: &str, column: &[String], names: &mut Names) -> Result<ForeignKey, String> {
     if !c.fk_del_set_cols.is_empty() || c.fk_with_period || c.fk_matchtype == "p" || !c.is_enforced {
-        return unsupported("FK con opzioni non modellate");
+        return unsupported(crate::lang::pick("FK con opzioni non modellate", "FK with options that are not modelled"));
     }
     let columns = if c.fk_attrs.is_empty() { column.to_vec() } else { strings(&c.fk_attrs) };
     let action = |a: &str| match a {
@@ -488,7 +488,7 @@ fn fk_from(c: &protobuf::Constraint, tname: &str, column: &[String], names: &mut
     };
     Ok(ForeignKey {
         name: names.pick(&c.conname, (tname, &columns.join("_"), "fkey")),
-        ref_table: qname(c.pktable.as_ref().ok_or("FK senza tabella referenziata")?),
+        ref_table: qname(c.pktable.as_ref().ok_or(crate::lang::pick("FK senza tabella referenziata", "FK without a referenced table"))?),
         ref_columns: strings(&c.pk_attrs),
         columns,
         on_delete: action(&c.fk_del_action),
@@ -503,17 +503,17 @@ fn fk_from(c: &protobuf::Constraint, tname: &str, column: &[String], names: &mut
 
 fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
     if a.objtype != ObjectType::ObjectTable as i32 || a.cmds.len() != 1 || a.missing_ok {
-        return unsupported("ALTER TABLE con più comandi o su oggetti diversi da tabelle");
+        return unsupported(crate::lang::pick("ALTER TABLE con più comandi o su oggetti diversi da tabelle", "ALTER TABLE with more than one command, or on objects other than tables"));
     }
     let table = qname(a.relation.as_ref().ok_or("ALTER TABLE senza nome")?);
-    let Some(NodeEnum::AlterTableCmd(cmd)) = &a.cmds[0].node else { return unsupported("comando ALTER non riconosciuto") };
+    let Some(NodeEnum::AlterTableCmd(cmd)) = &a.cmds[0].node else { return unsupported(crate::lang::pick("comando ALTER non riconosciuto", "ALTER command not recognized")) };
     match AlterTableType::try_from(cmd.subtype) {
         Ok(AlterTableType::AtChangeOwner) => {
-            let role = cmd.newowner.as_ref().map(|r| r.rolename.clone()).filter(|r| !r.is_empty()).ok_or("OWNER TO speciale")?;
+            let role = cmd.newowner.as_ref().map(|r| r.rolename.clone()).filter(|r| !r.is_empty()).ok_or(crate::lang::pick("OWNER TO speciale", "special OWNER TO"))?;
             Ok(Item::Owner { table, owner: role })
         }
         Ok(AlterTableType::AtAddColumn) => {
-            let Some(NodeEnum::ColumnDef(cd)) = cmd.def.as_deref().and_then(|d| d.node.as_ref()) else { return unsupported("ADD COLUMN senza colonna") };
+            let Some(NodeEnum::ColumnDef(cd)) = cmd.def.as_deref().and_then(|d| d.node.as_ref()) else { return unsupported(crate::lang::pick("ADD COLUMN senza colonna", "ADD COLUMN without a column")) };
             if cmd.missing_ok {
                 return unsupported("ADD COLUMN IF NOT EXISTS");
             }
@@ -533,12 +533,12 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             let Some(NodeEnum::ColumnDef(cd)) = cmd.def.as_deref().and_then(|d| d.node.as_ref()) else { return unsupported("ALTER TYPE senza tipo") };
             let tn = cd.type_name.as_ref().ok_or("ALTER TYPE senza tipo")?;
             if cd.coll_clause.is_some() {
-                return unsupported("ALTER TYPE con COLLATE");
+                return unsupported(crate::lang::pick("ALTER TYPE con COLLATE", "ALTER TYPE with COLLATE"));
             }
             Ok(Item::Column { table, change: ColumnChange::SetType(cmd.name.clone(), deparse_type(tn)?) })
         }
         Ok(AlterTableType::AtAddConstraint) => {
-            let c = cmd.def.as_deref().and_then(constr).ok_or("ADD CONSTRAINT senza vincolo")?;
+            let c = cmd.def.as_deref().and_then(constr).ok_or(crate::lang::pick("ADD CONSTRAINT senza vincolo", "ADD CONSTRAINT without a constraint"))?;
             let mut names = Names::default();
             if c.contype == ConstrType::ConstrForeign as i32 {
                 if c.conname.is_empty() {
@@ -547,22 +547,22 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
                 return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, table });
             }
             if c.conname.is_empty() {
-                return unsupported("vincolo senza nome in ALTER TABLE");
+                return unsupported(crate::lang::pick("vincolo senza nome in ALTER TABLE", "constraint without a name in ALTER TABLE"));
             }
             let mut tmp = Table::new(table.clone());
             table_constraint(c, &table.name, &[], &mut tmp, &mut names, vec![])?;
-            let constraint = tmp.constraints.pop().ok_or("vincolo non modellato")?;
+            let constraint = tmp.constraints.pop().ok_or(crate::lang::pick("vincolo non modellato", "constraint not modelled"))?;
             Ok(Item::Constraint { table, constraint })
         }
-        _ => unsupported("comando ALTER TABLE non modellato"),
+        _ => unsupported(crate::lang::pick("comando ALTER TABLE non modellato", "ALTER TABLE command not modelled")),
     }
 }
 
 fn index_item(ix: &protobuf::IndexStmt) -> Result<Item, String> {
     if !ix.table_space.is_empty() || !ix.options.is_empty() || ix.primary || ix.isconstraint {
-        return unsupported("indice con tablespace o opzioni WITH");
+        return unsupported(crate::lang::pick("indice con tablespace o opzioni WITH", "index with a tablespace or WITH options"));
     }
-    let rv = ix.relation.as_ref().ok_or("indice senza tabella")?;
+    let rv = ix.relation.as_ref().ok_or(crate::lang::pick("indice senza tabella", "index without a table"))?;
     let table = qname(rv);
     let columns: Vec<String> = ix
         .index_params
@@ -593,7 +593,7 @@ fn comment_item(c: &protobuf::CommentStmt) -> Result<Item, String> {
     let comment = (!c.comment.is_empty()).then(|| c.comment.clone());
     let parts = match c.object.as_deref().and_then(|o| o.node.as_ref()) {
         Some(NodeEnum::List(l)) => strings(&l.items),
-        _ => return unsupported("COMMENT su oggetto non modellato"),
+        _ => return unsupported(crate::lang::pick("COMMENT su oggetto non modellato", "COMMENT on an object that is not modelled")),
     };
     let tq = |p: &[String]| match p {
         [t] => Some(QName::new("public", t)),
@@ -601,11 +601,11 @@ fn comment_item(c: &protobuf::CommentStmt) -> Result<Item, String> {
         _ => None,
     };
     match ObjectType::try_from(c.objtype) {
-        Ok(ObjectType::ObjectTable) => Ok(Item::TableComment { table: tq(&parts).ok_or("nome tabella non valido")?, comment }),
+        Ok(ObjectType::ObjectTable) => Ok(Item::TableComment { table: tq(&parts).ok_or(crate::lang::pick("nome tabella non valido", "invalid table name"))?, comment }),
         Ok(ObjectType::ObjectColumn) if parts.len() >= 2 => {
             let (col, rest) = parts.split_last().unwrap();
-            Ok(Item::ColumnComment { table: tq(rest).ok_or("nome tabella non valido")?, column: col.clone(), comment })
+            Ok(Item::ColumnComment { table: tq(rest).ok_or(crate::lang::pick("nome tabella non valido", "invalid table name"))?, column: col.clone(), comment })
         }
-        _ => unsupported("COMMENT su oggetto non modellato"),
+        _ => unsupported(crate::lang::pick("COMMENT su oggetto non modellato", "COMMENT on an object that is not modelled")),
     }
 }

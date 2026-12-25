@@ -233,7 +233,7 @@ impl Session {
     /// operations are refused.
     pub fn apply_marked(&mut self, ops: Vec<Op>, m: &AiMark) -> Result<Patch, String> {
         if ops.iter().any(|o| matches!(o, Op::Review(_))) {
-            return Err("Accetta e Rifiuta si fanno solo dall'app".into());
+            return Err(crate::lang::pick("Accetta e Rifiuta si fanno solo dall'app", "Accept and Reject are only done from the app").into());
         }
         self.apply_inner(ops, None, Some(m))
     }
@@ -250,7 +250,7 @@ impl Session {
                 Op::Diagram(d) => apply_diagram_op(&mut next, d)?,
                 Op::Review(r) => {
                     if self.accepted.is_none() {
-                        return Err("Revisione non attiva per questo Progetto".into());
+                        return Err(crate::lang::pick("Revisione non attiva per questo Progetto", "Review is not active for this Project").into());
                     }
                     reviewed = true;
                     review::apply(&mut next, &mut acc, r)?;
@@ -280,11 +280,11 @@ impl Session {
             let back = crate::sql::parse_file(&text).map(|(stmts, _)| crate::sql::assemble(vec![("check.sql".into(), stmts)]));
             match back {
                 Ok((schema, _)) if schema.opaque.is_empty() && schema.tables.get(&t.name) == Some(t) && schema.tables.len() == 1 => {}
-                _ => return Err(format!("{}: la modifica produrrebbe SQL che non si rilegge uguale; rifiutata", t.name)),
+                _ => return Err(crate::tr!("{}: la modifica produrrebbe SQL che non si rilegge uguale; rifiutata", "{}: the change would produce SQL that does not read back the same; rejected", t.name)),
             }
         }
         if let Some(p) = delta.diagrams.keys().find(|p| self.project.invalid_files.contains(*p)) {
-            return Err(format!("{p} non è valido: correggi il file prima di modificare il diagramma"));
+            return Err(crate::tr!("{p} non è valido: correggi il file prima di modificare il diagramma", "{p} is not valid: fix the file before changing the diagram"));
         }
         self.set_state(next);
         if self.accepted.is_some() && !acc_delta.is_empty() {
@@ -411,7 +411,7 @@ impl Session {
     /// Reverts the last step. Refused when one of its objects changed since (by an agent, an editor
     /// or a reload), so undo never overwrites someone else's work.
     pub fn undo(&mut self) -> Result<Patch, String> {
-        let step = self.undo.pop().ok_or("Niente da annullare")?;
+        let step = self.undo.pop().ok_or(crate::lang::pick("Niente da annullare", "Nothing to undo"))?;
         match self.swap(&step.delta, &step.accepted, true) {
             Ok(p) => {
                 self.redo.push(step);
@@ -425,7 +425,7 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Result<Patch, String> {
-        let step = self.redo.pop().ok_or("Niente da ripetere")?;
+        let step = self.redo.pop().ok_or(crate::lang::pick("Niente da ripetere", "Nothing to redo"))?;
         match self.swap(&step.delta, &step.accepted, false) {
             Ok(p) => {
                 self.undo.push(Step { at: Instant::now() - COALESCE, ..step });
@@ -442,19 +442,19 @@ impl Session {
         let pick = |pair: &(Option<Table>, Option<Table>)| if backwards { (pair.1.clone(), pair.0.clone()) } else { (pair.0.clone(), pair.1.clone()) };
         for (k, pair) in &delta.tables {
             if self.project.schema.tables.get(k).cloned() != pick(pair).0 {
-                return Err(format!("{k} è stata modificata da fuori: annullamento rifiutato"));
+                return Err(crate::tr!("{k} è stata modificata da fuori: annullamento rifiutato", "{k} was changed from outside: undo rejected"));
             }
         }
         for (k, (a, b)) in &delta.diagrams {
             let expect = if backwards { b } else { a };
             if self.project.diagrams.get(k) != expect.as_ref() {
-                return Err(format!("{k} è stato modificato da fuori: annullamento rifiutato"));
+                return Err(crate::tr!("{k} è stato modificato da fuori: annullamento rifiutato", "{k} was changed from outside: undo rejected"));
             }
         }
         if let Some((a, b)) = &delta.opaque
             && !same_objects(&self.project.schema.opaque, if backwards { b } else { a })
         {
-            return Err("Viste e altri oggetti sono stati modificati da fuori: annullamento rifiutato".into());
+            return Err(crate::lang::pick("Viste e altri oggetti sono stati modificati da fuori: annullamento rifiutato", "Views and other objects were changed from outside: undo rejected").into());
         }
         if let Some(acc) = self.accepted.as_mut()
             && !accepted.is_empty()

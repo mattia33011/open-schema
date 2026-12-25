@@ -82,7 +82,7 @@ impl Project {
     pub fn create(root: impl Into<PathBuf>, name: &str) -> Result<Self, String> {
         let root = root.into();
         if root.join(CONFIG_FILE).exists() {
-            return Err(format!("{} contiene già un Progetto", root.display()));
+            return Err(crate::tr!("{} contiene già un Progetto", "{} already contains a Project", root.display()));
         }
         fs::create_dir_all(root.join("schema")).map_err(|e| e.to_string())?;
         fs::create_dir_all(root.join("diagrams")).map_err(|e| e.to_string())?;
@@ -120,7 +120,7 @@ impl Project {
                     parsed.push((path.clone(), stmts));
                 }
                 Err(e) => {
-                    issues.push(issue(Severity::Error, "invalid-file", format!("File SQL non valido: {e}"), &path));
+                    issues.push(issue(Severity::Error, "invalid-file", crate::tr!("File SQL non valido: {e}", "Invalid SQL file: {e}"), &path));
                     invalid_files.insert(path.clone());
                 }
             }
@@ -141,7 +141,7 @@ impl Project {
                     diagrams.insert(path.clone(), d);
                 }
                 Err(e) => {
-                    issues.push(issue(Severity::Error, "invalid-file", format!("Diagramma non valido: {e}"), &path));
+                    issues.push(issue(Severity::Error, "invalid-file", crate::tr!("Diagramma non valido: {e}", "Invalid diagram: {e}"), &path));
                     invalid_files.insert(path.clone());
                 }
             }
@@ -168,7 +168,7 @@ impl Project {
                     if let Some(new) = prior.get(&e.table) {
                         e.table = new.clone();
                     } else {
-                        self.issues.push(issue(Severity::Warning, "orphan-entity", format!("{} non esiste più nello Schema SQL", e.table), path));
+                        self.issues.push(issue(Severity::Warning, "orphan-entity", crate::tr!("{} non esiste più nello Schema SQL", "{} no longer exists in the SQL Schema", e.table), path));
                     }
                 }
             }
@@ -181,7 +181,7 @@ impl Project {
         let mut out = vec![];
         for (path, d) in &self.diagrams {
             for e in d.entities.iter().filter(|e| !known.contains(&e.table)) {
-                let mut i = issue(Severity::Warning, "orphan-entity", format!("{} non esiste più nello Schema SQL", e.table), path);
+                let mut i = issue(Severity::Warning, "orphan-entity", crate::tr!("{} non esiste più nello Schema SQL", "{} no longer exists in the SQL Schema", e.table), path);
                 i.object = Some(e.table.clone());
                 out.push(i);
             }
@@ -294,10 +294,10 @@ impl Project {
 /// Reads a project file as UTF-8. Unreadable or non-UTF-8 files become `invalid-file` issues (and
 /// are never written), instead of making the whole Project fail to open.
 fn read_text(p: &Path, path: &str, issues: &mut Vec<Issue>, invalid: &mut BTreeSet<String>) -> Option<String> {
-    match fs::read(p).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|_| "non è UTF-8".to_string())) {
+    match fs::read(p).map_err(|e| e.to_string()).and_then(|b| String::from_utf8(b).map_err(|_| crate::lang::pick("non è UTF-8", "not UTF-8").to_string())) {
         Ok(t) => Some(t),
         Err(e) => {
-            issues.push(issue(Severity::Error, "invalid-file", format!("File non leggibile: {e}"), path));
+            issues.push(issue(Severity::Error, "invalid-file", crate::tr!("File non leggibile: {e}", "File not readable: {e}"), path));
             invalid.insert(path.to_string());
             None
         }

@@ -170,15 +170,15 @@ pub fn convert(source: &str, dialect: SourceDialect, schema: &str, style: NameSt
                     cx.statement(&st, &mut out);
                 }
             }
-            Err(_) if is_routine(&chunk) => out.note(Level::Lost, ROUTINE),
-            Err(_) if is_session(&chunk) => out.note(Level::Info, "istruzione non di schema ignorata"),
-            Err(e) => out.note(Level::Lost, format!("istruzione non riconosciuta: {e}")),
+            Err(_) if is_routine(&chunk) => out.note(Level::Lost, routine()),
+            Err(_) if is_session(&chunk) => out.note(Level::Info, crate::lang::pick("istruzione non di schema ignorata", "statement that is not about the schema, ignored")),
+            Err(e) => out.note(Level::Lost, crate::tr!("istruzione non riconosciuta: {e}", "statement not recognized: {e}")),
         }
         let mut postgres = out.sql.join("\n\n");
         if !postgres.is_empty() {
             // The real Postgres parser has the last word.
             if let Err(e) = crate::sql::parse_file(&postgres) {
-                out.note(Level::Lost, format!("risultato non valido per Postgres: {e}"));
+                out.note(Level::Lost, crate::tr!("risultato non valido per Postgres: {e}", "result not valid for Postgres: {e}"));
                 postgres.clear();
             }
         }
@@ -190,7 +190,9 @@ pub fn convert(source: &str, dialect: SourceDialect, schema: &str, style: NameSt
     Conversion { dialect, statements, tables: model.tables.into_values().collect() }
 }
 
-const ROUTINE: &str = "trigger o routine: va riscritta in PL/pgSQL";
+fn routine() -> &'static str {
+    crate::lang::pick("trigger o routine: va riscritta in PL/pgSQL", "trigger or routine: it must be rewritten in PL/pgSQL")
+}
 
 /// Session settings that some dialects' parsers do not know (`PRAGMA`, `SET … ON`).
 fn is_session(chunk: &str) -> bool {
@@ -366,7 +368,7 @@ impl Cx {
         let mut name = base.clone();
         if self.names.contains(&key(&name)) {
             name = format!("{}_{base}", table.name);
-            out.note(Level::Warning, format!("nome {base} già usato: rinominato {name}"));
+            out.note(Level::Warning, crate::tr!("nome {base} già usato: rinominato {name}", "name {base} already used: renamed to {name}"));
         }
         let mut n = 2;
         while self.names.contains(&key(&name)) {
@@ -404,26 +406,26 @@ impl Cx {
                             out.sql.extend(checks.into_iter().map(|c| format!("ALTER TABLE {} ADD {};", quote_qname(&q), c.trim())));
                             out.sql.extend(after);
                         }
-                        other => out.note(Level::Lost, format!("ALTER TABLE non convertito: {other}")),
+                        other => out.note(Level::Lost, crate::tr!("ALTER TABLE non convertito: {other}", "ALTER TABLE not converted: {other}")),
                     }
                 }
             }
             Statement::Drop { .. } => out.note(Level::Info, "DROP ignorato: l'import aggiunge oggetti"),
             Statement::Set(_) | Statement::Use(_) | Statement::Insert(_) | Statement::LockTables { .. } | Statement::UnlockTables | Statement::StartTransaction { .. } | Statement::Commit { .. } => {
-                out.note(Level::Info, "istruzione non di schema ignorata")
+                out.note(Level::Info, crate::lang::pick("istruzione non di schema ignorata", "statement that is not about the schema, ignored"))
             }
-            Statement::CreateDatabase { .. } | Statement::CreateSchema { .. } => out.note(Level::Info, "database o schema ignorato: le tabelle vanno nello schema scelto"),
+            Statement::CreateDatabase { .. } | Statement::CreateSchema { .. } => out.note(Level::Info, crate::lang::pick("database o schema ignorato: le tabelle vanno nello schema scelto", "database or schema ignored: the tables go into the chosen schema")),
             Statement::CreateView(_) => match self.rewrite_statement(&st.to_string()) {
                 Ok(sql) => {
-                    out.note(Level::Warning, "vista tradotta parola per parola: verificarne la query");
+                    out.note(Level::Warning, crate::lang::pick("vista tradotta parola per parola: verificarne la query", "view translated word for word: check its query"));
                     out.sql.push(format!("{sql};"));
                 }
-                Err(e) => out.note(Level::Lost, format!("vista non convertita: {e}")),
+                Err(e) => out.note(Level::Lost, crate::tr!("vista non convertita: {e}", "view not converted: {e}")),
             },
-            other if is_routine(&other.to_string()) => out.note(Level::Lost, ROUTINE),
+            other if is_routine(&other.to_string()) => out.note(Level::Lost, routine()),
             other => {
                 let kind = other.to_string().split_whitespace().take(2).collect::<Vec<_>>().join(" ");
-                out.note(Level::Lost, format!("{kind}: non convertibile automaticamente"));
+                out.note(Level::Lost, crate::tr!("{kind}: non convertibile automaticamente", "{kind}: cannot be converted automatically"));
             }
         }
     }
@@ -431,7 +433,7 @@ impl Cx {
     fn create_table(&mut self, ct: &CreateTable, out: &mut Out) {
         let q = self.table_name(&ct.name);
         if ct.query.is_some() || ct.like.is_some() {
-            out.note(Level::Lost, "CREATE TABLE … AS/LIKE non convertibile");
+            out.note(Level::Lost, crate::lang::pick("CREATE TABLE … AS/LIKE non convertibile", "CREATE TABLE … AS/LIKE cannot be converted"));
             return;
         }
         for i in ct.name.0.iter().filter_map(|p| match p {
@@ -445,7 +447,7 @@ impl Cx {
         let mut checks = vec![];
         let mut seen = BTreeSet::new();
         if let Some(c) = ct.columns.iter().find(|c| !seen.insert(ident(self.style, &c.name))) {
-            out.note(Level::Lost, format!("due colonne diventano {}: tabella non convertita", ident(self.style, &c.name)));
+            out.note(Level::Lost, crate::tr!("due colonne diventano {}: tabella non convertita", "two columns become {}: table not converted", ident(self.style, &c.name)));
             return;
         }
         let renamed: Vec<String> = ct.name.0.iter().filter_map(|p| match p {
@@ -453,7 +455,7 @@ impl Cx {
             _ => None,
         }).chain(ct.columns.iter().map(|c| &c.name)).filter(|i| ident(self.style, i) != i.value).map(|i| format!("{} → {}", i.value, ident(self.style, i))).collect();
         if !renamed.is_empty() {
-            out.note(Level::Info, format!("nomi convertiti: {}", renamed.join(", ")));
+            out.note(Level::Info, crate::tr!("nomi convertiti: {}", "names converted: {}", renamed.join(", ")));
         }
         for c in &ct.columns {
             if let Some(l) = self.column(&q, c, &mut checks, &mut after, out) {
@@ -476,10 +478,10 @@ impl Cx {
             }
         }
         if !ignored.is_empty() {
-            out.note(Level::Info, format!("opzioni di tabella ignorate: {}", ignored.join(", ")));
+            out.note(Level::Info, crate::tr!("opzioni di tabella ignorate: {}", "table options ignored: {}", ignored.join(", ")));
         }
         if self.dialect == SourceDialect::Sqlite && ct.to_string().to_ascii_uppercase().contains("WITHOUT ROWID") {
-            out.note(Level::Info, "WITHOUT ROWID ignorato");
+            out.note(Level::Info, crate::lang::pick("WITHOUT ROWID ignorato", "WITHOUT ROWID ignored"));
         }
         out.sql.push(format!("CREATE TABLE {} (\n  {}\n);", quote_qname(&q), lines.join(",\n  ")));
         out.sql.extend(after);
@@ -504,19 +506,19 @@ impl Cx {
                 ColumnOption::NotNull => not_null = true,
                 ColumnOption::Default(e) => match self.expr(e, ty.boolean) {
                     Ok(x) if x.eq_ignore_ascii_case("null") => {}
-                    Ok(x) if x.starts_with("'0000-00-00") => out.note(Level::Warning, format!("{name}: la data zero di MySQL non esiste in Postgres: DEFAULT tolto")),
+                    Ok(x) if x.starts_with("'0000-00-00") => out.note(Level::Warning, crate::tr!("{name}: la data zero di MySQL non esiste in Postgres: DEFAULT tolto", "{name}: MySQL's zero date does not exist in Postgres: DEFAULT removed")),
                     Ok(x) if ty.set && x.starts_with('\'') => {
                         let values: Vec<String> = x.trim_matches('\'').split(',').filter(|v| !v.is_empty()).map(literal).collect();
                         default = Some(format!("ARRAY[{}]::text[]", values.join(", ")));
                     }
                     Ok(x) => default = Some(x),
-                    Err(err) => out.note(Level::Lost, format!("{name}: DEFAULT non convertito ({err})")),
+                    Err(err) => out.note(Level::Lost, crate::tr!("{name}: DEFAULT non convertito ({err})", "{name}: DEFAULT not converted ({err})")),
                 },
                 ColumnOption::PrimaryKey(_) => {
                     checks.push(format!("PRIMARY KEY ({})", quote_ident(&name)));
                     not_null = true;
                     if self.dialect == SourceDialect::Sqlite && ty.sql == "integer" && c.options.iter().all(|o| !matches!(o.option, ColumnOption::DialectSpecific(_))) {
-                        out.note(Level::Warning, format!("{name}: INTEGER PRIMARY KEY in SQLite numera le righe da solo: aggiunto IDENTITY"));
+                        out.note(Level::Warning, crate::tr!("{name}: INTEGER PRIMARY KEY in SQLite numera le righe da solo: aggiunto IDENTITY", "{name}: INTEGER PRIMARY KEY in SQLite numbers the rows by itself: IDENTITY added"));
                         identity = true;
                     }
                 }
@@ -533,25 +535,25 @@ impl Cx {
                 }
                 ColumnOption::Check(chk) => match self.expr(&chk.expr, false) {
                     Ok(x) => checks.push(format!("CHECK ({x})")),
-                    Err(e) => out.note(Level::Lost, format!("{name}: CHECK non convertito ({e})")),
+                    Err(e) => out.note(Level::Lost, crate::tr!("{name}: CHECK non convertito ({e})", "{name}: CHECK not converted ({e})")),
                 },
                 ColumnOption::DialectSpecific(tokens) if tokens.iter().any(|t| matches!(t, Token::Word(w) if w.value.eq_ignore_ascii_case("auto_increment") || w.value.eq_ignore_ascii_case("autoincrement"))) => identity = true,
                 ColumnOption::Identity(kind) => {
                     identity = true;
                     let shown = kind.to_string();
                     if shown.contains('(') && !shown.contains("(1, 1)") && !shown.contains("(1,1)") {
-                        out.note(Level::Warning, format!("{name}: {shown} → IDENTITY con inizio e passo predefiniti"));
+                        out.note(Level::Warning, crate::tr!("{name}: {shown} → IDENTITY con inizio e passo predefiniti", "{name}: {shown} → IDENTITY with default start and step"));
                     }
                 }
-                ColumnOption::CharacterSet(cs) => out.note(Level::Info, format!("{name}: CHARACTER SET {cs} ignorato (Postgres usa la codifica del database)")),
-                ColumnOption::Collation(co) => out.note(Level::Info, format!("{name}: COLLATE {co} ignorato")),
+                ColumnOption::CharacterSet(cs) => out.note(Level::Info, crate::tr!("{name}: CHARACTER SET {cs} ignorato (Postgres usa la codifica del database)", "{name}: CHARACTER SET {cs} ignored (Postgres uses the database encoding)")),
+                ColumnOption::Collation(co) => out.note(Level::Info, crate::tr!("{name}: COLLATE {co} ignorato", "{name}: COLLATE {co} ignored")),
                 ColumnOption::Comment(text) => after.push(format!("COMMENT ON COLUMN {}.{} IS {};", quote_qname(q), quote_ident(&name), literal(text))),
                 ColumnOption::OnUpdate(e) => {
-                    out.note(Level::Lost, format!("{name}: ON UPDATE {e} non esiste in Postgres"));
+                    out.note(Level::Lost, crate::tr!("{name}: ON UPDATE {e} non esiste in Postgres", "{name}: ON UPDATE {e} does not exist in Postgres"));
                     let f = format!("{}_{}_touch", q.name, name);
                     let fq = quote_qname(&QName::new(&q.schema, &f));
                     out.alternatives.push(Alternative {
-                        message: format!("Aggiorna {name} con un trigger BEFORE UPDATE"),
+                        message: crate::tr!("Aggiorna {name} con un trigger BEFORE UPDATE", "Update {name} with a BEFORE UPDATE trigger"),
                         sql: format!(
                             "CREATE FUNCTION {fq}() RETURNS trigger LANGUAGE plpgsql AS $$\nBEGIN\n  NEW.{} := now();\n  RETURN NEW;\nEND\n$$;\n\nCREATE TRIGGER {} BEFORE UPDATE ON {} FOR EACH ROW EXECUTE FUNCTION {fq}();",
                             quote_ident(&name),
@@ -565,10 +567,10 @@ impl Cx {
                         let stored = !matches!(generation_expr_mode, Some(sqlparser::ast::GeneratedExpressionMode::Virtual));
                         generated = Some(format!("GENERATED ALWAYS AS ({x}) {}", if stored { "STORED" } else { "VIRTUAL" }));
                     }
-                    Err(err) => out.note(Level::Lost, format!("{name}: colonna generata non convertita ({err})")),
+                    Err(err) => out.note(Level::Lost, crate::tr!("{name}: colonna generata non convertita ({err})", "{name}: generated column not converted ({err})")),
                 },
                 ColumnOption::Generated { .. } => identity = true,
-                other => out.note(Level::Lost, format!("{name}: opzione {other} non convertita")),
+                other => out.note(Level::Lost, crate::tr!("{name}: opzione {other} non convertita", "{name}: option {other} not converted")),
             }
         }
         if identity {
@@ -576,7 +578,7 @@ impl Cx {
                 def.push_str(" GENERATED BY DEFAULT AS IDENTITY");
                 default = None;
             } else {
-                out.note(Level::Lost, format!("{name}: IDENTITY su {} non possibile", ty.sql));
+                out.note(Level::Lost, crate::tr!("{name}: IDENTITY su {} non possibile", "{name}: IDENTITY on {} is not possible", ty.sql));
             }
         }
         if let Some(g) = generated {
@@ -614,7 +616,7 @@ impl Cx {
                 }
             }
             TableConstraint::Check(c) => match self.expr(&c.expr, false) {
-                Ok(x) if is_json_valid(&x) => out.note(Level::Info, "CHECK json_valid tolto: jsonb è sempre JSON valido"),
+                Ok(x) if is_json_valid(&x) => out.note(Level::Info, crate::lang::pick("CHECK json_valid tolto: jsonb è sempre JSON valido", "CHECK json_valid removed: jsonb is always valid JSON")),
                 Ok(x) => {
                     let n = c.name.as_ref().map(|i| ident(self.style, i)).map(|n| self.name(out, q, Some(n), String::new(), false));
                     lines.push(match n {
@@ -622,7 +624,7 @@ impl Cx {
                         None => format!("CHECK ({x})"),
                     });
                 }
-                Err(e) => out.note(Level::Lost, format!("CHECK non convertito ({e})")),
+                Err(e) => out.note(Level::Lost, crate::tr!("CHECK non convertito ({e})", "CHECK not converted ({e})")),
             },
             TableConstraint::Index(ix) => {
                 let cols = self.index_columns(&ix.columns, out);
@@ -637,17 +639,17 @@ impl Cx {
             TableConstraint::FulltextOrSpatial(f) => {
                 let n = f.opt_index_name.as_ref().map(|i| ident(self.style, i)).unwrap_or_else(|| format!("{}_fts", q.name));
                 if f.fulltext {
-                    out.note(Level::Lost, format!("FULLTEXT {n} non esiste in Postgres"));
+                    out.note(Level::Lost, crate::tr!("FULLTEXT {n} non esiste in Postgres", "FULLTEXT {n} does not exist in Postgres"));
                     let doc = f.columns.iter().map(|c| format!("coalesce({}, '')", self.expr(&c.column.expr, false).unwrap_or_default())).collect::<Vec<_>>().join(" || ' ' || ");
                     out.alternatives.push(Alternative {
-                        message: format!("Indice GIN su to_tsvector al posto di FULLTEXT {n}"),
+                        message: crate::tr!("Indice GIN su to_tsvector al posto di FULLTEXT {n}", "GIN index on to_tsvector in place of FULLTEXT {n}"),
                         sql: format!("CREATE INDEX {} ON {} USING gin (to_tsvector('simple', {doc}));", quote_ident(&n), quote_qname(q)),
                     });
                 } else {
-                    out.note(Level::Lost, format!("SPATIAL {n}: serve PostGIS, non convertito"));
+                    out.note(Level::Lost, crate::tr!("SPATIAL {n}: serve PostGIS, non convertito", "SPATIAL {n}: needs PostGIS, not converted"));
                 }
             }
-            other => out.note(Level::Lost, format!("vincolo non convertito: {other}")),
+            other => out.note(Level::Lost, crate::tr!("vincolo non convertito: {other}", "constraint not converted: {other}")),
         }
     }
 
@@ -656,7 +658,7 @@ impl Cx {
         let cols: Vec<String> = fk.columns.iter().map(|c| quote_ident(&ident(self.style, c))).collect();
         let refs: Vec<String> = fk.referred_columns.iter().map(|c| quote_ident(&ident(self.style, c))).collect();
         if refs.is_empty() {
-            out.note(Level::Lost, format!("FK verso {target} senza colonne di riferimento: non convertita"));
+            out.note(Level::Lost, crate::tr!("FK verso {target} senza colonne di riferimento: non convertita", "FK to {target} without referenced columns: not converted"));
             return None;
         }
         let n = self.name(out, q, fk.name.as_ref().map(|i| ident(self.style, i)), format!("{}_{}_fkey", q.name, fk.columns.iter().map(|i| ident(self.style, i)).collect::<Vec<_>>().join("_")), false);
@@ -695,13 +697,13 @@ impl Cx {
             match self.expr(p, false) {
                 Ok(x) => s.push_str(&format!(" WHERE {x}")),
                 Err(e) => {
-                    out.note(Level::Lost, format!("condizione dell'indice non convertita ({e})"));
+                    out.note(Level::Lost, crate::tr!("condizione dell'indice non convertita ({e})", "index condition not converted ({e})"));
                     return;
                 }
             }
         }
         if ci.index_options.iter().any(|o| !matches!(o, sqlparser::ast::IndexOption::Using(_))) || !ci.with.is_empty() {
-            out.note(Level::Info, "opzioni dell'indice ignorate");
+            out.note(Level::Info, crate::lang::pick("opzioni dell'indice ignorate", "index options ignored"));
         }
         out.sql.push(format!("{s};"));
     }
@@ -714,7 +716,7 @@ impl Cx {
                     Expr::Identifier(i) => quote_ident(&ident(self.style, i)),
                     Expr::Function(f) if self.dialect != SourceDialect::Mssql && f.args.to_string().trim_matches(['(', ')']).parse::<u32>().is_ok() => {
                         let n = parts(self.style, &f.name).join(".");
-                        out.note(Level::Warning, format!("lunghezza di prefisso su {n} ignorata: l'indice usa il valore intero"));
+                        out.note(Level::Warning, crate::tr!("lunghezza di prefisso su {n} ignorata: l'indice usa il valore intero", "prefix length on {n} ignored: the index uses the whole value"));
                         quote_ident(&n)
                     }
                     e => match self.expr(e, false) {
@@ -745,7 +747,7 @@ impl Cx {
         let mut ty = Ty { sql: String::new(), check: None, boolean: false, set: false };
         ty.sql = match base.as_str() {
             "TINYINT" if nums.first() == Some(&1) && self.dialect != SourceDialect::Mssql => {
-                approx(out, "TINYINT(1) convertito in boolean".into());
+                approx(out, crate::lang::pick("TINYINT(1) convertito in boolean", "TINYINT(1) converted to boolean").into());
                 ty.boolean = true;
                 "boolean".into()
             }
@@ -756,7 +758,7 @@ impl Cx {
             "BIT" => n("bit"),
             "TINYINT" => {
                 if self.dialect != SourceDialect::Sqlite {
-                    approx(out, "TINYINT convertito in smallint".into());
+                    approx(out, crate::lang::pick("TINYINT convertito in smallint", "TINYINT converted to smallint").into());
                 }
                 "smallint".into()
             }
@@ -764,16 +766,16 @@ impl Cx {
             "SMALLINT" | "INT2" => "smallint".into(),
             "MEDIUMINT" if unsigned => "integer".into(),
             "MEDIUMINT" => {
-                approx(out, "MEDIUMINT convertito in integer".into());
+                approx(out, crate::lang::pick("MEDIUMINT convertito in integer", "MEDIUMINT converted to integer").into());
                 "integer".into()
             }
             "INT" | "INTEGER" | "INT4" if unsigned => {
-                approx(out, "INT UNSIGNED convertito in bigint".into());
+                approx(out, crate::lang::pick("INT UNSIGNED convertito in bigint", "INT UNSIGNED converted to bigint").into());
                 "bigint".into()
             }
             "INT" | "INTEGER" | "INT4" => "integer".into(),
             "BIGINT" | "INT8" if unsigned => {
-                approx(out, "BIGINT UNSIGNED convertito in numeric(20)".into());
+                approx(out, crate::lang::pick("BIGINT UNSIGNED convertito in numeric(20)", "BIGINT UNSIGNED converted to numeric(20)").into());
                 "numeric(20)".into()
             }
             "BIGINT" | "INT8" => "bigint".into(),
@@ -790,11 +792,11 @@ impl Cx {
             "FLOAT" | "REAL" | "FLOAT4" => "real".into(),
             "DOUBLE" | "DOUBLE PRECISION" | "FLOAT8" => "double precision".into(),
             "MONEY" | "SMALLMONEY" => {
-                approx(out, format!("{base} convertito in numeric(19,4)"));
+                approx(out, crate::tr!("{base} convertito in numeric(19,4)", "{base} converted to numeric(19,4)"));
                 "numeric(19,4)".into()
             }
             "CHAR" | "CHARACTER" | "NCHAR" if nums.first() == Some(&0) => {
-                approx(out, "CHAR(0) non esiste in Postgres: char(1)".into());
+                approx(out, crate::lang::pick("CHAR(0) non esiste in Postgres: char(1)", "CHAR(0) does not exist in Postgres: char(1)").into());
                 "char(1)".into()
             }
             "CHAR" | "CHARACTER" | "NCHAR" => n("char"),
@@ -802,7 +804,7 @@ impl Cx {
             "VARCHAR" | "CHARACTER VARYING" | "NVARCHAR" | "VARCHAR2" | "NVARCHAR2" => n("varchar"),
             "TEXT" | "TINYTEXT" | "MEDIUMTEXT" | "LONGTEXT" | "NTEXT" | "CLOB" | "STRING" => "text".into(),
             "ROWVERSION" => {
-                approx(out, "ROWVERSION convertito in bytea: Postgres non lo aggiorna da solo".into());
+                approx(out, crate::lang::pick("ROWVERSION convertito in bytea: Postgres non lo aggiorna da solo", "ROWVERSION converted to bytea: Postgres does not update it by itself").into());
                 "bytea".into()
             }
             "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "IMAGE" | "BYTEA" => "bytea".into(),
@@ -812,17 +814,17 @@ impl Cx {
                 _ => "timestamp".into(),
             },
             "TIMESTAMP" if self.dialect == SourceDialect::Mssql => {
-                approx(out, "TIMESTAMP di SQL Server è un numero di versione: convertito in bytea".into());
+                approx(out, crate::lang::pick("TIMESTAMP di SQL Server è un numero di versione: convertito in bytea", "TIMESTAMP in SQL Server is a version number: converted to bytea").into());
                 "bytea".into()
             }
             "TIMESTAMP" => {
-                approx(out, "TIMESTAMP convertito in timestamptz (MySQL lo salva in UTC)".into());
+                approx(out, crate::lang::pick("TIMESTAMP convertito in timestamptz (MySQL lo salva in UTC)", "TIMESTAMP converted to timestamptz (MySQL stores it in UTC)").into());
                 "timestamptz".into()
             }
             "DATETIMEOFFSET" => "timestamptz".into(),
             "TIME" => "time".into(),
             "YEAR" => {
-                approx(out, "YEAR convertito in smallint".into());
+                approx(out, crate::lang::pick("YEAR convertito in smallint", "YEAR converted to smallint").into());
                 "smallint".into()
             }
             "UNIQUEIDENTIFIER" | "UUID" => "uuid".into(),
@@ -837,33 +839,33 @@ impl Cx {
                 let list = values.iter().map(|v| literal(v)).collect::<Vec<_>>().join(", ");
                 let c = quote_ident(col);
                 if base == "ENUM" {
-                    approx(out, "ENUM convertito in text con CHECK sui valori".into());
+                    approx(out, crate::lang::pick("ENUM convertito in text con CHECK sui valori", "ENUM converted to text with a CHECK on the values").into());
                     ty.check = Some(format!("{c} IN ({list})"));
                     "text".into()
                 } else {
-                    approx(out, "SET convertito in text[] con CHECK sui valori".into());
+                    approx(out, crate::lang::pick("SET convertito in text[] con CHECK sui valori", "SET converted to text[] with a CHECK on the values").into());
                     ty.check = Some(format!("{c} <@ ARRAY[{list}]::text[]"));
                     ty.set = true;
                     "text[]".into()
                 }
             }
             "GEOMETRY" | "POINT" | "LINESTRING" | "POLYGON" | "GEOGRAPHY" | "HIERARCHYID" | "SQL_VARIANT" => {
-                out.note(Level::Lost, format!("{col}: tipo {base} non convertibile"));
+                out.note(Level::Lost, crate::tr!("{col}: tipo {base} non convertibile", "{col}: type {base} cannot be converted"));
                 return None;
             }
             "" if self.dialect == SourceDialect::Sqlite => {
-                approx(out, "colonna SQLite senza tipo: text".into());
+                approx(out, crate::lang::pick("colonna SQLite senza tipo: text", "SQLite column without a type: text").into());
                 "text".into()
             }
             other => match self.user_type(src) {
                 // A plain name (`[My Type]`, `[dbo].[Phone]`, `inet6`): a type of the source
                 // database or a user-defined one, which Postgres must have under that name.
                 Some(name) => {
-                    out.note(Level::Warning, format!("{col}: tipo {src} non noto, diventa {name}: deve esistere in Postgres (CREATE DOMAIN o TYPE)"));
+                    out.note(Level::Warning, crate::tr!("{col}: tipo {src} non noto, diventa {name}: deve esistere in Postgres (CREATE DOMAIN o TYPE)", "{col}: unknown type {src}, becomes {name}: it must exist in Postgres (CREATE DOMAIN or TYPE)"));
                     name
                 }
                 None => {
-                    out.note(Level::Warning, format!("{col}: tipo {other} mantenuto com'è, da verificare"));
+                    out.note(Level::Warning, crate::tr!("{col}: tipo {other} mantenuto com'è, da verificare", "{col}: type {other} kept as is, to be checked"));
                     src.to_lowercase()
                 }
             },
@@ -927,15 +929,15 @@ impl Cx {
                 .iter()
                 .map(|a| match a {
                     sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(x)) => self.expr(x, false).map(|x| format!("coalesce(({x})::text, '')")),
-                    other => Err(format!("argomento non supportato: {other}")),
+                    other => Err(crate::tr!("argomento non supportato: {other}", "argument not supported: {other}")),
                 })
                 .collect();
-            out.note(Level::Warning, format!("{col}: CONCAT convertito in || (concat non è IMMUTABLE in Postgres)"));
+            out.note(Level::Warning, crate::tr!("{col}: CONCAT convertito in || (concat non è IMMUTABLE in Postgres)", "{col}: CONCAT converted to || (concat is not IMMUTABLE in Postgres)"));
             return canonical_expr(&args?.join(" || "));
         }
         let x = self.expr(e, false)?;
         if x.to_ascii_lowercase().contains("concat(") {
-            out.note(Level::Warning, format!("{col}: concat non è IMMUTABLE in Postgres: la colonna generata va riscritta"));
+            out.note(Level::Warning, crate::tr!("{col}: concat non è IMMUTABLE in Postgres: la colonna generata va riscritta", "{col}: concat is not IMMUTABLE in Postgres: the generated column must be rewritten"));
         }
         Ok(x)
     }
@@ -1034,7 +1036,7 @@ fn key_columns(style: NameStyle, cols: &[IndexColumn], out: &mut Out) -> Option<
         _ => None,
     }).collect();
     if names.is_none() {
-        out.note(Level::Lost, "chiave su espressioni o prefissi: usa un indice UNIQUE");
+        out.note(Level::Lost, crate::lang::pick("chiave su espressioni o prefissi: usa un indice UNIQUE", "key on expressions or prefixes: use a UNIQUE index"));
     }
     names.map(|n| n.join(", "))
 }

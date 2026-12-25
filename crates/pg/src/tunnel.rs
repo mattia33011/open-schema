@@ -34,10 +34,10 @@ pub struct Tunnel {
 /// The `ssh` arguments for a forward from `local` (`127.0.0.1:<port>` or a socket path) to the
 /// datasource host.
 pub fn ssh_args(ds: &Datasource, local: &str) -> Result<Vec<String>, String> {
-    let t = ds.ssh.as_ref().ok_or("Nessun tunnel SSH configurato")?;
+    let t = ds.ssh.as_ref().ok_or(open_schema_core::lang::pick("Nessun tunnel SSH configurato", "No SSH tunnel configured"))?;
     for v in [Some(&t.host), t.user.as_ref(), Some(&ds.host)].into_iter().flatten() {
         if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(format!("Valore non valido per il tunnel SSH: {v:?}"));
+            return Err(open_schema_core::tr!("Valore non valido per il tunnel SSH: {v:?}", "Invalid value for the SSH tunnel: {v:?}"));
         }
     }
     // An IPv6 host must be bracketed in the -L spec.
@@ -64,14 +64,14 @@ impl Tunnel {
             let odd = base.to_str().is_none_or(|b| b.len() > 60 || b.contains(':') || b.chars().any(char::is_whitespace));
             let base = if odd { std::path::PathBuf::from("/tmp") } else { base };
             use std::os::unix::fs::PermissionsExt;
-            let dir = tempfile::Builder::new().prefix("open-schema-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(base).map_err(|e| format!("Cartella per il tunnel: {e}"))?;
+            let dir = tempfile::Builder::new().prefix("open-schema-").permissions(std::fs::Permissions::from_mode(0o700)).tempdir_in(base).map_err(|e| open_schema_core::tr!("Cartella per il tunnel: {e}", "Folder for the tunnel: {e}"))?;
             let path = dir.path().join("pg.sock");
             (dir, path)
         };
         #[cfg(unix)]
-        let spec = local.to_str().ok_or("Cartella temporanea con un nome non valido")?.to_string();
+        let spec = local.to_str().ok_or(open_schema_core::lang::pick("Cartella temporanea con un nome non valido", "Temporary folder with an invalid name"))?.to_string();
         #[cfg(not(unix))]
-        let local = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| format!("Porta locale per il tunnel: {e}"))?.port();
+        let local = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| open_schema_core::tr!("Porta locale per il tunnel: {e}", "Local port for the tunnel: {e}"))?.port();
         #[cfg(not(unix))]
         let spec = format!("127.0.0.1:{local}");
         let mut cmd = Command::new("ssh");
@@ -85,7 +85,7 @@ impl Tunnel {
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| format!("Impossibile avviare ssh: {e}"))?;
+            .map_err(|e| open_schema_core::tr!("Impossibile avviare ssh: {e}", "Cannot start ssh: {e}"))?;
         let start = Instant::now();
         loop {
             if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
@@ -93,7 +93,7 @@ impl Tunnel {
                 if let Some(mut s) = child.stderr.take() {
                     let _ = s.read_to_string(&mut err).await;
                 }
-                return Err(format!("Tunnel SSH non riuscito ({status}): {}", err.trim()));
+                return Err(open_schema_core::tr!("Tunnel SSH non riuscito ({status}): {}", "SSH tunnel failed ({status}): {}", err.trim()));
             }
             #[cfg(unix)]
             if tokio::net::UnixStream::connect(&local).await.is_ok() {
@@ -105,7 +105,7 @@ impl Tunnel {
             }
             if start.elapsed() > READY {
                 let _ = child.start_kill();
-                return Err("Tunnel SSH: nessuna risposta entro 15 s".into());
+                return Err(open_schema_core::lang::pick("Tunnel SSH: nessuna risposta entro 15 s", "SSH tunnel: no answer within 15 s").into());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }

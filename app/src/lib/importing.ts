@@ -1,6 +1,7 @@
 // Pure helpers for importing DDL from other dialects (SPEC §3.5); the conversion itself is in the core.
 import type { Conversion, ConvertedStatement, Level, Resolution, SourceDialect, Table } from '../api/bindings';
 import { nodeSize, tkey, type Pos } from './model';
+import { tr } from './lang';
 
 /** Same grid as the core's planner (crates/core/src/import/plan.rs), so ghosts land where tables will. */
 export const GRID = { cols: 4, stepX: 300, stepY: 240 };
@@ -88,7 +89,7 @@ export const sameStatements = (a: Conversion, b: Conversion | undefined) =>
 export function dbsProjects(root: string, files: string[]): { file: string; dir: string }[] {
   const sep = root.includes('\\') ? '\\' : '/', used = new Map<string, number>();
   return files.map((file) => {
-    const stem = (file.split(/[\\/]/).pop() ?? file).replace(/\.dbs$/i, '').replace(/[^\w.-]+/g, '_') || 'modello';
+    const stem = (file.split(/[\\/]/).pop() ?? file).replace(/\.dbs$/i, '').replace(/[^\w.-]+/g, '_') || tr('modello', 'model');
     const n = (used.get(stem) ?? 0) + 1;
     used.set(stem, n);
     return { file, dir: [root.replace(/[\\/]+$/, ''), 'open-schema', n > 1 ? `${stem}-${n}` : stem].join(sep) };

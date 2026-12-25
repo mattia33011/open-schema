@@ -271,21 +271,21 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
 
         // Name rules: the table itself, then each column (reported on the column, so that
         // `@lint-ignore` on one column does not silence the others).
-        for (name, what, column) in std::iter::once((&q.name, "tabella", None)).chain(t.columns.iter().map(|c| (&c.name, "colonna", Some(c)))) {
+        for (name, what, column) in std::iter::once((&q.name, crate::lang::pick("tabella", "table"), None)).chain(t.columns.iter().map(|c| (&c.name, crate::lang::pick("colonna", "column"), Some(c)))) {
             let object = column.map(col_obj).unwrap_or_else(|| tname.clone());
             if name.len() > 63 {
-                out.push("name-too-long", Some(t), column, object.clone(), format!("Nome di {what} oltre 63 byte: Postgres lo tronca"), None);
+                out.push("name-too-long", Some(t), column, object.clone(), crate::tr!("Nome di {what} oltre 63 byte: Postgres lo tronca", "Name of the {what} over 63 bytes: Postgres truncates it"), None);
             }
             if quote_ident(name) != *name && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && is_reserved(name) {
-                out.push("reserved-word", Some(t), column, object.clone(), format!("{name} è una parola riservata: va sempre scritta tra virgolette"), None);
+                out.push("reserved-word", Some(t), column, object.clone(), crate::tr!("{name} è una parola riservata: va sempre scritta tra virgolette", "{name} is a reserved word: it must always be written in quotes"), None);
             }
             if !is_snake(name) {
-                out.push("naming", Some(t), column, object, format!("{name} non è in snake_case"), None);
+                out.push("naming", Some(t), column, object, crate::tr!("{name} non è in snake_case", "{name} is not in snake_case"), None);
             }
         }
         for name in t.constraints.iter().map(|c| &c.name).chain(t.indexes.iter().map(|i| &i.name)).chain(t.foreign_keys.iter().map(|f| &f.name)) {
             if name.len() > 63 {
-                out.push("name-too-long", Some(t), None, tname.clone(), format!("{name}: nome oltre 63 byte"), None);
+                out.push("name-too-long", Some(t), None, tname.clone(), crate::tr!("{name}: nome oltre 63 byte", "{name}: name over 63 bytes"), None);
             }
         }
 
@@ -299,25 +299,25 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
             }
             if let Some((_, ext)) = EXTENSION_TYPES.iter().find(|(ty, _)| *ty == ty_name) {
                 if !extensions.contains(*ext) {
-                    out.push("unknown-type", Some(t), Some(c), col_obj(c), format!("{base} richiede l'estensione {ext}"), None);
+                    out.push("unknown-type", Some(t), Some(c), col_obj(c), crate::tr!("{base} richiede l'estensione {ext}", "{base} needs the extension {ext}"), None);
                 }
                 continue;
             }
             let lower = c.data_type.to_lowercase();
             let fix = SUGGESTIONS.iter().find(|(from, _)| *from == base || *from == lower).map(|(_, to)| to.to_string());
-            let hint = fix.as_ref().map(|f| format!(": usa {f}")).unwrap_or_default();
+            let hint = fix.as_ref().map(|f| crate::tr!(": usa {f}", ": use {f}")).unwrap_or_default();
             match unknown_extension {
-                Some(ext) if fix.is_none() => out.push_at_most("unknown-type", Severity::Warning, Some(t), Some(c), col_obj(c), format!("{} non è un tipo noto: forse viene dall'estensione {ext}", c.data_type), None),
-                _ => out.push("unknown-type", Some(t), Some(c), col_obj(c), format!("{} non è un tipo PostgreSQL{hint}", c.data_type), fix),
+                Some(ext) if fix.is_none() => out.push_at_most("unknown-type", Severity::Warning, Some(t), Some(c), col_obj(c), crate::tr!("{} non è un tipo noto: forse viene dall'estensione {ext}", "{} is not a known type: it may come from the extension {ext}", c.data_type), None),
+                _ => out.push("unknown-type", Some(t), Some(c), col_obj(c), crate::tr!("{} non è un tipo PostgreSQL{hint}", "{} is not a PostgreSQL type{hint}", c.data_type), fix),
             }
         }
 
         let partition = partitions.contains(q);
         if !partition && !t.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::PrimaryKey { .. })) {
-            out.push("no-primary-key", Some(t), None, tname.clone(), "Tabella senza chiave primaria".into(), None);
+            out.push("no-primary-key", Some(t), None, tname.clone(), crate::lang::pick("Tabella senza chiave primaria", "Table without a primary key").into(), None);
         }
         if !partition && t.comment.is_none() {
-            out.push("no-comment", Some(t), None, tname.clone(), "Tabella senza commento".into(), None);
+            out.push("no-comment", Some(t), None, tname.clone(), crate::lang::pick("Tabella senza commento", "Table without a comment").into(), None);
         }
 
         // Leading columns of every index, primary key and UNIQUE: what an FK can use.
@@ -330,17 +330,17 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
         for f in &t.foreign_keys {
             let fk_obj = format!("{tname}.{}", f.name);
             for col in f.columns.iter().filter(|c| !t.columns.iter().any(|x| x.name == **c)) {
-                out.push("missing-reference", Some(t), None, fk_obj.clone(), format!("FK {}: la colonna {col} non esiste", f.name), None);
+                out.push("missing-reference", Some(t), None, fk_obj.clone(), crate::tr!("FK {}: la colonna {col} non esiste", "FK {}: the column {col} does not exist", f.name), None);
             }
             let target = schema.tables.get(&f.ref_table);
             match target {
                 None if opaque_tables.contains(&f.ref_table) => {}
-                None => out.push("missing-reference", Some(t), None, fk_obj.clone(), format!("FK {}: la tabella {} non esiste nel Progetto", f.name, f.ref_table), None),
+                None => out.push("missing-reference", Some(t), None, fk_obj.clone(), crate::tr!("FK {}: la tabella {} non esiste nel Progetto", "FK {}: the table {} does not exist in the Project", f.name, f.ref_table), None),
                 Some(target) => {
                     for (col, rcol) in f.columns.iter().zip(&f.ref_columns) {
                         let (Some(a), Some(b)) = (t.columns.iter().find(|x| x.name == *col), target.columns.iter().find(|x| x.name == *rcol)) else {
                             if !target.columns.iter().any(|x| x.name == *rcol) {
-                                out.push("missing-reference", Some(t), None, fk_obj.clone(), format!("FK {}: {}.{rcol} non esiste", f.name, f.ref_table), None);
+                                out.push("missing-reference", Some(t), None, fk_obj.clone(), crate::tr!("FK {}: {}.{rcol} non esiste", "FK {}: {}.{rcol} does not exist", f.name, f.ref_table), None);
                             }
                             continue;
                         };
@@ -358,7 +358,7 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
                 }
             }
             if !keys.iter().any(|k| k.len() >= f.columns.len() && k[..f.columns.len()] == f.columns[..]) {
-                out.push("fk-without-index", Some(t), None, fk_obj, format!("FK {}: nessun indice su ({}): join e cancellazioni lente", f.name, f.columns.join(", ")), None);
+                out.push("fk-without-index", Some(t), None, fk_obj, crate::tr!("FK {}: nessun indice su ({}): join e cancellazioni lente", "FK {}: no index on ({}): slow joins and deletes", f.name, f.columns.join(", ")), None);
             }
         }
 
@@ -367,7 +367,7 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
             let covered = t.indexes.iter().any(|o| o.name != i.name && plain_columns(o) && o.columns.len() > i.columns.len() && o.columns[..i.columns.len()] == i.columns[..])
                 || t.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if *columns == i.columns));
             if covered {
-                out.push("redundant-index", Some(t), None, format!("{tname}.{}", i.name), format!("Indice {} ridondante: le sue colonne sono già indicizzate", i.name), None);
+                out.push("redundant-index", Some(t), None, format!("{tname}.{}", i.name), crate::tr!("Indice {} ridondante: le sue colonne sono già indicizzate", "Redundant index {}: its columns are already indexed", i.name), None);
             }
         }
     }
@@ -375,14 +375,14 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
     // Relation names are unique per schema in Postgres.
     let mut owners: BTreeMap<QName, Vec<String>> = BTreeMap::new();
     for (q, t) in &schema.tables {
-        owners.entry(q.clone()).or_default().push(format!("tabella {q}"));
+        owners.entry(q.clone()).or_default().push(crate::tr!("tabella {q}", "table {q}"));
         for c in &t.constraints {
             if matches!(c.kind, ConstraintKind::PrimaryKey { .. } | ConstraintKind::Unique { .. }) {
-                owners.entry(QName::new(&q.schema, &c.name)).or_default().push(format!("vincolo di {q}"));
+                owners.entry(QName::new(&q.schema, &c.name)).or_default().push(crate::tr!("vincolo di {q}", "constraint of {q}"));
             }
         }
         for i in &t.indexes {
-            owners.entry(QName::new(&q.schema, &i.name)).or_default().push(format!("indice di {q}"));
+            owners.entry(QName::new(&q.schema, &i.name)).or_default().push(crate::tr!("indice di {q}", "index of {q}"));
         }
     }
     for o in schema.opaque.iter().filter(|o| matches!(o.kind.as_str(), "view" | "sequence") && crate::project::layout::stmt_rank(&o.sql) == 0) {
@@ -392,14 +392,14 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
     }
     for (name, list) in owners.iter().filter(|(_, l)| l.len() > 1) {
         let table = list.iter().find_map(|l| l.rsplit(' ').next().and_then(|q| q.split_once('.')).and_then(|(s, n)| schema.tables.get(&QName::new(s, n))));
-        out.push("duplicate-name", table, None, name.to_string(), format!("Nome {name} usato da più oggetti: {}", list.join(", ")), None);
+        out.push("duplicate-name", table, None, name.to_string(), crate::tr!("Nome {name} usato da più oggetti: {}", "Name {name} used by more than one object: {}", list.join(", ")), None);
     }
 
     // Column names are unique per table (a hand edit can repeat one; Postgres refuses it).
     for (q, t) in &schema.tables {
         let mut seen = std::collections::BTreeSet::new();
         for c in t.columns.iter().filter(|c| !seen.insert(c.name.as_str())) {
-            out.push("duplicate-name", Some(t), Some(c), format!("{q}.{}", c.name), format!("Colonna {} ripetuta in {q}", c.name), None);
+            out.push("duplicate-name", Some(t), Some(c), format!("{q}.{}", c.name), crate::tr!("Colonna {} ripetuta in {q}", "Column {} repeated in {q}", c.name), None);
         }
     }
 
@@ -416,7 +416,7 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
             }
             if let Some(now) = priors.get(&r) {
                 let obj = o.name.as_ref().map(|n| n.to_string()).unwrap_or_default();
-                out.push("stale-reference", None, None, obj.clone(), format!("{} {obj} usa ancora {r}, ora {now}: va aggiornato a mano", o.kind), Some(now.to_string()));
+                out.push("stale-reference", None, None, obj.clone(), crate::tr!("{} {obj} usa ancora {r}, ora {now}: va aggiornato a mano", "{} {obj} still uses {r}, now {now}: update it by hand", o.kind), Some(now.to_string()));
             }
         }
     }

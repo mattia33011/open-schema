@@ -3,6 +3,7 @@ import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
 import { Dialog } from './ui';
+import { tr } from '../lib/lang';
 
 /** Confronta reads every schema. A constant: `useCompare` re-reads when its `schemas` change. */
 const ALL: string[] = [];
@@ -11,14 +12,14 @@ const ALL: string[] = [];
 export function DiffDialog({ id, onClose }: { id: string; onClose: () => void }) {
   const { cv, error, at } = useCompare(id, ALL, () => {});
   return (
-    <Dialog width={960} title="Confronta con il database" onClose={onClose}
-      sub={cv && <>Progetto e database <b>{cv.database}</b> (PostgreSQL {cv.version}) · letto alle {clock(at)} · {seconds(cv.ms)}</>}
-      footer={<><span className="spacer" /><button className="btn primary" onClick={onClose}>Chiudi</button></>}>
-      {!cv && !error && <div className="dlg-body muted" role="status">Leggo il database…</div>}
+    <Dialog width={960} title={tr('Confronta con il database', 'Compare with the database')} onClose={onClose}
+      sub={cv && <>{tr('Progetto e database ', 'Project and database ')}<b>{cv.database}</b> (PostgreSQL {cv.version}{tr(') · letto alle ', ') · read at ')}{clock(at)} · {seconds(cv.ms)}</>}
+      footer={<><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Chiudi', 'Close')}</button></>}>
+      {!cv && !error && <div className="dlg-body muted" role="status">{tr('Leggo il database…', 'Reading the database…')}</div>}
       {error && <div className="banner red" role="alert">{error}</div>}
       {cv && (
         <div className="dlg-body">
-          {!cv.changes.length && <div className="muted">Nessuna differenza.</div>}
+          {!cv.changes.length && <div className="muted">{tr('Nessuna differenza.', 'No differences.')}</div>}
           {bySchema(cv.changes).map((sc) => (
             <SchemaSection key={sc.schema} schema={sc.schema} total={sc.changes.length}>
               {bySide(sc.changes).map((g) => (

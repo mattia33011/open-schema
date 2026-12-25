@@ -1,6 +1,7 @@
 // Pure logic of the datasource screens (Sync, Applica, Diff, configuration). No React, no IPC.
 import type { CompareChange, Datasource, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
 import type { EnvView, Outcome, Status } from '../api/core';
+import { decimal, tr } from './lang';
 
 /** Which way the arrows point: `db` = Sync (database → Project), `project` = Applica (Project → database). */
 export type Source = 'db' | 'project';
@@ -39,12 +40,12 @@ export function label(c: CompareChange, full = true): string {
   const prefix = full ? `${t} · ` : '';
   switch (p.kind) {
     case 'Table': return c.rename ? `${c.rename.from} → ${t}` : t;
-    case 'Column': return `${prefix}colonna ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`;
-    case 'Constraint': return `${prefix}vincolo ${p.name}`;
-    case 'ForeignKey': return `${prefix}chiave esterna ${p.name}`;
-    case 'Index': return `${prefix}indice ${p.name}`;
-    case 'Props': return `${prefix}commento e proprietario`;
-    case 'Grants': return `${prefix}permessi`;
+    case 'Column': return tr(`${prefix}colonna ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`, `${prefix}column ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`);
+    case 'Constraint': return tr(`${prefix}vincolo ${p.name}`, `${prefix}constraint ${p.name}`);
+    case 'ForeignKey': return tr(`${prefix}chiave esterna ${p.name}`, `${prefix}foreign key ${p.name}`);
+    case 'Index': return tr(`${prefix}indice ${p.name}`, `${prefix}index ${p.name}`);
+    case 'Props': return tr(`${prefix}commento e proprietario`, `${prefix}comment and owner`);
+    case 'Grants': return tr(`${prefix}permessi`, `${prefix}permissions`);
     case 'Object': return `${p.object} ${qname(c)}`;
   }
 }
@@ -57,16 +58,16 @@ export function groups(changes: CompareChange[], s: Source): Group[] {
   const tables = list.filter((c) => c.key.part.kind === 'Table');
   const out: Group[] = [
     s === 'db'
-      ? { key: 'added', title: 'Tabelle aggiunte nel database', changes: tables.filter((c) => c.db !== null) }
-      : { key: 'added', title: 'Tabelle da creare nel database', changes: tables.filter((c) => c.project !== null) },
+      ? { key: 'added', title: tr('Tabelle aggiunte nel database', 'Tables added in the database'), changes: tables.filter((c) => c.db !== null) }
+      : { key: 'added', title: tr('Tabelle da creare nel database', 'Tables to create in the database'), changes: tables.filter((c) => c.project !== null) },
     s === 'db'
-      ? { key: 'removed', title: 'Tabelle rimosse dal database', hint: 'Presenti nel Progetto, non trovate nel database: se importate, vengono rimosse dal Progetto.', changes: tables.filter((c) => c.db === null) }
-      : { key: 'removed', title: 'Tabelle da eliminare dal database', hint: 'Presenti nel database, non nel Progetto: eliminarle perde i dati.', changes: tables.filter((c) => c.project === null) },
+      ? { key: 'removed', title: tr('Tabelle rimosse dal database', 'Tables removed from the database'), hint: tr('Presenti nel Progetto, non trovate nel database: se importate, vengono rimosse dal Progetto.', 'In the Project but not found in the database: if imported, they are removed from the Project.'), changes: tables.filter((c) => c.db === null) }
+      : { key: 'removed', title: tr('Tabelle da eliminare dal database', 'Tables to drop from the database'), hint: tr('Presenti nel database, non nel Progetto: eliminarle perde i dati.', 'In the database but not in the Project: dropping them loses their data.'), changes: tables.filter((c) => c.project === null) },
   ];
   const perTable = new Map<string, CompareChange[]>();
   for (const c of list) if (!['Table', 'Object'].includes(c.key.part.kind)) perTable.set(table(c), [...(perTable.get(table(c)) ?? []), c]);
   for (const [t, cs] of perTable) out.push({ key: `table:${t}`, title: t, changes: cs });
-  out.push({ key: 'objects', title: 'Altri oggetti', changes: list.filter((c) => c.key.part.kind === 'Object') });
+  out.push({ key: 'objects', title: tr('Altri oggetti', 'Other objects'), changes: list.filter((c) => c.key.part.kind === 'Object') });
   return out.filter((g) => g.changes.length);
 }
 
@@ -79,7 +80,7 @@ export function bySchema(changes: CompareChange[]): { schema: string; changes: C
 
 /** Diff (read-only): everything, by side. */
 export function bySide(changes: CompareChange[]): { side: Side; title: string; changes: CompareChange[] }[] {
-  const titles: [Side, string][] = [['Project', 'Solo nel Progetto (da applicare al database)'], ['Db', 'Solo nel database (da importare)'], ['Conflict', 'Conflitti'], ['TwoWay', 'Da allineare (senza una base di confronto)']];
+  const titles: [Side, string][] = [['Project', tr('Solo nel Progetto (da applicare al database)', 'Only in the Project (to apply to the database)')], ['Db', tr('Solo nel database (da importare)', 'Only in the database (to import)')], ['Conflict', tr('Conflitti', 'Conflicts')], ['TwoWay', tr('Da allineare (senza una base di confronto)', 'To align (without a baseline)')]];
   return titles.map(([side, title]) => ({ side, title, changes: changes.filter((c) => c.side === side) })).filter((g) => g.changes.length);
 }
 
@@ -122,11 +123,11 @@ export const destructiveItems = (plan: Plan): string[] => [...new Set(destructiv
 
 export interface ScriptLine { n: number; text: string; mark?: 'destructive' }
 
-/** Numbers the script and marks the statements that follow a `-- DISTRUTTIVA:` comment. */
+/** Numbers the script and marks the statements that follow a `-- DISTRUTTIVA:` (`-- DESTRUCTIVE:`) comment. */
 export function scriptLines(script: string): ScriptLine[] {
   let marked = false;
   return script.split('\n').map((text, i) => {
-    if (text.startsWith('-- DISTRUTTIVA')) marked = true;
+    if (/^-- (DISTRUTTIVA|DESTRUCTIVE)/.test(text)) marked = true;
     const line: ScriptLine = { n: i + 1, text, mark: marked ? 'destructive' : undefined };
     if (marked && text.endsWith(';')) marked = false;
     return line;
@@ -146,12 +147,12 @@ export function canRun(p: { steps: number; readOnly: boolean; protected: boolean
   return p.steps > 0 && !p.readOnly && (!p.protected || confirmOk(p.typed, p.database)) && (!p.destructive || p.confirmed);
 }
 
-export const STATUS_IT: Record<Status, string> = { Ok: 'Eseguita', Failed: 'Fallita', Skipped: 'Non eseguita', RolledBack: 'Annullata (rollback)' };
+export const STATUS_LABEL = (): Record<Status, string> => ({ Ok: tr('Eseguita', 'Done'), Failed: tr('Fallita', 'Failed'), Skipped: tr('Non eseguita', 'Not run'), RolledBack: tr('Annullata (rollback)', 'Rolled back') });
 
 /** `1,84 s` / `412 ms`. */
-export const duration = (ms: number) => (ms >= 1000 ? `${String(+(ms / 1000).toFixed(2)).replace('.', ',')} s` : `${ms} ms`);
+export const duration = (ms: number) => (ms >= 1000 ? `${decimal(+(ms / 1000).toFixed(2))} s` : `${ms} ms`);
 /** `0,6 s` for the header of Sync: one decimal. */
-export const seconds = (ms: number) => `${(ms / 1000).toFixed(1).replace('.', ',')} s`;
+export const seconds = (ms: number) => `${decimal((ms / 1000).toFixed(1))} s`;
 export const clock = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -160,9 +161,9 @@ export function outcomeSummary(o: Outcome, singleTransaction: boolean): string {
   const count = (s: Status) => o.steps.filter((x) => x.status === s).length;
   const notices = o.steps.reduce((n, x) => n + x.notices.length, 0);
   if (o.ok) {
-    return [`${plural(count('Ok'), 'istruzione eseguita', 'istruzioni eseguite')} in ${duration(o.ms)}`, notices ? plural(notices, 'avviso', 'avvisi') : '', singleTransaction ? 'transazione confermata' : ''].filter(Boolean).join(' · ');
+    return [`${plural(count('Ok'), tr('istruzione eseguita', 'statement run'), tr('istruzioni eseguite', 'statements run'))} in ${duration(o.ms)}`, notices ? plural(notices, tr('avviso', 'warning'), tr('avvisi', 'warnings')) : '', singleTransaction ? tr('transazione confermata', 'transaction committed') : ''].filter(Boolean).join(' · ');
   }
-  return [`Esecuzione interrotta: ${count('Ok')} eseguite, ${count('Failed')} fallita, ${count('Skipped')} non eseguite`, count('RolledBack') ? 'modifiche annullate (rollback)' : ''].filter(Boolean).join(' · ');
+  return [tr(`Esecuzione interrotta: ${count('Ok')} eseguite, ${count('Failed')} fallita, ${count('Skipped')} non eseguite`, `Run stopped: ${count('Ok')} done, ${count('Failed')} failed, ${count('Skipped')} not run`), count('RolledBack') ? tr('modifiche annullate (rollback)', 'changes rolled back') : ''].filter(Boolean).join(' · ');
 }
 
 export const ruleLines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -173,7 +174,7 @@ export function parseRoles(text: string): { map: Record<string, string> } | { er
   for (const l of ruleLines(text)) {
     const [k, ...rest] = l.split('=');
     const a = k.trim(), b = rest.join('=').trim();
-    if (!rest.length || !a || !b) return { error: `Ruolo non valido: «${l}» (scrivi logico = reale)` };
+    if (!rest.length || !a || !b) return { error: tr(`Ruolo non valido: «${l}» (scrivi logico = reale)`, `Invalid role: “${l}” (write logical = actual)`) };
     map[a] = b;
   }
   return { map };
@@ -204,13 +205,13 @@ const port = (v: string) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 65535 ? 
 /** The `Datasource` the core expects, or a message (the core validates the rest). */
 export function datasourceOf(f: Form, base?: Datasource): Datasource | string {
   const p = port(f.port);
-  if (p === undefined) return 'La porta deve essere un numero da 1 a 65535.';
+  if (p === undefined) return tr('La porta deve essere un numero da 1 a 65535.', 'The port must be a number from 1 to 65535.');
   const roles = parseRoles(f.roles);
   if ('error' in roles) return roles.error;
   let ssh: Datasource['ssh'] = null;
   if (f.ssh) {
     const sp = f.ssh_port.trim() ? port(f.ssh_port) : null;
-    if (sp === undefined) return 'La porta SSH deve essere un numero da 1 a 65535.';
+    if (sp === undefined) return tr('La porta SSH deve essere un numero da 1 a 65535.', 'The SSH port must be a number from 1 to 65535.');
     ssh = { host: f.ssh_host.trim(), user: f.ssh_user.trim() || null, port: sp };
   }
   return {

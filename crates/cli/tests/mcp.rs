@@ -21,6 +21,7 @@ impl Agent {
     fn start(root: &Path, name: &str) -> Agent {
         let mut child = Command::new(env!("CARGO_BIN_EXE_open-schema-cli"))
             .args(["--project", root.to_str().unwrap(), "mcp"])
+            .env("LC_ALL", "it_IT.UTF-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

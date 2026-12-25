@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, Copy, Terminal } from 'lucide-react';
 import { core, errorText, type AgentRow, type AgentsStatus, type FileChange } from '../api/core';
 import { Dialog } from './ui';
+import { tr } from '../lib/lang';
 
 /** For agents the app does not know: they configure themselves from `open-schema agent-setup`. */
 export const OTHER_AGENT_PROMPT = 'Run `open-schema agent-setup` in this folder and follow its instructions to connect to the open-schema MCP server of this project.';
@@ -21,7 +22,7 @@ export function AgentsDialog({ onClose, onChanged, onLinked }: {
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
-  const copy = () => navigator.clipboard.writeText(OTHER_AGENT_PROMPT).then(() => { setCopied(true); setError(undefined); }, () => setError('Copia non riuscita: seleziona la frase e copiala a mano.'));
+  const copy = () => navigator.clipboard.writeText(OTHER_AGENT_PROMPT).then(() => { setCopied(true); setError(undefined); }, () => setError(tr('Copia non riuscita: seleziona la frase e copiala a mano.', 'Copy failed: select the sentence and copy it by hand.')));
 
   const refresh = () => core.agentsStatus().then((s) => {
     setStatus(s);
@@ -54,49 +55,49 @@ export function AgentsDialog({ onClose, onChanged, onLinked }: {
   if (step.kind === 'choose') {
     body = (
       <div className="agents">
-        {!status && !error && <div className="muted">Cerco i coding agent…</div>}
+        {!status && !error && <div className="muted">{tr('Cerco i coding agent…', 'Looking for coding agents…')}</div>}
         {status?.agents.map((a) => (
           <label key={a.id} className="agent-row">
             <input type="checkbox" checked={picked.has(a.id)} onChange={(e) => { const s = new Set(picked); if (e.target.checked) s.add(a.id); else s.delete(a.id); setPicked(s); }} />
             <span className="agent-name">{a.name}</span>
             <span className="mono faint">{a.file}</span>
             <span className="spacer" />
-            {a.linked ? <span className="tag added">collegato</span> : a.found ? <span className="tag">trovato</span> : <span className="faint">non nel PATH</span>}
+            {a.linked ? <span className="tag added">{tr('collegato', 'connected')}</span> : a.found ? <span className="tag">{tr('trovato', 'found')}</span> : <span className="faint">{tr('non nel PATH', 'not in the PATH')}</span>}
           </label>
         ))}
         {status && (
           <div className="agent-row other">
-            <span className="agent-name">Altro agente</span>
+            <span className="agent-name">{tr('Altro agente', 'Another agent')}</span>
             <span className="mono faint other-prompt" title={OTHER_AGENT_PROMPT}>{OTHER_AGENT_PROMPT}</span>
-            <button className="btn sm" onClick={copy}><Copy size={13} />{copied ? 'Copiata' : 'Copia la frase'}</button>
+            <button className="btn sm" onClick={copy}><Copy size={13} />{copied ? tr('Copiata', 'Copied') : tr('Copia la frase', 'Copy the sentence')}</button>
           </div>
         )}
         {status && (status.command
-          ? <div className="faint agents-cmd"><Terminal size={13} />Comando <span className="mono">open-schema</span>: {status.command}</div>
-          : <div className="agents-cmd warn"><AlertTriangle size={13} />Il comando <span className="mono">open-schema</span> non è nel PATH: gli agent non potranno avviare il server.
-            <button className="btn sm" disabled={busy} onClick={install}>Installa il comando</button></div>)}
+          ? <div className="faint agents-cmd"><Terminal size={13} />{tr('Comando ', 'Command ')}<span className="mono">open-schema</span>: {status.command}</div>
+          : <div className="agents-cmd warn"><AlertTriangle size={13} />{tr('Il comando ', 'The command ')}<span className="mono">open-schema</span>{tr(' non è nel PATH: gli agent non potranno avviare il server.', ' is not in the PATH: agents will not be able to start the server.')}
+            <button className="btn sm" disabled={busy} onClick={install}>{tr('Installa il comando', 'Install the command')}</button></div>)}
       </div>
     );
     footer = <>
-      {linked && <button className="btn danger" disabled={busy} onClick={() => preview(true)}>Scollega…</button>}
+      {linked && <button className="btn danger" disabled={busy} onClick={() => preview(true)}>{tr('Scollega…', 'Disconnect…')}</button>}
       <span className="spacer" />
-      <button className="btn" onClick={onClose}>Annulla</button>
-      <button className="btn primary" disabled={busy || !ids.length} onClick={() => preview(false)}>Anteprima</button>
+      <button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button>
+      <button className="btn primary" disabled={busy || !ids.length} onClick={() => preview(false)}>{tr('Anteprima', 'Preview')}</button>
     </>;
   } else if (step.kind === 'preview') {
     body = (
       <div className="agents">
-        {!step.changes.length && <div className="muted">Niente da cambiare.</div>}
+        {!step.changes.length && <div className="muted">{tr('Niente da cambiare.', 'Nothing to change.')}</div>}
         {step.changes.map((c) => (
           <details key={c.path} className="change" open={!!c.error}>
             <summary>
               <span className="mono">{c.path}</span>
-              {c.error ? <span className="tag removed">non modificato</span> : c.after === null ? <span className="tag removed">eliminato</span> : c.before === null ? <span className="tag added">nuovo</span> : <span className="tag modified">modificato</span>}
+              {c.error ? <span className="tag removed">{tr('non modificato', 'not changed')}</span> : c.after === null ? <span className="tag removed">{tr('eliminato', 'deleted')}</span> : c.before === null ? <span className="tag added">{tr('nuovo', 'new')}</span> : <span className="tag modified">{tr('modificato', 'changed')}</span>}
             </summary>
             {c.error ? <div className="field-err">{c.error}</div> : (
               <div className="feed-diff mono">
-                {c.before !== null && <pre className="del" aria-label="Prima">{c.before}</pre>}
-                {c.after !== null && <pre className="add" aria-label="Dopo">{c.after}</pre>}
+                {c.before !== null && <pre className="del" aria-label={tr('Prima', 'Before')}>{c.before}</pre>}
+                {c.after !== null && <pre className="add" aria-label={tr('Dopo', 'After')}>{c.after}</pre>}
               </div>
             )}
           </details>
@@ -104,29 +105,29 @@ export function AgentsDialog({ onClose, onChanged, onLinked }: {
       </div>
     );
     footer = <>
-      <button className="btn" onClick={() => setStep({ kind: 'choose' })}>Indietro</button>
+      <button className="btn" onClick={() => setStep({ kind: 'choose' })}>{tr('Indietro', 'Back')}</button>
       <span className="spacer" />
       {/* Already connected (nothing to write): the agents can still be started. */}
       <button className={`btn primary${step.unlink ? ' danger' : ''}`} disabled={busy || (step.changes.length > 0 && !step.changes.some((c) => !c.error)) || (step.unlink && !step.changes.length)} onClick={() => apply(step.unlink, step.changes)}>
-        {step.unlink ? 'Scollega' : step.changes.length ? 'Scrivi i file' : 'Avvia'}
+        {step.unlink ? tr('Scollega', 'Disconnect') : step.changes.length ? tr('Scrivi i file', 'Write the files') : tr('Avvia', 'Start')}
       </button>
     </>;
   } else {
     body = (
       <div className="agents">
-        <div className="muted">{step.files.length ? <>Aggiornati: <span className="mono">{step.files.join(', ')}</span>.</> : 'Nessun file modificato.'}</div>
+        <div className="muted">{step.files.length ? <>{tr('Aggiornati: ', 'Updated: ')}<span className="mono">{step.files.join(', ')}</span>.</> : tr('Nessun file modificato.', 'No file changed.')}</div>
         {!step.unlink && (
           <ol className="agent-steps">
-            {chosen.map((a) => <li key={a.id}><b>{a.name}</b>: {a.steps}</li>)}
+            {chosen.map((a) => <li key={a.id}><b>{a.name}</b>: {tr(a.steps, a.steps_en)}</li>)}
           </ol>
         )}
       </div>
     );
-    footer = <><span className="spacer" /><button className="btn primary" onClick={onClose}>Fatto</button></>;
+    footer = <><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Fatto', 'Done')}</button></>;
   }
   return (
-    <Dialog width={620} title="Collega coding agent" onClose={onClose}
-      sub="Aggiunge solo la voce open-schema nei file di configurazione del Progetto e una sezione in AGENTS.md. Le configurazioni utente non vengono toccate."
+    <Dialog width={620} title={tr('Collega coding agent', 'Connect coding agent')} onClose={onClose}
+      sub={tr('Aggiunge solo la voce open-schema nei file di configurazione del Progetto e una sezione in AGENTS.md. Le configurazioni utente non vengono toccate.', 'Only adds the open-schema entry to the Project\'s configuration files and a section in AGENTS.md. User configurations are not touched.')}
       footer={<>{error && <span className="field-err" role="alert">{error}</span>}{footer}</>}>
       {body}
     </Dialog>

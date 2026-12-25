@@ -108,10 +108,10 @@ pub fn valid_id(id: &str) -> bool {
 
 fn plain(what: &str, id: &str, v: &str, option_like: bool) -> Result<(), String> {
     if v.trim().is_empty() {
-        return Err(format!("Datasource {id}: {what} mancante"));
+        return Err(crate::tr!("Datasource {id}: {what} mancante", "Datasource {id}: {what} is missing"));
     }
     if v.chars().any(char::is_control) || (option_like && (v.starts_with('-') || v.chars().any(char::is_whitespace))) {
-        return Err(format!("Datasource {id}: {what} non valido: {v:?}"));
+        return Err(crate::tr!("Datasource {id}: {what} non valido: {v:?}", "Datasource {id}: invalid {what}: {v:?}"));
     }
     Ok(())
 }
@@ -125,30 +125,30 @@ impl Datasource {
     pub fn validate(&self) -> Result<(), String> {
         let id = &self.id;
         if !valid_id(id) {
-            return Err(format!("Id di datasource non valido: {id:?} (minuscole, cifre, - e _, al massimo 63)"));
+            return Err(crate::tr!("Id di datasource non valido: {id:?} (minuscole, cifre, - e _, al massimo 63)", "Invalid datasource id: {id:?} (lowercase letters, digits, - and _, 63 at most)"));
         }
         if self.dialect != "postgres" {
-            return Err(format!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", self.dialect));
+            return Err(crate::tr!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", "Datasource {id}: dialect {} not supported yet (only postgres for now)", self.dialect));
         }
         // Host and user reach `ssh` as arguments: nothing that looks like an option.
         plain("host", id, &self.host, true)?;
-        plain("utente", id, &self.user, true)?;
+        plain(crate::lang::pick("utente", "user"), id, &self.user, true)?;
         plain("database", id, &self.database, false)?;
         if self.port == 0 {
-            return Err(format!("Datasource {id}: porta 0 non valida"));
+            return Err(crate::tr!("Datasource {id}: porta 0 non valida", "Datasource {id}: port 0 is not valid"));
         }
         if let Some(t) = &self.ssh {
-            plain("host SSH", id, &t.host, true)?;
+            plain(crate::lang::pick("host SSH", "SSH host"), id, &t.host, true)?;
             if let Some(u) = &t.user {
-                plain("utente SSH", id, u, true)?;
+                plain(crate::lang::pick("utente SSH", "SSH user"), id, u, true)?;
             }
             if t.port == Some(0) {
-                return Err(format!("Datasource {id}: porta SSH 0 non valida"));
+                return Err(crate::tr!("Datasource {id}: porta SSH 0 non valida", "Datasource {id}: SSH port 0 is not valid"));
             }
         }
         for (k, v) in &self.role_map {
-            plain("ruolo in role_map", id, k, false)?;
-            plain("ruolo in role_map", id, v, false)?;
+            plain(crate::lang::pick("ruolo in role_map", "role in role_map"), id, k, false)?;
+            plain(crate::lang::pick("ruolo in role_map", "role in role_map"), id, v, false)?;
         }
         Ok(())
     }
@@ -166,7 +166,7 @@ impl Datasources {
         for d in &self.datasources {
             d.validate()?;
             if !seen.insert(password_env_var(&d.id)) {
-                return Err(format!("Datasource {} definito più volte (o con la stessa variabile {})", d.id, password_env_var(&d.id)));
+                return Err(crate::tr!("Datasource {} definito più volte (o con la stessa variabile {})", "Datasource {} defined more than once (or with the same variable {})", d.id, password_env_var(&d.id)));
             }
         }
         Ok(())
@@ -284,10 +284,10 @@ pub fn role_from_db(ds: &Datasource, real: &str) -> String {
 /// `confirm` is the real database name.
 pub fn check_apply(ds: &Datasource, protected: bool, real_db: &str, confirm: Option<&str>) -> Result<(), String> {
     if ds.read_only {
-        return Err(format!("Il datasource {} è in sola lettura (read_only): Applica non è permesso", ds.label()));
+        return Err(crate::tr!("Il datasource {} è in sola lettura (read_only): Applica non è permesso", "The datasource {} is read-only (read_only): Apply is not allowed", ds.label()));
     }
     if protected && confirm != Some(real_db) {
-        return Err(format!("Ambiente protetto: per confermare scrivi il nome del database ({real_db})"));
+        return Err(crate::tr!("Ambiente protetto: per confermare scrivi il nome del database ({real_db})", "Protected environment: to confirm, type the database name ({real_db})"));
     }
     Ok(())
 }

@@ -5,6 +5,7 @@ import { coverage, docIndex, linked, percent, relations, undocumented } from '..
 import { schemasOf, tkey } from '../lib/model';
 import type { ProjectView } from '../api/bindings';
 import { Field } from './ui';
+import { tr } from '../lib/lang';
 
 const ACTION: Record<string, string> = { NoAction: 'NO ACTION', Restrict: 'RESTRICT', Cascade: 'CASCADE', SetNull: 'SET NULL', SetDefault: 'SET DEFAULT' };
 
@@ -21,22 +22,22 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
   const views = (usages ?? []).filter((u) => u.kind === 'view').map((u) => u.object);
   // Without onComment the page is read-only: the comment is plain text.
   const comment = (column: string | null, value: string, label: string) => !onComment ? (
-    value ? <span style={{ whiteSpace: 'pre-wrap' }}>{value}</span> : <span className="faint">nessun commento</span>
+    value ? <span style={{ whiteSpace: 'pre-wrap' }}>{value}</span> : <span className="faint">{tr('nessun commento', 'no comment')}</span>
   ) : (
-    <Field key={`${key}.${column}.${value}`} className="doc-edit" label={label} value={value} placeholder="nessun commento"
+    <Field key={`${key}.${column}.${value}`} className="doc-edit" label={label} value={value} placeholder={tr('nessun commento', 'no comment')}
       onCommit={(v) => onComment(t, column, v.trim())} />
   );
   return (
-    <article aria-label={`Documentazione ${key}`} className={compact ? 'doc compact' : 'doc'}>
+    <article aria-label={tr(`Documentazione ${key}`, `Documentation ${key}`)} className={compact ? 'doc compact' : 'doc'}>
       {!compact && <div className="faint mono">{t.name.schema}</div>}
       {!compact && <h1 className="mono">{t.name.name}</h1>}
-      <div className="doc-comment">{comment(null, t.comment ?? '', `Commento ${key}`)}</div>
+      <div className="doc-comment">{comment(null, t.comment ?? '', tr(`Commento ${key}`, `Comment ${key}`))}</div>
       {compact && linked(tables, key).length > 0 && (
-        <div className="chips" aria-label="Collegata a"><span className="faint">Collegata a</span>{linked(tables, key).map((k) => <button key={k} className="chip-link mono" onClick={() => onGo(k)}>{k}</button>)}</div>
+        <div className="chips" aria-label={tr('Collegata a', 'Linked to')}><span className="faint">{tr('Collegata a', 'Linked to')}</span>{linked(tables, key).map((k) => <button key={k} className="chip-link mono" onClick={() => onGo(k)}>{k}</button>)}</div>
       )}
-      <h2>Colonne</h2>
+      <h2>{tr('Colonne', 'Columns')}</h2>
       <table className="doc-cols">
-        <thead><tr><th>Nome</th><th>Tipo</th>{!compact && <th>Null</th>}{!compact && <th>Default</th>}<th>Descrizione</th></tr></thead>
+        <thead><tr><th>{tr('Nome', 'Name')}</th><th>{tr('Tipo', 'Type')}</th>{!compact && <th>Null</th>}{!compact && <th>Default</th>}<th>{tr('Descrizione', 'Description')}</th></tr></thead>
         <tbody>
           {t.columns.map((c) => {
             const out = rel.filter((r) => r.dir === 'out' && r.columns.includes(c.name));
@@ -44,10 +45,10 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
               <tr key={c.name}>
                 <td className="mono" style={{ fontWeight: 600 }}>{c.name}</td>
                 <td className="mono">{c.data_type}</td>
-                {!compact && <td>{c.not_null ? 'no' : 'sì'}</td>}
+                {!compact && <td>{c.not_null ? 'no' : tr('sì', 'yes')}</td>}
                 {!compact && <td className="mono faint">{c.default ?? ''}</td>}
                 <td>
-                  {comment(c.name, c.comment ?? '', `Descrizione ${c.name}`)}
+                  {comment(c.name, c.comment ?? '', tr(`Descrizione ${c.name}`, `Description ${c.name}`))}
                   {out.map((r) => <div key={r.name} className="faint" style={{ fontSize: 11.5 }}>→ <Go k={r.table} onGo={onGo} /></div>)}
                 </td>
               </tr>
@@ -57,16 +58,16 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
       </table>
       {!compact && (
         <>
-          <h2>Relazioni</h2>
-          {rel.length === 0 && views.length === 0 && <p className="faint">Nessuna relazione.</p>}
+          <h2>{tr('Relazioni', 'Relationships')}</h2>
+          {rel.length === 0 && views.length === 0 && <p className="faint">{tr('Nessuna relazione.', 'No relationships.')}</p>}
           <ul className="doc-rel">
             {rel.map((r) => (
               <li key={`${r.dir}:${r.table}:${r.name}`}>
                 {r.dir === 'out' ? <><ArrowRight size={12} />{r.columns.join(', ')} → <Go k={r.table} onGo={onGo} /> <span className="faint">(ON DELETE {ACTION[r.onDelete]})</span></>
-                  : <><ArrowLeft size={12} /><Go k={r.table} onGo={onGo} /> → {r.refColumns.join(', ') || 'chiave primaria'}</>}
+                  : <><ArrowLeft size={12} /><Go k={r.table} onGo={onGo} /> → {r.refColumns.join(', ') || tr('chiave primaria', 'primary key')}</>}
               </li>
             ))}
-            {views.map((v) => <li key={v}><Eye size={12} />usata dalla vista <span className="mono">{v}</span></li>)}
+            {views.map((v) => <li key={v}><Eye size={12} />{tr('usata dalla vista ', 'used by the view ')}<span className="mono">{v}</span></li>)}
           </ul>
         </>
       )}
@@ -85,15 +86,15 @@ export function DocsView({ view, selected, usages, onSelect, onComment, onShowIn
   const t = view.tables.find((x) => tkey(x) === selected) ?? list[0] ?? view.tables[0];
   return (
     <div className="docs">
-      <aside className="sidebar docs-index" aria-label="Indice documentazione">
-        <input className="input" placeholder="Cerca tabelle e colonne" aria-label="Cerca nella documentazione" value={q} onChange={(e) => setQ(e.target.value)} />
+      <aside className="sidebar docs-index" aria-label={tr('Indice documentazione', 'Documentation index')}>
+        <input className="input" placeholder={tr('Cerca tabelle e colonne', 'Search tables and columns')} aria-label={tr('Cerca nella documentazione', 'Search the documentation')} value={q} onChange={(e) => setQ(e.target.value)} />
         <label className="muted" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
-          <input type="checkbox" className="check" checked={only} onChange={(e) => setOnly(e.target.checked)} />Solo senza commento
+          <input type="checkbox" className="check" checked={only} onChange={(e) => setOnly(e.target.checked)} />{tr('Solo senza commento', 'Only without a comment')}
         </label>
-        <div className="cov" aria-label="Copertura">
-          {([['Tabelle', cov.tables], ['Colonne', cov.columns]] as const).map(([label, v]) => (
+        <div className="cov" aria-label={tr('Copertura', 'Coverage')}>
+          {([[tr('Tabelle', 'Tables'), cov.tables], [tr('Colonne', 'Columns'), cov.columns]] as const).map(([label, v]) => (
             <div key={label}>
-              <div style={{ display: 'flex', fontSize: 11.5 }}><span className="muted">{label} documentate</span><span className="mono" style={{ marginLeft: 'auto' }}>{percent(v)}%</span></div>
+              <div style={{ display: 'flex', fontSize: 11.5 }}><span className="muted">{label}{tr(' documentate', ' documented')}</span><span className="mono" style={{ marginLeft: 'auto' }}>{percent(v)}%</span></div>
               <div className="bar"><span style={{ width: `${percent(v)}%` }} /></div>
             </div>
           ))}
@@ -107,22 +108,22 @@ export function DocsView({ view, selected, usages, onSelect, onComment, onShowIn
                 <div className="section-h" style={{ padding: '8px 4px 4px' }}>{s}</div>
                 {tables.map((x) => (
                   <button key={tkey(x)} className={`tree-row${t && tkey(x) === tkey(t) ? ' on' : ''}`} onClick={() => onSelect(tkey(x))}>
-                    <span className="grow mono">{x.name.name}</span>{undocumented(x) && <span title="Senza commento" aria-label="senza commento" style={{ color: 'var(--yellow)' }}>●</span>}
+                    <span className="grow mono">{x.name.name}</span>{undocumented(x) && <span title={tr('Senza commento', 'Without a comment')} aria-label={tr('senza commento', 'without a comment')} style={{ color: 'var(--yellow)' }}>●</span>}
                   </button>
                 ))}
               </div>
             );
           })}
-          {!list.length && <div className="faint" style={{ padding: 8 }}>Nessuna tabella</div>}
+          {!list.length && <div className="faint" style={{ padding: 8 }}>{tr('Nessuna tabella', 'No tables')}</div>}
         </div>
       </aside>
       <main className="docs-page">
         {t ? (
           <>
-            {onShowInDiagram && <button className="btn" style={{ float: 'right' }} onClick={() => onShowInDiagram(tkey(t))}><Network size={14} />Mostra nel diagramma</button>}
+            {onShowInDiagram && <button className="btn" style={{ float: 'right' }} onClick={() => onShowInDiagram(tkey(t))}><Network size={14} />{tr('Mostra nel diagramma', 'Show in the diagram')}</button>}
             <TableDoc table={t} tables={view.tables} usages={usages} onGo={onSelect} onComment={onComment} />
           </>
-        ) : <p className="faint">Il Progetto non ha ancora tabelle.</p>}
+        ) : <p className="faint">{tr('Il Progetto non ha ancora tabelle.', 'The Project has no tables yet.')}</p>}
       </main>
     </div>
   );

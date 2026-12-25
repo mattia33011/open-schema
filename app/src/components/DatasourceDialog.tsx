@@ -4,8 +4,9 @@ import type { Datasource } from '../api/bindings';
 import { core, errorText, type DatasourcesView, type TestReport } from '../api/core';
 import { datasourceOf, envDot, formOf, SSL_MODES, type Form } from '../lib/datasource';
 import { ConfirmDialog, Dialog, Select } from './ui';
+import { tr } from '../lib/lang';
 
-const SSL_HELP: Record<string, string> = { disable: 'nessuna cifratura', prefer: 'cifra se il server lo permette', require: 'cifra sempre, senza verificare il certificato', 'verify-ca': 'verifica il certificato, non il nome', 'verify-full': 'verifica certificato e nome' };
+const SSL_HELP = (): Record<string, string> => ({ disable: tr('nessuna cifratura', 'no encryption'), prefer: tr('cifra se il server lo permette', 'encrypt if the server allows it'), require: tr('cifra sempre, senza verificare il certificato', 'always encrypt, without verifying the certificate'), 'verify-ca': tr('verifica il certificato, non il nome', 'verify the certificate, not the name'), 'verify-full': tr('verifica certificato e nome', 'verify certificate and name') });
 
 /** Datasource configuration (SPEC §5.1): the list, the form, the password, "Test connessione" and the link with the Project environments. */
 export function DatasourceDialog({ view, onChange, onClose }: { view: DatasourcesView; onChange: (v: DatasourcesView) => void; onClose: () => void }) {
@@ -60,16 +61,16 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
 
   return (
     <Dialog width={940} title="Datasource" onClose={onClose}
-      sub="Le connessioni a PostgreSQL. Il Progetto sceglie quale usare per ogni ambiente; la configurazione resta sul tuo computer, fuori dal Progetto."
+      sub={tr('Le connessioni a PostgreSQL. Il Progetto sceglie quale usare per ogni ambiente; la configurazione resta sul tuo computer, fuori dal Progetto.', 'The connections to PostgreSQL. The Project chooses which one each environment uses; the configuration stays on your computer, outside the Project.')}
       footer={<>
         <span className="faint mono" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={view.path}>{view.path}</span>
         {error && <span className="field-err" role="alert" style={{ margin: 0 }}>{error}</span>}
         {/* The actions stay in the footer, always on screen, however long the form is. */}
-        {saved && <button className="btn danger" disabled={busy} onClick={() => setAsking(true)}>Elimina…</button>}
-        <button className="btn" disabled={busy} onClick={test}>Test connessione</button>
-        <button className="btn primary" disabled={busy} onClick={save}>Salva</button>
+        {saved && <button className="btn danger" disabled={busy} onClick={() => setAsking(true)}>{tr('Elimina…', 'Delete…')}</button>}
+        <button className="btn" disabled={busy} onClick={test}>{tr('Test connessione', 'Test connection')}</button>
+        <button className="btn primary" disabled={busy} onClick={save}>{tr('Salva', 'Save')}</button>
         <span className="vsep" aria-hidden />
-        <button className="btn" onClick={onClose}>Chiudi</button>
+        <button className="btn" onClick={onClose}>{tr('Chiudi', 'Close')}</button>
       </>}>
       <div className="ds-grid">
         <div className="ds-list" role="list" aria-label="Datasource">
@@ -78,54 +79,54 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
               <span className={`conn${d.keyring ? ' on' : ''}`} aria-hidden />{d.name || d.id}
             </button>
           ))}
-          <button className="btn" onClick={() => pick()}><Plus size={13} />Aggiungi</button>
+          <button className="btn" onClick={() => pick()}><Plus size={13} />{tr('Aggiungi', 'Add')}</button>
         </div>
         <div className="ds-form">
-          <div className="two">{text('id', 'Id', { mono: true, placeholder: 'shop-dev' })}{text('name', 'Nome', { placeholder: 'Shop (sviluppo)' })}</div>
-          <div className="two">{text('host', 'Host', { mono: true })}{text('port', 'Porta', { mono: true })}</div>
-          <div className="two">{text('database', 'Database', { mono: true })}{text('user', 'Utente', { mono: true })}</div>
+          <div className="two">{text('id', 'Id', { mono: true, placeholder: 'shop-dev' })}{text('name', tr('Nome', 'Name'), { placeholder: tr('Shop (sviluppo)', 'Shop (development)') })}</div>
+          <div className="two">{text('host', 'Host', { mono: true })}{text('port', tr('Porta', 'Port'), { mono: true })}</div>
+          <div className="two">{text('database', 'Database', { mono: true })}{text('user', tr('Utente', 'User'), { mono: true })}</div>
           <div className="two">
             <label><div className="field-l">Password</div>
-              <input className="input" type="password" autoComplete="new-password" aria-label="Password" placeholder={saved?.keyring ? 'Salvata' : ''} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
-            <label className="row" style={{ alignSelf: 'end', paddingBottom: 6 }}><input type="checkbox" className="check" checked={savePw} onChange={(e) => setSavePw(e.target.checked)} />Salva password</label>
+              <input className="input" type="password" autoComplete="new-password" aria-label="Password" placeholder={saved?.keyring ? tr('Salvata', 'Saved') : ''} value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+            <label className="row" style={{ alignSelf: 'end', paddingBottom: 6 }}><input type="checkbox" className="check" checked={savePw} onChange={(e) => setSavePw(e.target.checked)} />{tr('Salva password', 'Save password')}</label>
           </div>
-          <div className="hint" style={{ marginTop: -6 }}>Non viene mai mostrata né scritta nel Progetto. In alternativa funzionano <span className="mono">~/.pgpass</span> e la variabile <span className="mono">OPEN_SCHEMA_PASSWORD_{(form.id || 'ID').toUpperCase().replace(/-/g, '_')}</span>. «Test connessione» usa la password digitata senza salvarla.</div>
+          <div className="hint" style={{ marginTop: -6 }}>{tr('Non viene mai mostrata né scritta nel Progetto. In alternativa funzionano ', 'It is never shown nor written in the Project. These work too: ')}<span className="mono">~/.pgpass</span>{tr(' e la variabile ', ' and the variable ')}<span className="mono">OPEN_SCHEMA_PASSWORD_{(form.id || 'ID').toUpperCase().replace(/-/g, '_')}</span>{tr('. «Test connessione» usa la password digitata senza salvarla.', '. “Test connection” uses the typed password without saving it.')}</div>
           <div className="two">
             <div><div className="field-l">SSL</div>
               <Select label="SSL" value={form.ssl} options={SSL_MODES.map((m) => ({ value: m, label: m }))} onChange={(v) => set('ssl', v)} className="input" style={{ width: '100%' }} />
-              <div className="hint">{SSL_HELP[form.ssl]}</div></div>
-            {text('ssl_root_cert', 'Certificato radice (opzionale)', { mono: true, placeholder: '/percorso/root.crt' })}
+              <div className="hint">{SSL_HELP()[form.ssl]}</div></div>
+            {text('ssl_root_cert', tr('Certificato radice (opzionale)', 'Root certificate (optional)'), { mono: true, placeholder: tr('/percorso/root.crt', '/path/root.crt') })}
           </div>
-          {flag('ssh', 'Connetti tramite tunnel SSH')}
-          {form.ssh && <div className="two" style={{ gridTemplateColumns: '2fr 1fr 1fr' }}>{text('ssh_host', 'Host SSH', { mono: true })}{text('ssh_user', 'Utente SSH', { mono: true })}{text('ssh_port', 'Porta SSH', { mono: true })}</div>}
-          {flag('read_only', 'Sola lettura', 'Sincronizza e Confronta funzionano; Applica è disabilitato per questo datasource.')}
-          {flag('ai_access', 'Accesso agli agent AI', 'Spento di default: se acceso, i coding agent collegati possono chiedere confronto e piano di questo database (mai eseguirli). Lo schema resta leggibile da loro.')}
-          {area('roles', 'Mappa dei ruoli (logico = reale)', 'app_owner = shop_dev_owner')}
-          <div className="two">{flag('ignore_owner', 'Ignora i proprietari')}{flag('ignore_grants', 'Ignora i permessi (GRANT)')}</div>
-          <div className="two">{area('include', 'Includi (un glob per riga)', 'public.*')}{area('exclude', 'Escludi (un glob per riga)', 'public.tmp_*')}</div>
+          {flag('ssh', tr('Connetti tramite tunnel SSH', 'Connect through an SSH tunnel'))}
+          {form.ssh && <div className="two" style={{ gridTemplateColumns: '2fr 1fr 1fr' }}>{text('ssh_host', tr('Host SSH', 'SSH host'), { mono: true })}{text('ssh_user', tr('Utente SSH', 'SSH user'), { mono: true })}{text('ssh_port', tr('Porta SSH', 'SSH port'), { mono: true })}</div>}
+          {flag('read_only', tr('Sola lettura', 'Read only'), tr('Sincronizza e Confronta funzionano; Applica è disabilitato per questo datasource.', 'Synchronize and Compare work; Apply is disabled for this datasource.'))}
+          {flag('ai_access', tr('Accesso agli agent AI', 'Access for AI agents'), tr('Spento di default: se acceso, i coding agent collegati possono chiedere confronto e piano di questo database (mai eseguirli). Lo schema resta leggibile da loro.', 'Off by default: when on, connected coding agents can ask for the comparison and the plan of this database (never run them). They can read its schema.'))}
+          {area('roles', tr('Mappa dei ruoli (logico = reale)', 'Role map (logical = actual)'), 'app_owner = shop_dev_owner')}
+          <div className="two">{flag('ignore_owner', tr('Ignora i proprietari', 'Ignore owners'))}{flag('ignore_grants', tr('Ignora i permessi (GRANT)', 'Ignore permissions (GRANT)'))}</div>
+          <div className="two">{area('include', tr('Includi (un glob per riga)', 'Include (one glob per line)'), 'public.*')}{area('exclude', tr('Escludi (un glob per riga)', 'Exclude (one glob per line)'), 'public.tmp_*')}</div>
           {report && (
-            <div className="report" ref={(el) => el?.scrollIntoView({ block: 'nearest' })} role="status" aria-label="Esito del test">
+            <div className="report" ref={(el) => el?.scrollIntoView({ block: 'nearest' })} role="status" aria-label={tr('Esito del test', 'Test result')}>
               {'error' in report ? <span className="field-err" style={{ margin: 0 }}>{report.error}</span> : <>
-                <b style={{ color: 'var(--green)' }}>Connessione riuscita.</b> PostgreSQL {report.version} · {report.latency_ms} ms · utente <span className="mono">{report.user}</span>
-                {report.superuser ? ' (superuser)' : ''} · {report.can_create ? 'può creare schemi' : 'non può creare schemi'} · {report.read_only ? 'sessione in sola lettura' : 'sessione in scrittura'} · {report.ssl ? 'SSL attivo' : 'senza SSL'}
+                <b style={{ color: 'var(--green)' }}>{tr('Connessione riuscita.', 'Connection successful.')}</b> PostgreSQL {report.version} · {report.latency_ms}{tr(' ms · utente ', ' ms · user ')}<span className="mono">{report.user}</span>
+                {report.superuser ? ' (superuser)' : ''} · {report.can_create ? tr('può creare schemi', 'can create schemas') : tr('non può creare schemi', 'cannot create schemas')} · {report.read_only ? tr('sessione in sola lettura', 'read-only session') : tr('sessione in scrittura', 'read-write session')} · {report.ssl ? tr('SSL attivo', 'SSL on') : tr('senza SSL', 'without SSL')}
               </>}
             </div>
           )}
           <div>
-            <div className="group-h" style={{ margin: '4px 0 6px' }}>Ambienti del Progetto</div>
-            {!view.environments.length && <div className="hint">Il Progetto non definisce ambienti.</div>}
+            <div className="group-h" style={{ margin: '4px 0 6px' }}>{tr('Ambienti del Progetto', 'Project environments')}</div>
+            {!view.environments.length && <div className="hint">{tr('Il Progetto non definisce ambienti.', 'The Project defines no environments.')}</div>}
             {view.environments.map((e) => (
               <div key={e.name} className="sync-row">
-                <span className="dot" style={{ background: envDot(e) }} aria-hidden /><span>{e.name}</span>{e.protected && <span className="tag red">protetto</span>}
+                <span className="dot" style={{ background: envDot(e) }} aria-hidden /><span>{e.name}</span>{e.protected && <span className="tag red">{tr('protetto', 'protected')}</span>}
                 <span className="spacer" />
-                <Select label={`Datasource per ${e.name}`} value={e.datasource ?? ''} options={[{ value: '', label: '(nessuno)' }, ...view.datasources.map((d) => ({ value: d.id, label: d.name || d.id }))]}
+                <Select label={tr(`Datasource per ${e.name}`, `Datasource for ${e.name}`)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.datasources.map((d) => ({ value: d.id, label: d.name || d.id }))]}
                   onChange={(v) => void run(async () => onChange(await core.targetSet(e.name, v || null)))} style={{ minWidth: 180 }} />
               </div>
             ))}
           </div>
         </div>
       </div>
-      {asking && <ConfirmDialog title={`Eliminare il datasource ${sel}?`} confirmLabel="Elimina" danger body="Viene tolto anche dal portachiavi e dagli ambienti che lo usano. Il database non viene toccato." onConfirm={() => void remove()} onClose={() => setAsking(false)} />}
+      {asking && <ConfirmDialog title={tr(`Eliminare il datasource ${sel}?`, `Delete the datasource ${sel}?`)} confirmLabel={tr('Elimina', 'Delete')} danger body={tr('Viene tolto anche dal portachiavi e dagli ambienti che lo usano. Il database non viene toccato.', 'It is also removed from the keychain and from the environments that use it. The database is not touched.')} onConfirm={() => void remove()} onClose={() => setAsking(false)} />}
     </Dialog>
   );
 }

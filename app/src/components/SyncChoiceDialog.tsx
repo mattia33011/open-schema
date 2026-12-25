@@ -1,5 +1,6 @@
 import { ArrowRight, Check, Database, FolderOpen } from 'lucide-react';
 import { Dialog } from './ui';
+import { tr } from '../lib/lang';
 
 /** The single "Sincronizza" entry: which way to go, before choosing the objects. */
 export function SyncChoiceDialog({ env, onChoose, onClose }: { env?: string; onChoose: (way: 'sync' | 'apply') => void; onClose: () => void }) {
@@ -13,12 +14,12 @@ export function SyncChoiceDialog({ env, onChoose, onClose }: { env?: string; onC
     );
   };
   return (
-    <Dialog width={640} title="Sincronizza" sub="Scegli la direzione. Poi sceglierai gli oggetti, schema per schema." onClose={onClose}
-      footer={<>{env && <span className="muted env-note"><span className="dot" />Ambiente {env}</span>}<span className="spacer" /><button className="btn" onClick={onClose}>Annulla</button></>}>
+    <Dialog width={640} title={tr('Sincronizza', 'Synchronize')} sub={tr('Scegli la direzione. Poi sceglierai gli oggetti, schema per schema.', 'Choose the direction. Then you choose the objects, schema by schema.')} onClose={onClose}
+      footer={<>{env && <span className="muted env-note"><span className="dot" />{tr('Ambiente ', 'Environment ')}{env}</span>}<span className="spacer" /><button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button></>}>
       <div className="dlg-body" style={{ display: 'grid', gap: 12 }}>
-        {card('sync', 'Più usata', 'Importa nel Progetto dal database', 'Porta nel Progetto le modifiche trovate nel database.', 'db')}
-        {card('apply', 'Genera uno script DDL', 'Importa nel database dal Progetto', 'Applica al database le modifiche del Progetto (script DDL).', 'project')}
-        <div className="muted" style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Check size={14} color="var(--green)" />Non cambia nulla finché non confermi l’ultimo passo.</div>
+        {card('sync', tr('Più usata', 'Most used'), tr('Importa nel Progetto dal database', 'Import into the Project from the database'), tr('Porta nel Progetto le modifiche trovate nel database.', 'Brings the changes found in the database into the Project.'), 'db')}
+        {card('apply', tr('Genera uno script DDL', 'Generates a DDL script'), tr('Importa nel database dal Progetto', 'Import into the database from the Project'), tr('Applica al database le modifiche del Progetto (script DDL).', 'Applies the Project\'s changes to the database (DDL script).'), 'project')}
+        <div className="muted" style={{ display: 'flex', gap: 8, alignItems: 'center' }}><Check size={14} color="var(--green)" />{tr('Non cambia nulla finché non confermi l’ultimo passo.', 'Nothing changes until you confirm the last step.')}</div>
       </div>
     </Dialog>
   );

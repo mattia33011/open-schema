@@ -7,6 +7,7 @@ pub mod export;
 pub mod flyway;
 pub mod git;
 pub mod import;
+pub mod lang;
 pub mod lint;
 pub mod model;
 pub mod ops;

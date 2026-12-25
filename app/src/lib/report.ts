@@ -1,8 +1,9 @@
 import type { Level, ReportItem } from '../api/bindings';
+import { tr } from './lang';
 
 const ORDER: Record<Level, number> = { lost: 0, warning: 1, info: 2 };
 
-export const LEVEL_LABEL: Record<Level, string> = { lost: 'Non convertito', warning: 'Approssimato', info: 'Informazione' };
+export const LEVEL_LABEL = (): Record<Level, string> => ({ lost: tr('Non convertito', 'Not converted'), warning: tr('Approssimato', 'Approximated'), info: tr('Informazione', 'Note') });
 
 /** Report lines, most serious first (stable within a level), with a count per level. */
 export function summarize(report: ReportItem[]): { items: ReportItem[]; counts: Record<Level, number> } {

@@ -321,7 +321,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         if r.get::<_, bool>(3) {
             push_type(qn(&r, 0), TypeKind::Range { subtype: r.get(2) });
         } else if included(ds, &qn(&r, 0)) {
-            warnings.push(format!("Tipo range {}: opzioni non supportate (canonical, subtype_diff, collation o opclass), non letto", qn(&r, 0)));
+            warnings.push(open_schema_core::tr!("Tipo range {}: opzioni non supportate (canonical, subtype_diff, collation o opclass), non letto", "Range type {}: options not supported (canonical, subtype_diff, collation or opclass), not read", qn(&r, 0)));
         }
     }
 
@@ -443,7 +443,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         let name = qn(&r, 0);
         match r.get::<_, Option<String>>(3) {
             Some(def) if included(ds, &name) => cat.functions.push((name, def)),
-            None if included(ds, &name) => warnings.push(format!("Funzione {name}: aggregati e funzioni window non sono letti")),
+            None if included(ds, &name) => warnings.push(open_schema_core::tr!("Funzione {name}: aggregati e funzioni window non sono letti", "Function {name}: aggregates and window functions are not read")),
             _ => {}
         }
     }
@@ -476,7 +476,7 @@ pub async fn introspect(c: &mut Conn, ds: &Datasource, grants: bool) -> Result<(
     for (label, sql) in statements(&cat) {
         match parse_file(&sql) {
             Ok((s, _)) => stmts.extend(s),
-            Err(e) => warnings.push(format!("{label}: istruzione non leggibile, saltata ({e})")),
+            Err(e) => warnings.push(open_schema_core::tr!("{label}: istruzione non leggibile, saltata ({e})", "{label}: statement not readable, skipped ({e})")),
         }
     }
     let (schema, issues) = assemble(vec![("schema/db.sql".to_string(), stmts)]);

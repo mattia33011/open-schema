@@ -55,16 +55,22 @@ struct AppState {
 
 type Res<T> = Result<T, String>;
 
+/// The interface tells which language the messages of the core are in.
+#[tauri::command]
+fn set_language(lang: String) {
+    open_schema_core::lang::set_english(lang != "it");
+}
+
 fn with_session<T>(state: &AppState, f: impl FnOnce(&mut Session) -> Res<T>) -> Res<T> {
     // A panic elsewhere must not block every later save: recover the guard.
     let mut open = state.open.lock().unwrap_or_else(|e| e.into_inner());
-    let s = open.session.as_mut().ok_or("Nessun Progetto aperto")?;
+    let s = open.session.as_mut().ok_or(open_schema_core::lang::pick("Nessun Progetto aperto", "No Project open"))?;
     f(s)
 }
 
 fn report_conflicts(app: &AppHandle, conflicts: Vec<String>) {
     if !conflicts.is_empty() {
-        let _ = app.emit("project://conflicts", format!("Modificati anche fuori dall'app, non sovrascritti: {}", conflicts.join(", ")));
+        let _ = app.emit("project://conflicts", open_schema_core::tr!("Modificati anche fuori dall'app, non sovrascritti: {}", "Also changed outside the app, not overwritten: {}", conflicts.join(", ")));
     }
 }
 
@@ -219,8 +225,8 @@ fn refresh_agents(app: &AppHandle, root: &Path) {
     let ids = setup::linked(root);
     let r = setup::plan_link(root, &ids).and_then(|p| setup::apply(root, &p));
     let _ = match r {
-        Ok(files) => app.emit("project://notice", format!("Configurazione dei coding agent aggiornata: {}", files.join(", "))),
-        Err(e) => app.emit("project://notice", format!("Configurazione dei coding agent non aggiornata: {e}")),
+        Ok(files) => app.emit("project://notice", open_schema_core::tr!("Configurazione dei coding agent aggiornata: {}", "Coding agent configuration updated: {}", files.join(", "))),
+        Err(e) => app.emit("project://notice", open_schema_core::tr!("Configurazione dei coding agent non aggiornata: {e}", "Coding agent configuration not updated: {e}")),
     };
 }
 
@@ -235,7 +241,7 @@ fn install(app: &AppHandle, state: &AppState, project: Project) -> Res<ProjectVi
     refresh_agents(app, &root);
     let view = session.view();
     let watcher = watch(app, state, root)?;
-    let mut open = state.open.lock().map_err(|_| "stato non disponibile")?;
+    let mut open = state.open.lock().map_err(|_| open_schema_core::lang::pick("stato non disponibile", "state not available"))?;
     if let Some(s) = open.session.as_mut().filter(|s| s.is_dirty()) {
         s.save()?;
     }
@@ -259,7 +265,7 @@ fn import_dbs(file: String, path: String) -> Res<open_schema_core::import::dbs::
     const MAX: u64 = 256 * 1024 * 1024;
     let size = std::fs::metadata(&file).map_err(|e| format!("{file}: {e}"))?.len();
     if size > MAX {
-        return Err(format!("{file}: file troppo grande ({} MB)", size / 1024 / 1024));
+        return Err(open_schema_core::tr!("{file}: file troppo grande ({} MB)", "{file}: file too large ({} MB)", size / 1024 / 1024));
     }
     let xml = std::fs::read_to_string(&file).map_err(|e| format!("{file}: {e}"))?;
     open_schema_core::import::dbs::import_dbs(&xml, std::path::Path::new(&path))
@@ -267,7 +273,7 @@ fn import_dbs(file: String, path: String) -> Res<open_schema_core::import::dbs::
 
 #[tauri::command(async)]
 fn project_close(state: State<'_, AppState>) -> Res<()> {
-    let mut open = state.open.lock().map_err(|_| "stato non disponibile")?;
+    let mut open = state.open.lock().map_err(|_| open_schema_core::lang::pick("stato non disponibile", "state not available"))?;
     if let Some(s) = open.session.as_mut().filter(|s| s.is_dirty()) {
         s.save()?;
     }
@@ -277,7 +283,7 @@ fn project_close(state: State<'_, AppState>) -> Res<()> {
 
 #[tauri::command(async)]
 fn project_view(state: State<'_, AppState>) -> Res<Option<ProjectView>> {
-    let open = state.open.lock().map_err(|_| "stato non disponibile")?;
+    let open = state.open.lock().map_err(|_| open_schema_core::lang::pick("stato non disponibile", "state not available"))?;
     Ok(open.session.as_ref().map(Session::view))
 }
 
@@ -301,7 +307,7 @@ fn import_apply(app: AppHandle, state: State<'_, AppState>, sql: String, resolut
     let r = with_session(&state, |s| {
         let mut p = plan(&s.project.schema, &sql, &resolutions, placement.as_ref())?;
         if let Some(at) = placement.as_ref().filter(|at| !s.project.diagrams.contains_key(&at.diagram)) {
-            p.ops.insert(0, Op::Diagram(DiagramOp::CreateDiagram { path: at.diagram.clone(), name: "Principale".into() }));
+            p.ops.insert(0, Op::Diagram(DiagramOp::CreateDiagram { path: at.diagram.clone(), name: open_schema_core::lang::pick("Principale", "Main").into() }));
         }
         let patch = s.apply(p.ops, None)?;
         Ok(ImportApplied { result: s.result(patch), skipped: p.skipped })
@@ -317,7 +323,7 @@ fn export_diagram(app: AppHandle, name: String, png_base64: Option<String>, svg:
     use tauri_plugin_dialog::DialogExt;
     let ext = if png_base64.is_some() { "png" } else if pdf_base64.is_some() { "pdf" } else { "svg" };
     let stem: String = name.chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).collect();
-    let picked = app.dialog().file().set_title("Esporta il diagramma").set_file_name(format!("{stem}.{ext}")).add_filter(ext.to_uppercase(), &[ext]).blocking_save_file();
+    let picked = app.dialog().file().set_title(open_schema_core::lang::pick("Esporta il diagramma", "Export the diagram")).set_file_name(format!("{stem}.{ext}")).add_filter(ext.to_uppercase(), &[ext]).blocking_save_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     let path = path.to_string_lossy().into_owned();
     write_export(&path, png_base64, svg, pdf_base64)?;
@@ -333,10 +339,10 @@ fn write_export(path: &str, png_base64: Option<String>, svg: Option<String>, pdf
         (None, Some(s), None) if lower.ends_with(".svg") => s.into_bytes(),
         (None, None, Some(b)) if lower.ends_with(".pdf") => {
             let bytes = base64::engine::general_purpose::STANDARD.decode(b.trim_start_matches("data:application/pdf;base64,")).map_err(|e| e.to_string())?;
-            if !bytes.starts_with(b"%PDF-") { return Err("Il contenuto non è un PDF".into()); }
+            if !bytes.starts_with(b"%PDF-") { return Err(open_schema_core::lang::pick("Il contenuto non è un PDF", "The content is not a PDF").into()); }
             bytes
         }
-        _ => return Err("Serve un file .png, .svg o .pdf con il contenuto corrispondente".into()),
+        _ => return Err(open_schema_core::lang::pick("Serve un file .png, .svg o .pdf con il contenuto corrispondente", "A .png, .svg or .pdf file with matching content is needed").into()),
     };
     std::fs::write(path, bytes).map_err(|e| format!("{path}: {e}"))
 }
@@ -418,7 +424,7 @@ fn agents_apply(state: State<'_, AppState>, ids: Vec<String>, unlink: bool, prev
     let root = project_root(&state)?;
     let plan = agents_plan(&root, &ids, unlink)?;
     if plan != preview {
-        return Err("I file sono cambiati dopo l'anteprima: riaprila".into());
+        return Err(open_schema_core::lang::pick("I file sono cambiati dopo l'anteprima: riaprila", "The files changed after the preview: open it again").into());
     }
     setup::apply(&root, &plan)
 }
@@ -427,7 +433,7 @@ fn agents_apply(state: State<'_, AppState>, ids: Vec<String>, unlink: bool, prev
 #[tauri::command(async)]
 fn command_install() -> Res<String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or("Cartella utente sconosciuta")?;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or(open_schema_core::lang::pick("Cartella utente sconosciuta", "Unknown user folder"))?;
     setup::install_command(&exe, &home).map(|p| p.to_string_lossy().into_owned())
 }
 
@@ -438,15 +444,15 @@ fn command_install() -> Res<String> {
 fn term_open(state: State<'_, AppState>, cols: u16, rows: u16, launch: Option<String>, analyze: Option<Vec<String>>, on_event: Channel<TermEvent>) -> Res<u32> {
     let cwd = project_root(&state).ok().or_else(|| std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)).unwrap_or_else(|| PathBuf::from("."));
     let agent = match &launch {
-        Some(l) => Some(setup::AGENTS.iter().find(|a| a.launch == l).ok_or_else(|| format!("Agent sconosciuto: {l}"))?),
+        Some(l) => Some(setup::AGENTS.iter().find(|a| a.launch == l).ok_or_else(|| open_schema_core::tr!("Agent sconosciuto: {l}", "Unknown agent: {l}"))?),
         None => None,
     };
     let (line, env) = match (agent, &analyze) {
         (Some(a), Some(tables)) => {
-            let line = setup::launch_with_prompt(a, cfg!(windows)).ok_or_else(|| format!("{} non accetta un prompt iniziale", a.name))?;
+            let line = setup::launch_with_prompt(a, cfg!(windows)).ok_or_else(|| open_schema_core::tr!("{} non accetta un prompt iniziale", "{} does not accept an initial prompt", a.name))?;
             (Some(line), vec![(setup::PROMPT_VAR, setup::prompt_value(&open_schema_cli::guide::analyze_prompt(tables), cfg!(windows)))])
         }
-        (None, Some(_)) => return Err("Analizza richiede un coding agent".into()),
+        (None, Some(_)) => return Err(open_schema_core::lang::pick("Analizza richiede un coding agent", "Analyze needs a coding agent").into()),
         (a, None) => (a.map(|a| a.launch.to_string()), vec![]),
     };
     let id = state.terminals.open(&cwd, cols.max(2), rows.max(2), &env, move |e| {
@@ -482,7 +488,7 @@ fn ddl_full(state: State<'_, AppState>) -> Res<String> {
 /// Canonical file text of one table.
 #[tauri::command(async)]
 fn table_sql(state: State<'_, AppState>, table: QName) -> Res<String> {
-    with_session(&state, |s| s.project.schema.tables.get(&table).map(write_table).ok_or_else(|| format!("Tabella {table} inesistente")))
+    with_session(&state, |s| s.project.schema.tables.get(&table).map(write_table).ok_or_else(|| open_schema_core::tr!("Tabella {table} inesistente", "Table {table} does not exist")))
 }
 
 /// Documentation as one offline HTML file; the path comes from the save dialog, never the webview.
@@ -490,7 +496,7 @@ fn table_sql(state: State<'_, AppState>, table: QName) -> Res<String> {
 fn docs_export(app: AppHandle, state: State<'_, AppState>) -> Res<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let html = with_session(&state, |s| open_schema_cli::docs::html(&s.project))?;
-    let picked = app.dialog().file().set_title("Esporta la documentazione").set_file_name("documentazione.html").add_filter("HTML", &["html"]).blocking_save_file();
+    let picked = app.dialog().file().set_title(open_schema_core::lang::pick("Esporta la documentazione", "Export the documentation")).set_file_name("documentazione.html").add_filter("HTML", &["html"]).blocking_save_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(path.to_string_lossy().into_owned()))
@@ -502,7 +508,7 @@ fn diagram_html_export(app: AppHandle, state: State<'_, AppState>, diagram: Stri
     use tauri_plugin_dialog::DialogExt;
     let html = with_session(&state, |s| open_schema_cli::docs::html_of_diagram(&s.project, &diagram))?;
     let stem: String = name.chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).collect();
-    let picked = app.dialog().file().set_title("Esporta il diagramma in HTML").set_file_name(format!("{stem}.html")).add_filter("HTML", &["html"]).blocking_save_file();
+    let picked = app.dialog().file().set_title(open_schema_core::lang::pick("Esporta il diagramma in HTML", "Export the diagram as HTML")).set_file_name(format!("{stem}.html")).add_filter("HTML", &["html"]).blocking_save_file();
     let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
     std::fs::write(&path, html).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Some(path.to_string_lossy().into_owned()))
@@ -645,11 +651,12 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 if let Err(e) = save_now(window.app_handle(), &state) {
                     api.prevent_close();
-                    let _ = window.emit("project://save-failed", format!("Modifiche non salvate, chiusura annullata: {e}"));
+                    let _ = window.emit("project://save-failed", open_schema_core::tr!("Modifiche non salvate, chiusura annullata: {e}", "Changes not saved, closing cancelled: {e}"));
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
+            set_language,
             project_open,
             project_create,
             import_dbs,

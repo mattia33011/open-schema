@@ -5,6 +5,7 @@ import { column, fkColumns, freeName, nameError, pkColumns, qkey, refColumns, sc
 import { Field, Menu, Select } from './ui';
 import { cardinality, cardinalityLock, cardinalityOps, type Cardinality } from '../lib/links';
 import { TableDoc } from './Docs';
+import { tr } from '../lib/lang';
 
 const ACTIONS: [FkAction, string][] = [['NoAction', 'NO ACTION'], ['Restrict', 'RESTRICT'], ['Cascade', 'CASCADE'], ['SetNull', 'SET NULL'], ['SetDefault', 'SET DEFAULT']];
 const PG_TYPES = ['bigint', 'integer', 'smallint', 'numeric', 'real', 'double precision', 'varchar(255)', 'char(1)', 'text', 'boolean', 'date', 'time', 'timestamp', 'timestamptz', 'interval', 'uuid', 'jsonb', 'bytea', 'text[]'];
@@ -35,7 +36,7 @@ interface Props {
 }
 
 const SEVERITY = { Error: [CircleAlert, 'var(--red)'], Warning: [TriangleAlert, 'var(--yellow)'], Info: [Info, 'var(--muted)'] } as const;
-const USAGE_LABEL: Record<string, string> = { 'fk-in': 'Chiave esterna da', 'fk-out': 'Chiave esterna verso', index: 'Indice', check: 'Vincolo', trigger: 'Trigger', view: 'Vista', function: 'Funzione (possibile uso)', diagram: 'Diagramma' };
+const USAGE_LABEL = (): Record<string, string> => ({ 'fk-in': tr('Chiave esterna da', 'Foreign key from'), 'fk-out': tr('Chiave esterna verso', 'Foreign key to'), index: tr('Indice', 'Index'), check: tr('Vincolo', 'Constraint'), trigger: 'Trigger', view: tr('Vista', 'View'), function: tr('Funzione (possibile uso)', 'Function (possible use)'), diagram: tr('Diagramma', 'Diagram') });
 
 /** Sections the user keeps open, remembered on this machine: the less used ones start as one line. */
 const OPEN_KEY = 'inspectorOpen';
@@ -49,7 +50,7 @@ function Fold({ name, label = name, count, open, onToggle, action, children }: {
       <div className="fold-h">
         <button className="fold-t" aria-expanded={open} onClick={onToggle}>{label}{count !== undefined && <span className="n">{count}</span>}<span className="spacer" />{!open && <ChevronRight size={14} />}</button>
         {open && action}
-        {open && <button className="icon-btn sm" aria-label={`Chiudi ${name}`} onClick={onToggle}><ChevronDown size={14} /></button>}
+        {open && <button className="icon-btn sm" aria-label={tr(`Chiudi ${name}`, `Close ${name}`)} onClick={onToggle}><ChevronDown size={14} /></button>}
       </div>
       {open && children}
     </section>
@@ -64,16 +65,16 @@ function Annotations({ list, onChange }: { list: Annotation[]; onChange: (next: 
     <div className="box">
       {list.map((a, i) => (
         <div key={`${i}:${a.raw}`} className="list-row">
-          <Field className="cell mono" label={`Annotazione ${a.raw}`} value={a.raw} style={{ flex: 1 }}
-            validate={(v) => (v.trim().startsWith('@') ? undefined : 'Un\'annotazione inizia con @, es. @note testo')}
+          <Field className="cell mono" label={tr(`Annotazione ${a.raw}`, `Annotation ${a.raw}`)} value={a.raw} style={{ flex: 1 }}
+            validate={(v) => (v.trim().startsWith('@') ? undefined : tr('Un\'annotazione inizia con @, es. @note testo', 'An annotation starts with @, e.g. @note text'))}
             onCommit={(v) => onChange(list.map((x, j) => (j === i ? { raw: v.trim() } : x)))} />
-          <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={`Elimina annotazione ${a.raw}`} onClick={() => onChange(list.filter((_, j) => j !== i))}><X size={12} /></button>
+          <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={tr(`Elimina annotazione ${a.raw}`, `Delete annotation ${a.raw}`)} onClick={() => onChange(list.filter((_, j) => j !== i))}><X size={12} /></button>
         </div>
       ))}
       <div className="list-row">
-        <input className="cell mono" style={{ flex: 1 }} aria-label="Nuova annotazione" placeholder="@note testo · @flag red · @lint-ignore regola" value={draft}
+        <input className="cell mono" style={{ flex: 1 }} aria-label={tr('Nuova annotazione', 'New annotation')} placeholder={tr('@note testo · @flag red · @lint-ignore regola', '@note text · @flag red · @lint-ignore rule')} value={draft}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void add(); } }} />
-        <button className="link" disabled={!draft.trim().startsWith('@')} onClick={add}><Plus size={13} />Aggiungi</button>
+        <button className="link" disabled={!draft.trim().startsWith('@')} onClick={add}><Plus size={13} />{tr('Aggiungi', 'Add')}</button>
       </div>
     </div>
   );
@@ -85,9 +86,10 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
   const [openSecs, setOpenSecs] = useState(loadOpen);
   const [openCol, setOpenCol] = useState<string>(); // the column whose default, identity and delete are shown
   const [openFk, setOpenFk] = useState<string>();
-  const fold = (name: string) => ({
-    name, open: openSecs.includes(name),
-    onToggle: () => setOpenSecs((o) => { const n = o.includes(name) ? o.filter((x) => x !== name) : [...o, name]; saveOpen(n); return n; }),
+  // The Italian name is also the key remembered on this machine.
+  const fold = (key: string, en: string) => ({
+    name: tr(key, en), open: openSecs.includes(key),
+    onToggle: () => setOpenSecs((o) => { const n = o.includes(key) ? o.filter((x) => x !== key) : [...o, key]; saveOpen(n); return n; }),
   });
   const key = tkey(t);
   const q = t.name;
@@ -106,32 +108,32 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
     run([{ kind: 'Model', op: 'DropForeignKey', table: q, name: fk.name }, { kind: 'Model', op: 'AddForeignKey', table: q, foreign_key: { ...fk, ...patch } }]);
 
   return (
-    <aside className={`inspector${floating ? ' float' : ''}`} aria-label="Proprietà tabella">
+    <aside className={`inspector${floating ? ' float' : ''}`} aria-label={tr('Proprietà tabella', 'Table properties')}>
       <div className="insp-h">
         <div className="insp-t">
           <div className="insp-name">
-            <Field key={key} className="cell" label="Nome tabella" value={q.name} autoFocus={autoFocusName}
+            <Field key={key} className="cell" label={tr('Nome tabella', 'Table name')} value={q.name} autoFocus={autoFocusName}
               validate={(v) => nameError(v, tables.filter((x) => x.name.schema === q.schema && x !== t).map((x) => x.name.name))}
               revertOnError onCommit={(v) => onRename({ schema: q.schema, name: v })} />
           </div>
           <Select className="schema-pill" label="Schema" value={q.schema} options={schemas.map((s) => ({ value: s, label: <><span className="schema-dot" style={{ background: schemaColor(s) }} aria-hidden />{s}</> }))}
             onChange={async (v) => setErr(await onRename({ schema: v, name: q.name }))} />
-          <Menu align="right" trigger={(open) => <button className="icon-btn sm" aria-label="Altre azioni" title="Altre azioni" aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
+          <Menu align="right" trigger={(open) => <button className="icon-btn sm" aria-label={tr('Altre azioni', 'More actions')} title={tr('Altre azioni', 'More actions')} aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
             items={[
-              ...(tab === 'props' ? [{ label: <><FileText size={13} />Documentazione</>, onClick: () => setTab('docs') }] : []),
-              ...(onReadData ? [{ label: <><Rows3 size={13} />Leggi dati…</>, onClick: onReadData }] : []),
-              'sep', { label: <><Trash2 size={13} />Elimina tabella</>, danger: true, onClick: onDelete }]} />
-          <button className="icon-btn sm" aria-label="Chiudi pannello" title="Chiudi (Esc)" onClick={onClose}><X size={15} /></button>
+              ...(tab === 'props' ? [{ label: <><FileText size={13} />{tr('Documentazione', 'Documentation')}</>, onClick: () => setTab('docs') }] : []),
+              ...(onReadData ? [{ label: <><Rows3 size={13} />{tr('Leggi dati…', 'Read data…')}</>, onClick: onReadData }] : []),
+              'sep', { label: <><Trash2 size={13} />{tr('Elimina tabella', 'Delete table')}</>, danger: true, onClick: onDelete }]} />
+          <button className="icon-btn sm" aria-label={tr('Chiudi pannello', 'Close panel')} title={tr('Chiudi (Esc)', 'Close (Esc)')} onClick={onClose}><X size={15} /></button>
         </div>
-        <Field key={`${key}.comment.${t.comment ?? ''}`} className="cell insp-comment" label="Commento tabella" placeholder="Aggiungi un commento" value={t.comment ?? ''}
+        <Field key={`${key}.comment.${t.comment ?? ''}`} className="cell insp-comment" label={tr('Commento tabella', 'Table comment')} placeholder={tr('Aggiungi un commento', 'Add a comment')} value={t.comment ?? ''}
           onCommit={(v) => onOps(m({ kind: 'Model', op: 'SetComment', table: q, column: null, comment: v || null }), `${key}.comment`)} />
         {t.annotations.filter((a) => a.raw.startsWith('@prior ')).slice(0, 1).map((a) => (
-          <div key={a.raw} className="faint" style={{ fontSize: 11, padding: '2px 5px 0' }}>nome precedente <span className="mono">{a.raw.slice(7)}</span></div>
+          <div key={a.raw} className="faint" style={{ fontSize: 11, padding: '2px 5px 0' }}>{tr('nome precedente ', 'previous name ')}<span className="mono">{a.raw.slice(7)}</span></div>
         ))}
       </div>
       {tab === 'docs' ? (
         <div className="insp-body">
-          <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setTab('props')}><ChevronLeft size={14} />Torna alle colonne</button>
+          <button className="link" style={{ alignSelf: 'flex-start' }} onClick={() => setTab('props')}><ChevronLeft size={14} />{tr('Torna alle colonne', 'Back to the columns')}</button>
           <TableDoc compact table={t} tables={tables} usages={usages} onGo={onGo}
             onComment={(table, column, comment) => onOps(m({ kind: 'Model', op: 'SetComment', table: table.name, column, comment: comment || null }), `${key}.doc.${column ?? ''}`)} />
         </div>
@@ -139,8 +141,8 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
       <div className="insp-body">
         {err && <div className="field-err" role="alert">{err}</div>}
         {issues.length > 0 && (
-          <section aria-label="Problemi">
-            <div className="sub-h" style={{ marginBottom: 8 }}>Problemi <span className="n">{issues.length}</span></div>
+          <section aria-label={tr('Problemi', 'Problems')}>
+            <div className="sub-h" style={{ marginBottom: 8 }}>{tr('Problemi ', 'Problems ')}<span className="n">{issues.length}</span></div>
             <div style={{ display: 'grid', gap: 6 }}>
               {issues.map((i) => {
                 const [Icon, color] = SEVERITY[i.severity];
@@ -154,9 +156,9 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                     <div style={{ flex: 1 }}>
                       <div>{i.message}</div>
                       <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
-                        {fixType && <button className="btn" style={{ height: 24 }} onClick={() => alter(column!, { data_type: i.fix! }, 'type')}>Usa {i.fix}</button>}
+                        {fixType && <button className="btn" style={{ height: 24 }} onClick={() => alter(column!, { data_type: i.fix! }, 'type')}>{tr('Usa ', 'Use ')}{i.fix}</button>}
                         {i.severity !== 'Error' && (
-                          <button className="link" title={`Aggiunge @lint-ignore ${i.code}`} onClick={() => run(m({ kind: 'Model', op: 'SetAnnotations', table: q, column: column ?? null, annotations: [...target.annotations, { raw: `@lint-ignore ${i.code}` }] }))}>Ignora</button>
+                          <button className="link" title={tr(`Aggiunge @lint-ignore ${i.code}`, `Adds @lint-ignore ${i.code}`)} onClick={() => run(m({ kind: 'Model', op: 'SetAnnotations', table: q, column: column ?? null, annotations: [...target.annotations, { raw: `@lint-ignore ${i.code}` }] }))}>{tr('Ignora', 'Ignore')}</button>
                         )}
                       </div>
                     </div>
@@ -166,35 +168,35 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
             </div>
           </section>
         )}
-        <section aria-label="Colonne">
-          <div className="insp-sec"><span className="sub-h">Colonne <span className="n">{t.columns.length}</span></span>
-            <button className="icon-btn sm" aria-label="Aggiungi colonna" title="Aggiungi colonna"
-              onClick={() => run(m({ kind: 'Model', op: 'AddColumn', table: q, column: column(freeName('colonna', t.columns.map((c) => c.name)), 'text'), position: null }))}><Plus size={15} /></button>
+        <section aria-label={tr('Colonne', 'Columns')}>
+          <div className="insp-sec"><span className="sub-h">{tr('Colonne ', 'Columns ')}<span className="n">{t.columns.length}</span></span>
+            <button className="icon-btn sm" aria-label={tr('Aggiungi colonna', 'Add column')} title={tr('Aggiungi colonna', 'Add column')}
+              onClick={() => run(m({ kind: 'Model', op: 'AddColumn', table: q, column: column(freeName(tr('colonna', 'column'), t.columns.map((c) => c.name)), 'text'), position: null }))}><Plus size={15} /></button>
           </div>
           {t.columns.map((c) => (
             <div key={c.name} className={`col${openCol === c.name ? ' open' : ''}`}>
               <div className="cols-grid row">
-                <span className="muted">{pk.has(c.name) ? <KeyRound size={12} aria-label="Chiave primaria" /> : fkCols.has(c.name) ? <Link2 size={12} aria-label="Chiave esterna" /> : null}</span>
-                <Field key={`${key}.${c.name}.name`} className="cell" label={`Nome colonna ${c.name}`} onError={setErr} value={c.name}
+                <span className="muted">{pk.has(c.name) ? <KeyRound size={12} aria-label={tr('Chiave primaria', 'Primary key')} /> : fkCols.has(c.name) ? <Link2 size={12} aria-label={tr('Chiave esterna', 'Foreign key')} /> : null}</span>
+                <Field key={`${key}.${c.name}.name`} className="cell" label={tr(`Nome colonna ${c.name}`, `Column name ${c.name}`)} onError={setErr} value={c.name}
                   validate={(v) => nameError(v, t.columns.filter((x) => x !== c).map((x) => x.name))}
                   onCommit={(v) => onOps(m({ kind: 'Model', op: 'RenameColumn', table: q, column: c.name, new_name: v }))} />
-                <Field key={`${key}.${c.name}.type.${c.data_type}`} className={`cell ty${issues.some((i) => i.object === `${key}.${c.name}` && i.code === 'unknown-type') ? ' bad' : ''}`} label={`Tipo ${c.name}`} onError={setErr} value={c.data_type} list="pg-types"
-                  validate={(v) => (v.trim() ? undefined : 'Il tipo è obbligatorio.')} onCommit={(v) => alter(c.name, { data_type: v }, 'type')} />
-                <button className={`nn${c.not_null ? ' on' : ''}`} role="checkbox" aria-checked={c.not_null} aria-label={`Not null ${c.name}`} title={c.not_null ? 'Obbligatoria (NOT NULL): clic per renderla facoltativa' : 'Facoltativa: clic per renderla obbligatoria (NOT NULL)'}
+                <Field key={`${key}.${c.name}.type.${c.data_type}`} className={`cell ty${issues.some((i) => i.object === `${key}.${c.name}` && i.code === 'unknown-type') ? ' bad' : ''}`} label={tr(`Tipo ${c.name}`, `Type ${c.name}`)} onError={setErr} value={c.data_type} list="pg-types"
+                  validate={(v) => (v.trim() ? undefined : tr('Il tipo è obbligatorio.', 'The type is required.'))} onCommit={(v) => alter(c.name, { data_type: v }, 'type')} />
+                <button className={`nn${c.not_null ? ' on' : ''}`} role="checkbox" aria-checked={c.not_null} aria-label={`Not null ${c.name}`} title={c.not_null ? tr('Obbligatoria (NOT NULL): clic per renderla facoltativa', 'Required (NOT NULL): click to make it optional') : tr('Facoltativa: clic per renderla obbligatoria (NOT NULL)', 'Optional: click to make it required (NOT NULL)')}
                   onClick={() => run(m({ kind: 'Model', op: 'AlterColumn', table: q, column: c.name, update: { data_type: null, not_null: !c.not_null, default: null, identity: null, comment: null } }))}>NN</button>
-                <button className={`nn more${c.identity != null || c.default ? ' on' : ''}`} aria-expanded={openCol === c.name} aria-label={`Altro su ${c.name}`}
-                  title={c.identity != null ? 'Numerata in automatico (identity)' : c.default ? `Valore predefinito: ${c.default}` : 'Valore predefinito, numerazione automatica, elimina'}
+                <button className={`nn more${c.identity != null || c.default ? ' on' : ''}`} aria-expanded={openCol === c.name} aria-label={tr(`Altro su ${c.name}`, `More about ${c.name}`)}
+                  title={c.identity != null ? tr('Numerata in automatico (identity)', 'Numbered automatically (identity)') : c.default ? tr(`Valore predefinito: ${c.default}`, `Default value: ${c.default}`) : tr('Valore predefinito, numerazione automatica, elimina', 'Default value, automatic numbering, delete')}
                   onClick={() => setOpenCol(openCol === c.name ? undefined : c.name)}>{c.identity != null ? 'ID' : c.default ? 'DF' : <MoreHorizontal size={13} />}</button>
               </div>
               {openCol === c.name && (
                 <div className="col-more">
-                  <label>Valore predefinito
-                    <Field key={`${key}.${c.name}.default.${c.default ?? ''}`} className="input mono" label={`Default ${c.name}`} onError={setErr} value={c.default ?? ''} placeholder="nessuno"
+                  <label>{tr('Valore predefinito', 'Default value')}
+                    <Field key={`${key}.${c.name}.default.${c.default ?? ''}`} className="input mono" label={`Default ${c.name}`} onError={setErr} value={c.default ?? ''} placeholder={tr('nessuno', 'none')}
                       onCommit={(v) => alter(c.name, { default: v.trim() ? { kind: 'Set', value: v } : { kind: 'Clear' } }, 'default')} /></label>
                   <div className="col-more-r">
                     <label title="GENERATED BY DEFAULT AS IDENTITY"><input type="checkbox" className="check" aria-label={`Identity ${c.name}`} checked={c.identity != null}
-                      onChange={(e) => run(m({ kind: 'Model', op: 'AlterColumn', table: q, column: c.name, update: { data_type: null, not_null: null, default: null, identity: e.target.checked ? { kind: 'Set', value: 'ByDefault' } : { kind: 'Clear' }, comment: null } }))} />Numerazione automatica</label>
-                    <button className="link danger" aria-label={`Elimina colonna ${c.name}`} onClick={() => run(m({ kind: 'Model', op: 'DropColumn', table: q, column: c.name }))}><Trash2 size={12} />Elimina colonna</button>
+                      onChange={(e) => run(m({ kind: 'Model', op: 'AlterColumn', table: q, column: c.name, update: { data_type: null, not_null: null, default: null, identity: e.target.checked ? { kind: 'Set', value: 'ByDefault' } : { kind: 'Clear' }, comment: null } }))} />{tr('Numerazione automatica', 'Automatic numbering')}</label>
+                    <button className="link danger" aria-label={tr(`Elimina colonna ${c.name}`, `Delete column ${c.name}`)} onClick={() => run(m({ kind: 'Model', op: 'DropColumn', table: q, column: c.name }))}><Trash2 size={12} />{tr('Elimina colonna', 'Delete column')}</button>
                   </div>
                 </div>
               )}
@@ -203,18 +205,18 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
           <datalist id="pg-types">{PG_TYPES.map((x) => <option key={x} value={x} />)}</datalist>
         </section>
 
-        <section aria-label="Relazioni">
-          <div className="insp-sec"><span className="sub-h">Relazioni <span className="n">{t.foreign_keys.length}</span></span>
-            <button className="icon-btn sm" aria-label="Aggiungi relazione" title="Aggiungi relazione (chiave esterna)" disabled={!targets.length || !t.columns.length}
+        <section aria-label={tr('Relazioni', 'Relationships')}>
+          <div className="insp-sec"><span className="sub-h">{tr('Relazioni ', 'Relationships ')}<span className="n">{t.foreign_keys.length}</span></span>
+            <button className="icon-btn sm" aria-label={tr('Aggiungi relazione', 'Add relationship')} title={tr('Aggiungi relazione (chiave esterna)', 'Add relationship (foreign key)')} disabled={!targets.length || !t.columns.length}
               onClick={() => setFkForm({ col: t.columns.find((c) => !pk.has(c.name))?.name ?? t.columns[0].name, ref: tkey(targets.find((x) => x !== t) ?? targets[0]) })}><Plus size={15} /></button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             
             {t.foreign_keys.map((fk) => (
               <div key={fk.name} className="rel">
-                <button className="rel-t" aria-expanded={openFk === fk.name} aria-label={`Relazione ${fk.name}`} onClick={() => setOpenFk(openFk === fk.name ? undefined : fk.name)}>
+                <button className="rel-t" aria-expanded={openFk === fk.name} aria-label={tr(`Relazione ${fk.name}`, `Relationship ${fk.name}`)} onClick={() => setOpenFk(openFk === fk.name ? undefined : fk.name)}>
                   <span className="mono">{fk.columns.join(', ')} <span className="faint">→</span> {qkey(fk.ref_table)}</span>
-                  <span className="muted">{cardinality(t, fk) === '1:1' ? 'Uno a uno' : 'Molti a uno'} · alla cancellazione: {ACTIONS.find(([a]) => a === fk.on_delete)![1]}</span>
+                  <span className="muted">{cardinality(t, fk) === '1:1' ? tr('Uno a uno', 'One to one') : tr('Molti a uno', 'Many to one')}{tr(' · alla cancellazione: ', ' · on delete: ')}{ACTIONS.find(([a]) => a === fk.on_delete)![1]}</span>
                 </button>
                 {openFk === fk.name && <div className="rel-more">
                 <div className="mono faint" style={{ fontSize: 11 }}>{fk.name} · ({refColumns(fk.ref_columns, tables.find((x) => qkey(x.name) === qkey(fk.ref_table))).join(', ')})</div>
@@ -222,7 +224,7 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                   {(['on_delete', 'on_update'] as const).map((k) => (
                     <label key={k} style={{ display: 'flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                       {k === 'on_delete' ? 'ON DELETE' : 'ON UPDATE'}
-                      <Select label={`${k === 'on_delete' ? 'ON DELETE' : 'ON UPDATE'} di ${fk.name}`} value={fk[k]} options={ACTIONS.map(([value, label]) => ({ value, label }))}
+                      <Select label={tr(`${k === 'on_delete' ? 'ON DELETE' : 'ON UPDATE'} di ${fk.name}`, `${k === 'on_delete' ? 'ON DELETE' : 'ON UPDATE'} of ${fk.name}`)} value={fk[k]} options={ACTIONS.map(([value, label]) => ({ value, label }))}
                         onChange={(v) => replaceFk(fk, { [k]: v })} />
                     </label>
                   ))}
@@ -236,8 +238,8 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                   };
                   return (
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 11.5 }} className="muted">
-                      Cardinalità
-                      <div className="seg" role="radiogroup" aria-label={`Cardinalità di ${fk.name}`} title={lock}>
+                      {tr('Cardinalità', 'Cardinality')}
+                      <div className="seg" role="radiogroup" aria-label={tr(`Cardinalità di ${fk.name}`, `Cardinality of ${fk.name}`)} title={lock}>
                         {(['1:1', 'N:1'] as const).map((c) => (
                           <button key={c} role="radio" aria-checked={card === c} className={card === c ? 'on' : ''} disabled={!!lock && c !== card} onClick={() => set(c)}>{c}</button>
                         ))}
@@ -245,18 +247,18 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                     </div>
                   );
                 })()}
-                <button className="link danger" style={{ marginTop: 10 }} aria-label={`Elimina chiave ${fk.name}`}
-                  onClick={() => run(m({ kind: 'Model', op: 'DropForeignKey', table: q, name: fk.name }))}><Trash2 size={12} />Elimina relazione</button>
+                <button className="link danger" style={{ marginTop: 10 }} aria-label={tr(`Elimina chiave ${fk.name}`, `Delete key ${fk.name}`)}
+                  onClick={() => run(m({ kind: 'Model', op: 'DropForeignKey', table: q, name: fk.name }))}><Trash2 size={12} />{tr('Elimina relazione', 'Delete relationship')}</button>
                 </div>}
               </div>
             ))}
             {fkForm && (
               <div className="box inline-form" style={{ borderTop: '1px solid var(--border)' }}>
-                <Select label="Colonna" value={fkForm.col} options={t.columns.map((c) => ({ value: c.name, label: c.name }))} onChange={(col) => setFkForm({ ...fkForm, col })} />
+                <Select label={tr('Colonna', 'Column')} value={fkForm.col} options={t.columns.map((c) => ({ value: c.name, label: c.name }))} onChange={(col) => setFkForm({ ...fkForm, col })} />
                 <span className="faint">→</span>
-                <Select label="Tabella riferita" value={fkForm.ref} options={targets.map((x) => ({ value: tkey(x), label: `${tkey(x)}.${pkColumns(x)[0]}` }))} onChange={(ref) => setFkForm({ ...fkForm, ref })} />
+                <Select label={tr('Tabella riferita', 'Referenced table')} value={fkForm.ref} options={targets.map((x) => ({ value: tkey(x), label: `${tkey(x)}.${pkColumns(x)[0]}` }))} onChange={(ref) => setFkForm({ ...fkForm, ref })} />
                 <span className="spacer" />
-                <button className="btn" style={{ height: 26 }} onClick={() => setFkForm(null)}>Annulla</button>
+                <button className="btn" style={{ height: 26 }} onClick={() => setFkForm(null)}>{tr('Annulla', 'Cancel')}</button>
                 <button className="btn primary" style={{ height: 26 }} onClick={async () => {
                   const target = targets.find((x) => tkey(x) === fkForm.ref)!;
                   const refCols = pkColumns(target).slice(0, 1);
@@ -265,16 +267,16 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                     on_delete: 'NoAction', on_update: 'NoAction', match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: [],
                   } }));
                   setFkForm(null);
-                }}>Aggiungi</button>
+                }}>{tr('Aggiungi', 'Add')}</button>
               </div>
             )}
           </div>
         </section>
 
         <div className="folds">
-        <Fold {...fold('Vincoli')} count={t.constraints.length}>
+        <Fold {...fold('Vincoli', 'Constraints')} count={t.constraints.length}>
           <div className="box">
-            {t.constraints.length === 0 && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>Nessun vincolo</div>}
+            {t.constraints.length === 0 && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>{tr('Nessun vincolo', 'No constraints')}</div>}
             {t.constraints.map((c) => {
               const [kind, detail] = 'PrimaryKey' in c.kind ? ['PRIMARY KEY', c.kind.PrimaryKey.columns.join(', ')]
                 : 'Unique' in c.kind ? ['UNIQUE', c.kind.Unique.columns.join(', ')] : ['CHECK', c.kind.Check.expr];
@@ -282,7 +284,7 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                 <div key={c.name} className="list-row">
                   <span>{c.name} <span className="muted">({detail})</span></span>
                   <span className="k" style={{ marginLeft: 'auto', fontSize: 10.5 }}>{kind}</span>
-                  <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={`Elimina vincolo ${c.name}`}
+                  <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={tr(`Elimina vincolo ${c.name}`, `Delete constraint ${c.name}`)}
                     onClick={() => run(m({ kind: 'Model', op: 'DropConstraint', table: q, name: c.name }))}><Trash2 size={12} /></button>
                 </div>
               );
@@ -290,15 +292,15 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
           </div>
         </Fold>
 
-        <Fold {...fold('Indici')} count={t.indexes.length}
-          action={!ixForm && <button className="icon-btn sm" aria-label="Nuovo indice" title="Nuovo indice" onClick={() => setIxForm({ cols: [], unique: false })}><Plus size={15} /></button>}>
+        <Fold {...fold('Indici', 'Indexes')} count={t.indexes.length}
+          action={!ixForm && <button className="icon-btn sm" aria-label={tr('Nuovo indice', 'New index')} title={tr('Nuovo indice', 'New index')} onClick={() => setIxForm({ cols: [], unique: false })}><Plus size={15} /></button>}>
           <div className="box">
-            {t.indexes.length === 0 && !ixForm && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>Nessun indice</div>}
+            {t.indexes.length === 0 && !ixForm && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>{tr('Nessun indice', 'No indexes')}</div>}
             {t.indexes.map((ix) => (
               <div key={ix.name} className="list-row" title={ix.definition}>
-                <span>{ix.name} <span className="muted">({ix.columns.length ? ix.columns.join(', ') : 'espressione'})</span></span>
+                <span>{ix.name} <span className="muted">({ix.columns.length ? ix.columns.join(', ') : tr('espressione', 'expression')})</span></span>
                 <span className="faint" style={{ marginLeft: 'auto', fontSize: 10.5 }}>{ix.unique ? 'UNIQUE' : ''}</span>
-                <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={`Elimina indice ${ix.name}`}
+                <button className="icon-btn" style={{ width: 22, height: 22 }} aria-label={tr(`Elimina indice ${ix.name}`, `Delete index ${ix.name}`)}
                   onClick={() => run(m({ kind: 'Model', op: 'DropIndex', table: q, name: ix.name }))}><Trash2 size={12} /></button>
               </div>
             ))}
@@ -310,21 +312,21 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                       onChange={(e) => setIxForm({ ...ixForm, cols: e.target.checked ? [...ixForm.cols, c.name] : ixForm.cols.filter((x) => x !== c.name) })} />{c.name}
                   </label>
                 ))}
-                <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}><input type="checkbox" className="check" checked={ixForm.unique} onChange={(e) => setIxForm({ ...ixForm, unique: e.target.checked })} />Unico</label>
-                <button className="btn" style={{ height: 26 }} onClick={() => setIxForm(null)}>Annulla</button>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 'auto' }}><input type="checkbox" className="check" checked={ixForm.unique} onChange={(e) => setIxForm({ ...ixForm, unique: e.target.checked })} />{tr('Unico', 'Unique')}</label>
+                <button className="btn" style={{ height: 26 }} onClick={() => setIxForm(null)}>{tr('Annulla', 'Cancel')}</button>
                 <button className="btn primary" style={{ height: 26 }} disabled={!ixForm.cols.length} onClick={async () => {
                   const name = freeName(`${q.name}_${ixForm.cols.join('_')}_${ixForm.unique ? 'key' : 'idx'}`, taken(t));
                   await run(m({ kind: 'Model', op: 'AddIndex', table: q, name, columns: ixForm.cols, unique: ixForm.unique }));
                   setIxForm(null);
-                }}>Aggiungi indice</button>
+                }}>{tr('Aggiungi indice', 'Add index')}</button>
               </div>
             )}
           </div>
         </Fold>
 
-        <Fold {...fold('Annotazioni')} count={t.annotations.length + t.columns.reduce((n, c) => n + c.annotations.length, 0)}
-          action={<Select label="Annotazioni di" value={annCol} onChange={setAnnCol}
-            options={[{ value: '', label: 'tabella' }, ...t.columns.map((c) => ({ value: c.name, label: `colonna ${c.name}` }))]} />}>
+        <Fold {...fold('Annotazioni', 'Annotations')} count={t.annotations.length + t.columns.reduce((n, c) => n + c.annotations.length, 0)}
+          action={<Select label={tr('Annotazioni di', 'Annotations of')} value={annCol} onChange={setAnnCol}
+            options={[{ value: '', label: tr('tabella', 'table') }, ...t.columns.map((c) => ({ value: c.name, label: tr(`colonna ${c.name}`, `column ${c.name}`) }))]} />}>
           {(() => {
             const col = t.columns.find((c) => c.name === annCol);
             return <Annotations key={`${key}:${annCol}`} list={col ? col.annotations : t.annotations}
@@ -333,11 +335,11 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         </Fold>
 
         {diagram && (diagram.entity ? (
-          <Fold {...fold('Nel diagramma')} label={`Nel diagramma ${diagram.name}`} count={diagram.entity.columns ? `${diagram.entity.columns.length} di ${t.columns.length} colonne` : undefined}>
+          <Fold {...fold('Nel diagramma', 'In the diagram')} label={tr(`Nel diagramma ${diagram.name}`, `In the diagram ${diagram.name}`)} count={diagram.entity.columns ? tr(`${diagram.entity.columns.length} di ${t.columns.length} colonne`, `${diagram.entity.columns.length} of ${t.columns.length} columns`) : undefined}>
               <div className="box" style={{ padding: 10, display: 'grid', gap: 8 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                  Colonne visibili
-                  {diagram.entity.columns && <button className="link" style={{ marginLeft: 'auto' }} onClick={() => diagram.onColumns(null)}>Tutte</button>}
+                  {tr('Colonne visibili', 'Visible columns')}
+                  {diagram.entity.columns && <button className="link" style={{ marginLeft: 'auto' }} onClick={() => diagram.onColumns(null)}>{tr('Tutte', 'All')}</button>}
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px' }}>
                   {t.columns.map((c) => {
@@ -353,18 +355,18 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
                     );
                   })}
                 </div>
-                <button className="btn" style={{ justifySelf: 'start' }} onClick={diagram.onRemove}>Togli dal diagramma</button>
+                <button className="btn" style={{ justifySelf: 'start' }} onClick={diagram.onRemove}>{tr('Togli dal diagramma', 'Remove from the diagram')}</button>
               </div>
           </Fold>
-        ) : <section aria-label="Nel diagramma" className="fold" style={{ padding: '10px 0' }}><button className="btn" onClick={diagram.onAdd}><Plus size={14} />Aggiungi al diagramma {diagram.name}</button></section>)}
+        ) : <section aria-label={tr('Nel diagramma', 'In the diagram')} className="fold" style={{ padding: '10px 0' }}><button className="btn" onClick={diagram.onAdd}><Plus size={14} />{tr('Aggiungi al diagramma ', 'Add to the diagram ')}{diagram.name}</button></section>)}
 
-        <Fold {...fold('Usato da')} count={usages?.length}>
+        <Fold {...fold('Usato da', 'Used by')} count={usages?.length}>
           <div className="box">
             {!usages && <div className="list-row faint">…</div>}
-            {usages?.length === 0 && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>Nessun uso</div>}
+            {usages?.length === 0 && <div className="list-row faint" style={{ fontFamily: 'var(--sans)' }}>{tr('Nessun uso', 'Not used')}</div>}
             {usages?.map((u, i) => (
               <div key={i} className="list-row" title={u.detail}>
-                <span className="muted" style={{ fontFamily: 'var(--sans)', minWidth: 120 }}>{USAGE_LABEL[u.kind] ?? u.kind}</span>
+                <span className="muted" style={{ fontFamily: 'var(--sans)', minWidth: 120 }}>{USAGE_LABEL()[u.kind] ?? u.kind}</span>
                 <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{u.object}{u.detail && u.kind !== 'trigger' ? <span className="faint"> · {u.detail}</span> : null}</span>
               </div>
             ))}

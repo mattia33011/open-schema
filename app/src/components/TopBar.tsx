@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
+import { ArrowUpCircle, Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Languages, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Logo } from './Logo';
 import { Menu, type MenuItem } from './ui';
@@ -6,6 +6,7 @@ import { WindowControls } from './WindowControls';
 import type { AgentRow, EnvView } from '../api/core';
 import { envDot } from '../lib/datasource';
 import { startable } from '../lib/agents';
+import { tr, type Lang } from '../lib/lang';
 
 interface Props {
   projectName?: string;
@@ -22,6 +23,8 @@ interface Props {
   onCloseProject?: () => void;
   theme: 'dark' | 'light';
   onTheme: (t: 'dark' | 'light') => void;
+  lang: Lang;
+  onLang: (l: Lang) => void;
   onUpdates: () => void;
   /** Agent panel: undefined = nothing in it, so the button asks which agent to start. */
   agentPanel?: 'shown' | 'hidden';
@@ -54,7 +57,7 @@ interface Props {
 
 export function TopBar(p: Props) {
   const runnable = p.agents.filter(startable), analysis = p.analysis;
-  const status = p.toReview ? `${p.toReview} da rivedere` : p.agentBusy ? 'Al lavoro' : undefined;
+  const status = p.toReview ? tr(`${p.toReview} da rivedere`, `${p.toReview} to review`) : p.agentBusy ? tr('Al lavoro', 'Working') : undefined;
   return (
     <header className="topbar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region><Logo size={22} />{!p.projectName && <span className="brand-t">open-schema</span>}</div>
@@ -65,12 +68,12 @@ export function TopBar(p: Props) {
               <span className="proj-name">{p.projectName}</span><ChevronDown size={13} className="faint" />
             </button>
           )} items={[
-            ...(p.onOpenOther ? [{ label: 'Apri un altro Progetto…', onClick: p.onOpenOther }] : []),
-            ...(p.onCloseProject ? [{ label: 'Chiudi Progetto', onClick: p.onCloseProject }] : []),
+            ...(p.onOpenOther ? [{ label: tr('Apri un altro Progetto…', 'Open another Project…'), onClick: p.onOpenOther }] : []),
+            ...(p.onCloseProject ? [{ label: tr('Chiudi Progetto', 'Close Project'), onClick: p.onCloseProject }] : []),
           ]} />
-          <span className="faint saved" style={{ fontSize: 11.5 }} aria-live="polite">{p.saving && 'Salvataggio…'}</span>
-          <div className="seg" role="tablist" aria-label="Vista" style={{ marginLeft: 8 }}>
-            {([['diagram', 'Diagramma'], ['docs', 'Documentazione']] as const).map(([v, label]) => (
+          <span className="faint saved" style={{ fontSize: 11.5 }} aria-live="polite">{p.saving && tr('Salvataggio…', 'Saving…')}</span>
+          <div className="seg" role="tablist" aria-label={tr('Vista', 'View')} style={{ marginLeft: 8 }}>
+            {([['diagram', tr('Diagramma', 'Diagram')], ['docs', tr('Documentazione', 'Documentation')]] as const).map(([v, label]) => (
               <button key={v} role="tab" aria-selected={p.mode === v} className={p.mode === v ? 'on' : ''} onClick={() => p.onMode(v)}>{label}</button>
             ))}
           </div>
@@ -80,17 +83,17 @@ export function TopBar(p: Props) {
       {p.projectName && (
         <>
           <div style={{ display: 'flex', gap: 2 }}>
-            <button className="icon-btn" aria-label="Annulla" title="Annulla (Ctrl+Z)" disabled={!p.canUndo} onClick={p.onUndo}><Undo2 size={15} /></button>
-            <button className="icon-btn" aria-label="Ripeti" title="Ripeti (Ctrl+Shift+Z)" disabled={!p.canRedo} onClick={p.onRedo}><Redo2 size={15} /></button>
+            <button className="icon-btn" aria-label={tr('Annulla', 'Undo')} title={tr('Annulla (Ctrl+Z)', 'Undo (Ctrl+Z)')} disabled={!p.canUndo} onClick={p.onUndo}><Undo2 size={15} /></button>
+            <button className="icon-btn" aria-label={tr('Ripeti', 'Redo')} title={tr('Ripeti (Ctrl+Shift+Z)', 'Redo (Ctrl+Shift+Z)')} disabled={!p.canRedo} onClick={p.onRedo}><Redo2 size={15} /></button>
           </div>
           <span className="vsep" />
-          {p.mode === 'docs' && p.onExportDocs && <button className="btn" onClick={p.onExportDocs} title="Un solo file HTML da aprire offline"><FileDown size={14} />Esporta HTML</button>}
+          {p.mode === 'docs' && p.onExportDocs && <button className="btn" onClick={p.onExportDocs} title={tr('Un solo file HTML da aprire offline', 'A single HTML file to open offline')}><FileDown size={14} />{tr('Esporta HTML', 'Export HTML')}</button>}
           {p.git}
-          <Menu label="Ambiente" trigger={(open) => (
-            <button className="btn env-chip" aria-haspopup="menu" aria-label="Ambiente" onClick={open}>
+          <Menu label={tr('Ambiente', 'Environment')} trigger={(open) => (
+            <button className="btn env-chip" aria-haspopup="menu" aria-label={tr('Ambiente', 'Environment')} onClick={open}>
               {p.env && <span className="dot" style={{ background: envDot(p.env) }} aria-hidden />}
-              <span className="env-name">{p.env ? p.env.name : 'Ambiente'}</span>
-              <span className="muted env-ds">{p.env?.datasource ? p.datasources?.[p.env.datasource] ?? p.env.datasource : 'Collega un datasource'}</span>
+              <span className="env-name">{p.env ? p.env.name : tr('Ambiente', 'Environment')}</span>
+              <span className="muted env-ds">{p.env?.datasource ? p.datasources?.[p.env.datasource] ?? p.env.datasource : tr('Collega un datasource', 'Connect a datasource')}</span>
               <ChevronDown size={13} className="faint" />
             </button>
           )} items={[
@@ -99,43 +102,47 @@ export function TopBar(p: Props) {
             { label: 'Datasource…', onClick: () => p.onDatasources?.() },
           ]} />
           <span className="split">
-            <button className="btn primary" aria-label="Sincronizza" disabled={!p.env?.datasource} title={p.env?.datasource ? 'Sincronizza Progetto e database, in una delle due direzioni' : 'Collega un datasource a questo ambiente (Datasource…)'} onClick={p.onSync}><RefreshCw size={14} />Sincronizza</button>
-            <Menu align="right" label="Opzioni di sincronizzazione" trigger={(open) => <button className="btn primary split-more" aria-label="Opzioni di sincronizzazione" aria-haspopup="menu" onClick={open}><ChevronDown size={14} /></button>}
+            <button className="btn primary" aria-label={tr('Sincronizza', 'Synchronize')} disabled={!p.env?.datasource} title={p.env?.datasource ? tr('Sincronizza Progetto e database, in una delle due direzioni', 'Synchronize Project and database, in either direction') : tr('Collega un datasource a questo ambiente (Datasource…)', 'Connect a datasource to this environment (Datasource…)')} onClick={p.onSync}><RefreshCw size={14} />{tr('Sincronizza', 'Synchronize')}</button>
+            <Menu align="right" label={tr('Opzioni di sincronizzazione', 'Synchronization options')} trigger={(open) => <button className="btn primary split-more" aria-label={tr('Opzioni di sincronizzazione', 'Synchronization options')} aria-haspopup="menu" onClick={open}><ChevronDown size={14} /></button>}
               items={[
-                { label: <><GitCompareArrows size={13} />Confronta con il database</>, disabled: !p.env?.datasource, title: p.env?.datasource ? 'Mostra le differenze tra Progetto e database' : 'Collega un datasource a questo ambiente (Datasource…)', onClick: () => p.onDiff?.() },
-                ...(p.onDdl ? [{ label: <><FileCode2 size={13} />DDL completo</>, onClick: p.onDdl }] : []),
+                { label: <><GitCompareArrows size={13} />{tr('Confronta con il database', 'Compare with the database')}</>, disabled: !p.env?.datasource, title: p.env?.datasource ? tr('Mostra le differenze tra Progetto e database', 'Shows the differences between Project and database') : tr('Collega un datasource a questo ambiente (Datasource…)', 'Connect a datasource to this environment (Datasource…)'), onClick: () => p.onDiff?.() },
+                ...(p.onDdl ? [{ label: <><FileCode2 size={13} />{tr('DDL completo', 'Full DDL')}</>, onClick: p.onDdl }] : []),
               ]} />
           </span>
-          <Menu align="right" label="Quale agente?" trigger={(open) => p.agentPanel ? (
-            <button className={`btn agent-btn${p.agentPanel === 'shown' || status ? ' on' : ''}`} aria-label={status ? `Agente: ${status}` : 'Agente'} aria-pressed={p.agentPanel === 'shown'} title={p.agentPanel === 'shown' ? "Nascondi l'agente (continua a lavorare)" : "Mostra l'agente"} onClick={p.onAgentPanel}><Sparkles size={14} /><span className="agent-t">{status ?? 'Agente'}</span></button>
+          <Menu align="right" label={tr('Quale agente?', 'Which agent?')} trigger={(open) => p.agentPanel ? (
+            <button className={`btn agent-btn${p.agentPanel === 'shown' || status ? ' on' : ''}`} aria-label={status ? tr(`Agente: ${status}`, `Agent: ${status}`) : tr('Agente', 'Agent')} aria-pressed={p.agentPanel === 'shown'} title={p.agentPanel === 'shown' ? tr('Nascondi l\'agente (continua a lavorare)', 'Hide the agent (it keeps working)') : tr('Mostra l\'agente', 'Show the agent')} onClick={p.onAgentPanel}><Sparkles size={14} /><span className="agent-t">{status ?? tr('Agente', 'Agent')}</span></button>
           ) : (
-            <button className="btn agent-btn" aria-label="Agente" aria-haspopup="menu" title="Avvia un agente AI sul Progetto" onClick={() => { p.onAgentList(); open(); }}><Sparkles size={14} /><span className="agent-t">Agente</span></button>
+            <button className="btn agent-btn" aria-label={tr('Agente', 'Agent')} aria-haspopup="menu" title={tr('Avvia un agente AI sul Progetto', 'Start an AI agent on the Project')} onClick={() => { p.onAgentList(); open(); }}><Sparkles size={14} /><span className="agent-t">{tr('Agente', 'Agent')}</span></button>
           )} items={[
-            { heading: 'Quale agente?' },
+            { heading: tr('Quale agente?', 'Which agent?') },
             ...(runnable.length ? runnable.map((a) => ({
-              label: <>{a.name}{!a.linked && <span className="faint agent-off">non collegato</span>}</>,
-              title: a.linked ? undefined : 'Si avvia, ma senza gli strumenti di open-schema. Usa "Collega coding agent" per darglieli.',
+              label: <>{a.name}{!a.linked && <span className="faint agent-off">{tr('non collegato', 'not connected')}</span>}</>,
+              title: a.linked ? undefined : tr('Si avvia, ma senza gli strumenti di open-schema. Usa "Collega coding agent" per darglieli.', 'It starts, but without the open-schema tools. Use "Connect coding agent" to give it those.'),
               onClick: () => p.onAgentStart(a),
-            })) : [{ label: 'Nessun coding agent trovato nel PATH', onClick: () => {}, disabled: true }]),
+            })) : [{ label: tr('Nessun coding agent trovato nel PATH', 'No coding agent found in the PATH'), onClick: () => {}, disabled: true }]),
             'sep',
-            ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent…</>, onClick: p.onAgents }] : []),
-            { label: <><SquareTerminal size={13} />Solo terminale</>, onClick: p.onShell },
+            ...(p.onAgents ? [{ label: <><Bot size={13} />{tr('Collega coding agent…', 'Connect coding agent…')}</>, onClick: p.onAgents }] : []),
+            { label: <><SquareTerminal size={13} />{tr('Solo terminale', 'Terminal only')}</>, onClick: p.onShell },
           ]} />
-          <Menu align="right" label="Altre azioni" trigger={(open) => <button className="icon-btn" aria-label="Altre azioni" title="Altre azioni" aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
+          <Menu align="right" label={tr('Altre azioni', 'More actions')} trigger={(open) => <button className="icon-btn" aria-label={tr('Altre azioni', 'More actions')} title={tr('Altre azioni', 'More actions')} aria-haspopup="menu" onClick={open}><MoreHorizontal size={15} /></button>}
             items={[
-              ...(p.exports?.length ? [{ sub: 'Esporta', icon: <Download size={13} />, items: p.exports }] : []),
-              ...(p.onImport ? [{ label: <><FileInput size={13} />Importa DDL…</>, title: 'DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma.', onClick: p.onImport }] : []),
+              ...(p.exports?.length ? [{ sub: tr('Esporta', 'Export'), icon: <Download size={13} />, items: p.exports }] : []),
+              ...(p.onImport ? [{ label: <><FileInput size={13} />{tr('Importa DDL…', 'Import DDL…')}</>, title: tr('DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma.', 'DDL from MySQL, MariaDB, SQL Server or SQLite. You can also paste it, or drop a .sql file on the diagram.'), onClick: p.onImport }] : []),
               ...(analysis ? [analysis.agents.length > 1
-                ? { sub: analysis.label, icon: <Sparkles size={13} />, items: [{ heading: 'Con quale agente?' }, ...analysis.agents.map((a) => ({ label: a.name, checked: a.id === analysis.last, onClick: () => analysis.onStart(a.id) }))] }
-                : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? `Chiedi a ${analysis.agents[0].name} come migliorare le prestazioni` : 'Nessun agente collegato è installato o accetta un prompt iniziale', onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
+                ? { sub: analysis.label, icon: <Sparkles size={13} />, items: [{ heading: tr('Con quale agente?', 'With which agent?') }, ...analysis.agents.map((a) => ({ label: a.name, checked: a.id === analysis.last, onClick: () => analysis.onStart(a.id) }))] }
+                : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? tr(`Chiedi a ${analysis.agents[0].name} come migliorare le prestazioni`, `Ask ${analysis.agents[0].name} how to improve performance`) : tr('Nessun agente collegato è installato o accetta un prompt iniziale', 'No connected agent is installed or accepts an initial prompt'), onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
               'sep',
               ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
-              ...(p.onAgents ? [{ label: <><Bot size={13} />Collega coding agent</>, onClick: p.onAgents }] : []),
+              ...(p.onAgents ? [{ label: <><Bot size={13} />{tr('Collega coding agent', 'Connect coding agent')}</>, onClick: p.onAgents }] : []),
               'sep',
-              { label: 'Tema scuro', checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
-              { label: 'Tema chiaro', checked: p.theme === 'light', onClick: () => p.onTheme('light') },
+              { label: tr('Tema scuro', 'Dark theme'), checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
+              { label: tr('Tema chiaro', 'Light theme'), checked: p.theme === 'light', onClick: () => p.onTheme('light') },
+              { sub: tr('Lingua', 'Language'), icon: <Languages size={13} />, items: [
+                { label: 'English', checked: p.lang === 'en', onClick: () => p.onLang('en') },
+                { label: 'Italiano', checked: p.lang === 'it', onClick: () => p.onLang('it') },
+              ] },
               'sep',
-              { label: <><ArrowUpCircle size={13} />Controlla aggiornamenti…</>, onClick: p.onUpdates },
+              { label: <><ArrowUpCircle size={13} />{tr('Controlla aggiornamenti…', 'Check for updates…')}</>, onClick: p.onUpdates },
             ]} />
         </>
       )}

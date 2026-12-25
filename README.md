@@ -13,8 +13,8 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
 
 > **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
 > export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
-> planned. The app's interface is in Italian for now: this page uses English names, and
-> [the table below](#interface-names) gives the Italian ones.
+> planned. The interface is in English and Italian, chosen from the system and changed in the app.
+> Version 0.1.1 is in Italian only: [the table below](#interface-names) gives its names.
 
 ## Install
 
@@ -220,7 +220,8 @@ that `--from-env` reads the database of that environment.
   Do not delete generated `R__` files by hand.
 - **Options.** `--desc <text>` names the file (default `schema_changes`). `--json` prints
   `{"written", "deleted", "from", "to"}`. Without `--json`, it prints each file it
-  wrote or deleted, or says that nothing changed (messages are in Italian for now).
+  wrote or deleted, or says that nothing changed (messages follow the locale:
+  Italian or English).
 - **Exit codes.** 0 written or nothing to do · 1 blocked (uncommitted Project, undeclared rename,
   destructive change, `--baseline` over existing migrations) · 2 wrong usage, no starting point, unknown
   ref or unsafe folder · 3 runtime or connection error.
@@ -274,7 +275,7 @@ The app never rewrites a file it cannot parse: it reports the error and leaves t
 
 ## Interface names
 
-| In this page | In the app |
+| English | Italian |
 | --- | --- |
 | Check for updates | Controlla aggiornamenti |
 | All tables | Tutte le tabelle |

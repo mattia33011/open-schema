@@ -147,7 +147,7 @@ impl Terminals {
 
     fn with<T>(&self, id: u32, f: impl FnOnce(&mut Tab) -> Result<T, String>) -> Result<T, String> {
         let mut tabs = self.tabs.lock().unwrap_or_else(|e| e.into_inner());
-        f(tabs.get_mut(&id).ok_or("Terminale chiuso")?)
+        f(tabs.get_mut(&id).ok_or(open_schema_core::lang::pick("Terminale chiuso", "Terminal closed"))?)
     }
 
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {

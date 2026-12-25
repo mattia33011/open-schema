@@ -306,7 +306,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
             let Some(old) = a.columns.iter().find(|x| x.name == c.name) else {
                 let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k);
                 if c.not_null && c.default.is_none() && c.identity.is_none() && c.generated.is_none() {
-                    s.impact = count(format!("SELECT count(*) FROM {qq}"), "Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})");
+                    s.impact = count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})", "NOT NULL column without a default: it fails if the table has rows ({n})"));
                 }
                 ph.alter_columns.push(s);
                 if let Some(cm) = c.comment.as_ref().filter(|x| !x.is_empty()) {
@@ -324,7 +324,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
             let k = key(q, Part::Column { name: c.name.clone() });
             let qc = quote_ident(&c.name);
             let s = st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), &k);
-            ph.drop_columns.push(destructive(s, "Elimina la colonna e i suoi dati", count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NOT NULL"), "Elimina i dati di {n} righe")));
+            ph.drop_columns.push(destructive(s, crate::lang::pick("Elimina la colonna e i suoi dati", "Drops the column and its data"), count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NOT NULL"), crate::lang::pick("Elimina i dati di {n} righe", "Deletes the data of {n} rows"))));
         }
         // Constraints (PK, UNIQUE, CHECK).
         for c in &a.constraints {
@@ -332,7 +332,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
             match b.constraints.iter().find(|x| x.name == c.name) {
                 Some(x) if x == c => {}
                 Some(_) => ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k)),
-                None => ph.drop_parts.push(destructive(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k), "Rimuove il vincolo", None)),
+                None => ph.drop_parts.push(destructive(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k), crate::lang::pick("Rimuove il vincolo", "Drops the constraint"), None)),
             }
         }
         for c in &b.constraints {
@@ -354,7 +354,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
             match b.indexes.iter().find(|x| x.name == i.name) {
                 Some(x) if x == i => {}
                 Some(_) => ph.drop_parts.push(s),
-                None => ph.drop_parts.push(destructive(s, "Rimuove l'indice", None)),
+                None => ph.drop_parts.push(destructive(s, crate::lang::pick("Rimuove l'indice", "Drops the index"), None)),
             }
         }
         for i in &b.indexes {
@@ -381,7 +381,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
                     }
                 }
                 Some(_) => ph.drop_fks.push(s),
-                None => ph.drop_fks.push(destructive(s, "Rimuove la chiave esterna", None)),
+                None => ph.drop_fks.push(destructive(s, crate::lang::pick("Rimuove la chiave esterna", "Drops the foreign key"), None)),
             }
         }
         for f in &b.foreign_keys {
@@ -426,7 +426,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         for f in &cur.tables[q].foreign_keys {
             ph.drop_fks.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &k));
         }
-        ph.drop_tables.push(destructive(st(format!("DROP TABLE {qq}"), &k), "Elimina la tabella e tutti i suoi dati", count(format!("SELECT count(*) FROM {qq}"), "Elimina {n} righe")));
+        ph.drop_tables.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
 
     // GRANTs, only for objects whose GRANTs the target states.
@@ -446,7 +446,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
                 ph.props.push(st(format!("GRANT {} ON TABLE {qq} TO {}", add.join(", "), who(r)), &k));
             }
             if !del.is_empty() {
-                ph.props.push(destructive(st(format!("REVOKE {} ON TABLE {qq} FROM {}", del.join(", "), who(r)), &k), "Toglie permessi", None));
+                ph.props.push(destructive(st(format!("REVOKE {} ON TABLE {qq} FROM {}", del.join(", "), who(r)), &k), crate::lang::pick("Toglie permessi", "Removes permissions"), None));
             }
         }
     }
@@ -473,7 +473,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
         if kq.0 == "table" && gb.contains_key(kq) {
             manual.insert(kq.clone());
-            excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), format!("Tabella non modellata {}: la modifica va applicata a mano", object_name(&kq.1))));
+            excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(&kq.1))));
             continue;
         }
         let d = drop_object(&kq.0, &kq.1, stmts);
@@ -483,7 +483,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         }
         match d {
             Some(d) => drops.push((kq.clone(), d)),
-            None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), format!("{} {}: va rimosso a mano", kq.0, object_name(&kq.1)))),
+            None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("{} {}: va rimosso a mano", "{} {}: remove it by hand", kq.0, object_name(&kq.1)))),
         }
     }
     let dropped: BTreeSet<(String, QName)> = drops.iter().map(|(kq, _)| kq.clone()).collect();
@@ -497,7 +497,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
         for (sql, destr) in d {
             let s = st(sql, &k);
-            into.push(if destr || removed { destructive(s, "Elimina l'oggetto", None) } else { s });
+            into.push(if destr || removed { destructive(s, crate::lang::pick("Elimina l'oggetto", "Drops the object"), None) } else { s });
         }
     }
     let vcreate = views_order(&gb);
@@ -549,7 +549,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
         _ => false,
     };
     if regenerate {
-        out.push(destructive(st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k), "La colonna viene ricreata: i valori attuali si perdono", None));
+        out.push(destructive(st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k), crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None));
         out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
         return;
     }
@@ -569,8 +569,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
             out.push(s);
         } else {
             let limit = char_limit(&b.data_type).filter(|n| char_limit(&a.data_type).is_none_or(|m| m > *n));
-            let impact = limit.map(|n| Impact { sql: format!("SELECT count(*) FROM {qq} WHERE length({qc}::text) > {n}"), message: format!("{{n}} valori più lunghi di {n} caratteri") });
-            out.push(destructive(s, &format!("{} → {}: possibile perdita di dati o errore di conversione", a.data_type, b.data_type), impact));
+            let impact = limit.map(|n| Impact { sql: format!("SELECT count(*) FROM {qq} WHERE length({qc}::text) > {n}"), message: crate::tr!("{{n}} valori più lunghi di {n} caratteri", "{{n}} values longer than {n} characters") });
+            out.push(destructive(s, &crate::tr!("{} → {}: possibile perdita di dati o errore di conversione", "{} → {}: possible data loss or conversion error", a.data_type, b.data_type), impact));
         }
     }
     if a.default != b.default && b.identity.is_none() && b.generated.is_none() {
@@ -581,7 +581,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
     }
     if nn(b) && !nn(a) {
         let mut s = st(format!("{pre} SET NOT NULL"), k);
-        s.impact = count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NULL"), "{n} righe con NULL: il comando fallirà");
+        s.impact = count(format!("SELECT count(*) FROM {qq} WHERE {qc} IS NULL"), crate::lang::pick("{n} righe con NULL: il comando fallirà", "{n} rows with NULL: the statement will fail"));
         out.push(s);
     }
     match (a.identity, b.identity) {
@@ -626,7 +626,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         if let Some(why) = &c.blocked {
             excluded.push((c.id.clone(), why.clone()));
         } else if c.side == Side::Db || c.rename.as_ref().is_some_and(|r| r.proposed) {
-            excluded.push((c.id.clone(), "Modifica del database: si importa con Sincronizza".into()));
+            excluded.push((c.id.clone(), crate::lang::pick("Modifica del database: si importa con Sincronizza", "Change of the database: import it with Synchronize").into()));
         } else {
             ok.push(c);
         }
@@ -666,7 +666,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         // partial table.
         let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. });
         if table_part && !target.tables.contains_key(&c.key.name) {
-            excluded.push((c.id.clone(), format!("Scegli anche la creazione o il rename di {}", c.key.name)));
+            excluded.push((c.id.clone(), crate::tr!("Scegli anche la creazione o il rename di {}", "Also choose the creation or the rename of {}", c.key.name)));
             continue;
         }
         set_part(&mut target, &c.key, v);
@@ -683,7 +683,7 @@ pub fn script(plan: &Plan, header: &str, o: &PlanOptions) -> String {
     let body = |out: &mut String, steps: Vec<&Step>| {
         for s in steps {
             if let Some(n) = &s.note {
-                out.push_str(&format!("\n-- {}{}", if s.destructive { "DISTRUTTIVA: " } else { "" }, n.replace(['\n', '\r'], " ")));
+                out.push_str(&format!("\n-- {}{}", if s.destructive { crate::lang::pick("DISTRUTTIVA: ", "DESTRUCTIVE: ") } else { "" }, n.replace(['\n', '\r'], " ")));
             }
             out.push_str(&format!("\n{}\n", s.sql));
         }

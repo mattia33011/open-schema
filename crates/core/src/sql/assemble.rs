@@ -20,7 +20,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                     schema.tables.insert(t.name.clone(), t);
                 }
                 Item::Table(t) => {
-                    issues.push(err(&file, stmt.line, "duplicate-name", format!("Tabella {} definita più volte", t.name)));
+                    issues.push(err(&file, stmt.line, "duplicate-name", crate::tr!("Tabella {} definita più volte", "Table {} defined more than once", t.name)));
                     schema.opaque.push(Opaque { kind: "table".into(), name: Some(t.name), sql: stmt.sql, annotations: stmt.annotations, source: Some(file.clone()) });
                 }
                 item => rest.push((file.clone(), Stmt { item, ..stmt })),
@@ -79,7 +79,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                     }
                 }
                 if taken(t, &index.name) {
-                    issues.push(err(&file, line, "duplicate-name", format!("Nome {} già usato in {}", index.name, t.name)));
+                    issues.push(err(&file, line, "duplicate-name", crate::tr!("Nome {} già usato in {}", "Name {} already used in {}", index.name, t.name)));
                     false
                 } else {
                     index.annotations = annotations.clone();
@@ -117,7 +117,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             schema.opaque.push(Opaque { kind, name: target, sql, annotations, source: Some(file.clone()) });
         } else if !attached {
             let who = target.map(|t| t.to_string()).unwrap_or_default();
-            issues.push(err(&file, line, "missing-reference", format!("Riferimento a un oggetto inesistente: {who}")));
+            issues.push(err(&file, line, "missing-reference", crate::tr!("Riferimento a un oggetto inesistente: {who}", "Reference to an object that does not exist: {who}")));
             schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
         }
     }

@@ -61,7 +61,7 @@ test('a cancelled folder picker does nothing', async ({ page }) => {
   await boot(page, { pick: null });
   await page.getByRole('button', { name: /Apri Progetto/ }).click();
   await expect(page.getByText('Nessun Progetto aperto').first()).toBeVisible();
-  expect((await calls(page)).map((c) => c.cmd).filter((c) => !c.startsWith('plugin:app') && c !== 'update_check')).toEqual(['plugin:dialog|open']);
+  expect((await calls(page)).map((c) => c.cmd).filter((c) => !c.startsWith('plugin:app') && c !== 'update_check' && c !== 'set_language')).toEqual(['plugin:dialog|open']);
 });
 
 test('inspector edits become core operations', async ({ page }) => {
