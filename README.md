@@ -242,14 +242,21 @@ The app never rewrites a file it cannot parse: it reports the error and leaves t
 
 ## Install
 
-On macOS, in the Terminal:
+On macOS and Linux (x86_64), in a terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh
 ```
 
-It downloads the latest release, checks that it is intact and puts OpenSchema in Applications; run it again
-to reinstall. The [script](install.sh) is short: read it first if you like.
+On Windows, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/mattia33011/open-schema/main/install.ps1 | iex
+```
+
+They download the latest release, check that it is intact and install it for you, without administrator
+rights; run them again to reinstall. Read them first if you like: [install.sh](install.sh),
+[install.ps1](install.ps1).
 
 Installers for macOS, Windows and Linux are on the
 [Releases page](https://github.com/mattia33011/open-schema/releases/latest). They are not signed with a paid
