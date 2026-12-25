@@ -15,6 +15,33 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
 > export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
 > planned.
 
+## Install
+
+**macOS** (Apple Silicon and Intel) and **Linux** (x86_64), in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh
+```
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/mattia33011/open-schema/main/install.ps1 | iex
+```
+
+They download the latest release, check that it is intact and install it for you, without administrator
+rights; run them again to reinstall. Read them first if you like: [install.sh](install.sh),
+[install.ps1](install.ps1).
+
+Installers for macOS, Windows and Linux are on the
+[Releases page](https://github.com/mattia33011/open-schema/releases/latest). They are not signed with a paid
+developer certificate, so macOS (for the `.dmg`) and Windows warn at the first start: the release notes say
+how to go on.
+
+The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
+about you or your Project is sent) and offers to install it; *Controlla aggiornamenti…* in the "…" menu
+does the same on request. Only packages signed with the project's key are installed.
+
 ## Editing
 
 - **Diagrams.** "Tutte le tabelle" shows every table; other diagrams (in folders) show the tables you
@@ -240,39 +267,6 @@ CREATE TABLE store.supplier (
 
 The app never rewrites a file it cannot parse: it reports the error and leaves the file alone.
 
-## Install
-
-On macOS (Apple Silicon and Intel) and Linux (x86_64), in a terminal:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/mattia33011/open-schema/main/install.sh | sh
-```
-
-On Windows, in PowerShell:
-
-```powershell
-irm https://raw.githubusercontent.com/mattia33011/open-schema/main/install.ps1 | iex
-```
-
-They download the latest release, check that it is intact and install it for you, without administrator
-rights; run them again to reinstall. Read them first if you like: [install.sh](install.sh),
-[install.ps1](install.ps1).
-
-Installers for macOS, Windows and Linux are on the
-[Releases page](https://github.com/mattia33011/open-schema/releases/latest). They are not signed with a paid
-developer certificate, so macOS (for the `.dmg`) and Windows warn at the first start: the release notes say
-how to go on.
-
-The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
-about you or your Project is sent) and offers to install it; *Controlla aggiornamenti…* in the "…" menu
-does the same on request. Only packages signed with the project's key are installed.
-
-To release: set the version in `app/src-tauri/tauri.conf.json`, `app/package.json` and the crates, write
-`docs/release-notes.md`, push the tag `v<version>`. The *Release* workflow builds the installers and the
-update manifest into a draft release, to check and publish by hand: the installed apps see it from then on.
-It needs the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without that
-key the installed apps can no longer be updated, so keep a copy of it.
-
 ## Build and run
 
 Requirements: Rust 1.90+, Node 22+, a C compiler and libclang (for `pg_query`), and the
@@ -298,6 +292,14 @@ The fixtures in `fixtures/` (a synthetic `shop` schema, Pagila, AdventureWorks) 
 checked to be canonical, and applied to an empty PostgreSQL 18 in Docker.
 `examples/` holds three small Projects (`library`, `clinic`, `school`) to open in the app; they are
 checked to be canonical too.
+
+## Releasing
+
+Set the version in `app/src-tauri/tauri.conf.json`, `app/package.json` and the crates, write
+`docs/release-notes.md`, push the tag `v<version>`. The *Release* workflow builds the installers and the
+update manifest into a draft release, to check and publish by hand: the installed apps see it from then on.
+It needs the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without that
+key the installed apps can no longer be updated, so keep a copy of it.
 
 ## License
 
