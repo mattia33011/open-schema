@@ -103,6 +103,8 @@ jobs:
           path: packages
           merge-multiple: true
       - run: node .github/scripts/latest-json.mjs packages "${GITHUB_REF_NAME#v}" "$GITHUB_REPOSITORY" docs/release-notes.md
-      - run: gh release upload "$GITHUB_REF_NAME" packages/latest.json --clobber
+      - name: Checksums, read by install.sh and install.ps1
+        run: cd packages && sha256sum *.dmg *.app.tar.gz *.exe *.AppImage *.deb *.rpm > SHA256SUMS && cat SHA256SUMS
+      - run: gh release upload "$GITHUB_REF_NAME" packages/latest.json packages/SHA256SUMS --clobber
         env:
           GH_TOKEN: ${{ github.token }}

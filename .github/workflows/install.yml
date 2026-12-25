@@ -1,0 +1,69 @@
+name: Install scripts
+
+# Installs the latest release with install.sh and install.ps1 on a clean machine, and starts the app.
+# macOS is not here: its runners are scarce.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [install.sh, install.ps1, .github/workflows/install.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y xvfb imagemagick desktop-file-utils
+      - name: Install, then again over it
+        run: |
+          sh < install.sh
+          sh < install.sh
+          desktop-file-validate ~/.local/share/applications/OpenSchema.desktop
+          file ~/.local/share/icons/hicolor/256x256/apps/OpenSchema.png | grep PNG
+      - name: Start the app from its menu entry
+        run: |
+          Xvfb :9 -screen 0 1440x900x24 &
+          export DISPLAY=:9
+          sleep 2
+          cmd=$(sed -n 's/^Exec=//p' ~/.local/share/applications/OpenSchema.desktop)
+          sh -c "$cmd" >app.log 2>&1 &
+          sleep 20
+          import -window root screen.png
+          cat app.log
+          pgrep -af 'OpenSchema'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: linux, path: screen.png }
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell # 5.1, the one every Windows has
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, then again over it
+        run: |
+          Get-Content -Raw install.ps1 | iex
+          Get-Content -Raw install.ps1 | iex
+      - name: Start the app from its Start menu entry
+        run: |
+          $link = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter OpenSchema.lnk | Select-Object -First 1
+          if (-not $link) { throw 'No Start menu entry' }
+          Start-Process $link.FullName
+          Start-Sleep 20
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$pwd\screen.png")
+          Get-Process OpenSchema | Format-List Path, MainWindowTitle
+          $refused = $false
+          try { Get-Content -Raw install.ps1 | iex } catch { $refused = "$_" -like '*is open*' }
+          if (-not $refused) { throw 'It must refuse while the app is open' }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows, path: screen.png }
