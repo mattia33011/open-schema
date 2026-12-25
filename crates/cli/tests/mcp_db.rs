@@ -97,8 +97,11 @@ fn compare_plan_and_stats_follow_ai_access() {
     let s = Setup::new(&pg, &["dev", "prod"], |ds| ds.ai_access = ds.id == "dev");
     let pgpass = s.config.path().join("pgpass");
     std::fs::write(&pgpass, format!("127.0.0.1:{}:*:postgres:{PASSWORD}\n", pg.port)).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let count = |db: &str| pg.value(db, "SELECT count(*) FROM pg_tables WHERE schemaname IN ('public', 'store')");
     let mut agent = Agent::start(&s, &pgpass);
 

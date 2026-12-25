@@ -65,5 +65,6 @@ describe('dbsProjects', () => {
       { file: '/r/repo/x/Shop Model.DBS', dir: '/r/repo/open-schema/Shop_Model-2' },
     ]);
     expect(dbsProjects('C:\\r\\repo', ['C:\\r\\repo\\m.dbs'])[0].dir).toBe('C:\\r\\repo\\open-schema\\m');
+    expect(dbsProjects('/r', ['/r/.dbs'])[0].dir).toBe('/r/open-schema/modello');
   });
 });

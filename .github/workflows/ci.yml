@@ -29,7 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Tests (Postgres in Docker only on Linux)
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
         env:
           OPEN_SCHEMA_SKIP_DOCKER: ${{ runner.os != 'Linux' && '1' || '' }}
       - name: TypeScript bindings are up to date

@@ -21,10 +21,14 @@ describe('wrapName', () => {
     expect(wrapName('order_line', 4, width)).toEqual(['order_', 'line']);
     expect(wrapName('_a__b_', 1.9, width)!.join('')).toBe('_a__b_');
     expect(wrapName('warehouse', 2, width)).toBeUndefined();
+    expect(wrapName('', 2, width)).toEqual(['']);
   });
 });
 
 describe('sketchAll', () => {
+  it('draws a table without a name', () => {
+    expect(sketchAll([item('t', 0, 0, 220, 200, '')], 0.1, width).get('t')).toMatchObject({ lines: [''], over: true });
+  });
   it('shows icon and count only where they fit', () => {
     const r = sketchAll([item('order', 0, 0, 220, 300), item('tag', 400, 0, 220, 59)], 0.4, width);
     expect(r.get('order')).toMatchObject({ size: 13, tile: true, count: true, over: false });

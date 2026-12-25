@@ -484,6 +484,7 @@ fn a_repository_config_cannot_run_a_command_on_status() {
     assert!(!pwned.exists());
 }
 
+#[cfg(target_os = "linux")] // macOS and Windows do not let such a file exist
 #[test]
 fn a_non_utf8_path_is_refused_with_a_clear_message() {
     use std::os::unix::ffi::OsStrExt;

@@ -30,6 +30,7 @@ describe('review labels', () => {
     expect(originLabel(item({ kind: 'Table', table: t }, 'mcp:claude-code'))).toBe('AI · claude-code');
     expect(originLabel(item({ kind: 'Table', table: t }, 'esterna'))).toBe('esterna');
     expect(originLabel(item({ kind: 'Table', table: t }))).toBe('—');
+    expect(originLabel(item({ kind: 'Table', table: t }, 'altro'))).toBe('altro');
     expect(timeLabel(item({ kind: 'Table', table: t }, 'esterna', '2026-11-14T10:05:00Z'))).toMatch(/^\d\d:05$/);
     expect(timeLabel(item({ kind: 'Table', table: t }, 'esterna', 'nope'))).toBe('');
     expect(timeLabel(item({ kind: 'Table', table: t }))).toBe('');

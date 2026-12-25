@@ -12,6 +12,8 @@ describe('recent projects', () => {
     expect(parseRecent('["/a","/b"]')).toEqual(['/a', '/b']);
     expect(parseRecent(undefined, '/old')).toEqual(['/old']);
     expect(parseRecent('nope', '/old')).toEqual(['/old']);
+    expect(parseRecent('nope')).toEqual([]);
+    expect(parseRecent('{}')).toEqual([]);
     expect(parseRecent('[1,"/a"]')).toEqual(['/a']);
   });
 });

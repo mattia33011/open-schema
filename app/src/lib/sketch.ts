@@ -65,7 +65,7 @@ export function sketchAll(items: SketchItem[], zoom: number, width: (s: string) 
   for (const it of loose.sort((a, b) => b.w * b.h - a.w * a.h)) {
     const w = it.w * zoom, h = it.h * zoom;
     const max = Math.max(w, ...(it.name.match(/[^_]*_+|[^_]+$/g) ?? [it.name]).map((p) => width(p) * FAR_SIZE));
-    const wrapped = wrapName(it.name, max / FAR_SIZE + 1e-6, width) ?? [it.name];
+    const wrapped = wrapName(it.name, max / FAR_SIZE + 1e-6, width)!; // `max` holds the widest part
     const options = wrapped.length > 1 ? [wrapped, [it.name]] : [wrapped];
     let found: Sketch | undefined;
     for (const dy of [0, -10, 10, -20, 20]) {

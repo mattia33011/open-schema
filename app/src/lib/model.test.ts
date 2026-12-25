@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from 'vitest';
 import type { ProjectView, Table } from '../api/bindings';
-import { applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tkey, visibleColumns } from './model';
+import { diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tkey, visibleColumns } from './model';
 
 const table = (schema: string, name: string, extra: Partial<Table> = {}): Table => ({
   name: { schema, name }, columns: [column('id', 'bigint', { not_null: true })], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [], ...extra,
@@ -219,5 +219,25 @@ describe('first save of a diagram', () => {
       { kind: 'Diagram', op: 'AddEntities', path: MAIN_DIAGRAM, entities: [{ ref: 'public.new', x: 5, y: 6 }] },
     ]);
     expect(createOps('diagrams/x.yaml')).toEqual([{ kind: 'Diagram', op: 'CreateDiagram', path: 'diagrams/x.yaml', name: 'Diagramma' }]);
+  });
+});
+
+describe('folders and colours', () => {
+  it('gives each schema one stable colour', () => {
+    expect(schemaColor('public')).toBe('var(--schema-0)');
+    expect(schemaColor('store')).toMatch(/^var\(--schema-[1-6]\)$/);
+    expect(schemaColor('store')).toBe(schemaColor('store'));
+  });
+  it('lists the folders in use and moves a diagram between them', () => {
+    const d = { diagram: 'x', entities: [] } as unknown as ProjectView['diagrams'][string];
+    const v = view([], { diagrams: { 'diagrams/a.yaml': d, 'diagrams/erp/b.yaml': d, 'diagrams/erp/c.yaml': d, 'diagrams/crm/d.yaml': d } });
+    expect(diagramFolders(v)).toEqual(['crm', 'erp']);
+    expect(movedPath('diagrams/erp/b.yaml', '')).toBe('diagrams/b.yaml');
+    expect(movedPath('diagrams/b.yaml', 'crm')).toBe('diagrams/crm/b.yaml');
+    expect(newDiagramPath(v, 'B', 'erp')).toBe('diagrams/erp/b-2.yaml');
+  });
+  it('refuses a folder that leaves its place', () => {
+    for (const ok of ['', 'erp', 'a/b-1_2.x']) expect(folderError(ok)).toBeUndefined();
+    for (const bad of ['..', '.', 'a/../b', 'a//b', 'a b', '/a']) expect(folderError(bad)).toContain('non valida');
   });
 });

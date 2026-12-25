@@ -247,6 +247,7 @@ async fn hostile_names_stay_data() {
     assert_eq!(left, ["table:public.victim"]);
 }
 
+#[cfg(unix)] // a pgpass file others can read is refused only where files have modes
 #[tokio::test]
 async fn credentials_never_leak() {
     const RIGHT: &str = "s3cr3t-xyz";

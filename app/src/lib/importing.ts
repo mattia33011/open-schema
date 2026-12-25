@@ -89,7 +89,7 @@ export const sameStatements = (a: Conversion, b: Conversion | undefined) =>
 export function dbsProjects(root: string, files: string[]): { file: string; dir: string }[] {
   const sep = root.includes('\\') ? '\\' : '/', used = new Map<string, number>();
   return files.map((file) => {
-    const stem = (file.split(/[\\/]/).pop() ?? file).replace(/\.dbs$/i, '').replace(/[^\w.-]+/g, '_') || tr('modello', 'model');
+    const stem = file.split(/[\\/]/).pop()!.replace(/\.dbs$/i, '').replace(/[^\w.-]+/g, '_') || tr('modello', 'model');
     const n = (used.get(stem) ?? 0) + 1;
     used.set(stem, n);
     return { file, dir: [root.replace(/[\\/]+$/, ''), 'open-schema', n > 1 ? `${stem}-${n}` : stem].join(sep) };

@@ -193,8 +193,11 @@ fn the_password_never_reaches_the_output() {
     let s = Setup::new(&pg, &["dev", "prod"], |_| {});
     let pgpass: PathBuf = s.config.path().join("pgpass");
     std::fs::write(&pgpass, format!("127.0.0.1:{}:*:postgres:{PASSWORD}\n", pg.port)).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(0o600)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&pgpass, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
     let cli = Cli::new(&s).with("PGPASSFILE", pgpass.to_string_lossy());
     let mut all = String::new();
     let mut check = |r: Run, code: i32| {

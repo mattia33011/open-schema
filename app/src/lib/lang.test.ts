@@ -4,6 +4,12 @@ import { decimal, initialLang, lang, setLang, tr } from './lang';
 import { duration, seconds } from './datasource';
 import { originLabel } from './review';
 
+// Outside a component: the hook only subscribes and reads.
+const react = vi.hoisted(() => ({ changed: vi.fn(), stop: () => {} }));
+vi.mock('react', () => ({
+  useSyncExternalStore: (subscribe: (f: () => void) => () => void, get: () => string) => { react.stop = subscribe(react.changed); return get(); },
+}));
+
 afterEach(() => { vi.unstubAllGlobals(); setLang('it'); });
 
 describe('language', () => {
@@ -20,6 +26,17 @@ describe('language', () => {
     setLang('en');
     expect([lang(), tr('a', 'b'), decimal('1.5'), duration(1250)]).toEqual(['en', 'b', '1.5', '1.25 s']);
     expect(originLabel({ mark: { from: 'esterna' } } as ReviewItem)).toBe('external');
+  });
+  it('tells the components that use it, until they are gone', async () => {
+    vi.resetModules(); // the setup file loaded it with the real React
+    const { setLang, useLang } = await import('./lang');
+    setLang('it');
+    expect(useLang()).toBe('it');
+    setLang('en');
+    expect(react.changed).toHaveBeenCalledTimes(1);
+    react.stop();
+    setLang('it');
+    expect(react.changed).toHaveBeenCalledTimes(1);
   });
   it('is remembered and set on the page', () => {
     const setItem = vi.fn();

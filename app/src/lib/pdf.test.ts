@@ -8,6 +8,9 @@ describe('pdf', () => {
   it('reads the pixel size of a jpeg', () => {
     expect(jpegSize(JPEG)).toEqual({ w: 3, h: 2 });
     expect(() => jpegSize(Uint8Array.from([1, 2, 3]))).toThrow();
+    const padded = Uint8Array.from([0xff, 0xd8, 0, 0, ...JPEG.slice(2)]); // stray bytes between the markers
+    expect(jpegSize(padded)).toEqual({ w: 3, h: 2 });
+    expect(() => jpegSize(JPEG.slice(0, 20))).toThrow('JPEG senza dimensioni');
   });
   it('wraps a jpeg in a one-page pdf whose xref offsets are right', () => {
     const pdf = jpegPdf(JPEG, 300, 200);

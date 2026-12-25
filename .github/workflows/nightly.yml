@@ -24,7 +24,8 @@ jobs:
         with:
           tool: cargo-fuzz
       # 30 minutes per target without a crash (SPEC §10).
-      - run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=1800
+      # The target is named because the prebuilt cargo-fuzz picks its own (musl), where the sanitizer cannot work.
+      - run: cargo fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} -- -max_total_time=1800
         working-directory: fuzz
       - if: failure()
         uses: actions/upload-artifact@v4
@@ -33,7 +34,11 @@ jobs:
           path: fuzz/artifacts
 
   mutants:
-    name: Mutation testing (core)
+    name: Mutants ${{ matrix.shard }}/12
+    strategy:
+      fail-fast: false
+      matrix: # one job alone passes the 6 hours GitHub allows
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,12 +50,31 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants
-      # Target: at least 90% of mutants caught (SPEC §10).
-      - run: cargo mutants -p open-schema-core -p open-schema-cli --no-shuffle --timeout 300 -- --tests
+      - name: Test the mutants of this shard (missed ones, exit 2 and 3, are judged all together below)
+        run: |
+          code=0
+          cargo mutants -p open-schema-core -p open-schema-cli --no-shuffle --timeout 300 --shard ${{ matrix.shard }}/12 -- --tests || code=$?
+          case $code in 0|2|3) ;; *) exit $code ;; esac
         env:
           OPEN_SCHEMA_SKIP_DOCKER: "1"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants
+          name: mutants-${{ matrix.shard }}
           path: mutants.out
+
+  mutation-score:
+    name: Mutation testing (core)
+    needs: mutants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutants-*
+      # Target: at least 90% of mutants caught (SPEC §10).
+      - run: |
+          count() { find . -name "$1.txt" -exec cat {} + | grep -c . || true; }
+          caught=$(( $(count caught) + $(count timeout) )); missed=$(count missed)
+          { echo "$caught caught, $missed missed"; echo; echo '```'; find . -name missed.txt -exec cat {} +; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          test $(( caught + missed )) -gt 0
+          test $(( caught * 100 )) -ge $(( (caught + missed) * 90 ))
