@@ -53,6 +53,7 @@ jobs:
       - name: Test the mutants of this shard (missed ones, exit 2 and 3, are judged all together below)
         run: |
           code=0
+          ulimit -v 12000000 # a mutant that never stops allocating fails its test, instead of taking the machine down
           cargo mutants -p open-schema-core -p open-schema-cli --no-shuffle --timeout 300 --shard ${{ matrix.shard }}/12 -- --tests || code=$?
           case $code in 0|2|3) ;; *) exit $code ;; esac
         env:

@@ -30,6 +30,25 @@ fn modifiers_a_type_does_not_take_are_rejected_like_postgres() {
     roundtrip("CREATE TABLE t (a pg_catalog.varchar(3), b bpchar(2), c timestamptz(3), d interval(2), e my.int8(3), f geometry(Point,4326), g time(0), h float(20), i interval day);");
 }
 
+/// An index may have the name of a foreign key or a check, not the one of a key: the order of the statements must not matter.
+#[test]
+fn an_index_named_like_a_constraint_survives_a_save() {
+    let (fk, check, index) = ("ALTER TABLE t ADD CONSTRAINT x FOREIGN KEY (a) REFERENCES u (id);", "ALTER TABLE t ADD CONSTRAINT x CHECK (a > 0);", "CREATE INDEX x ON t (a);");
+    let read = |sql: &str| assemble(vec![("f.sql".into(), parse_file(&format!("CREATE TABLE t (a int);{sql}")).unwrap().0)]);
+    for sql in [format!("{fk}{index}"), format!("{index}{fk}"), format!("{check}{index}"), format!("{index}{check}")] {
+        let (s, issues) = read(&sql);
+        assert_eq!((s.tables.values().next().unwrap().indexes.len(), s.opaque.len(), issues.len()), (1, 0, 0), "{sql}");
+        roundtrip(&format!("CREATE TABLE t (a int);{sql}"));
+    }
+    for key in ["ALTER TABLE t ADD CONSTRAINT x UNIQUE (a);", "ALTER TABLE t ADD COLUMN b int CONSTRAINT x UNIQUE;"] {
+        for sql in [format!("{key}{index}"), format!("{index}{key}")] {
+            let (s, issues) = read(&sql);
+            assert!(!issues.is_empty() && s.opaque.len() == 1, "the second one is kept as text: {sql}");
+            roundtrip(&format!("CREATE TABLE t (a int);{sql}"));
+        }
+    }
+}
+
 #[test]
 fn bare_bpchar_keeps_its_unlimited_length() {
     roundtrip("CREATE TABLE t (a bpchar, b pg_catalog.bpchar, c char, d bpchar(3), e bpchar[]);");

@@ -57,6 +57,10 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         };
         let table = target.as_ref().and_then(|q| schema.tables.get_mut(q));
         let attached = match (item, table) {
+            (Item::Constraint { constraint, .. }, Some(t)) if index_name_clash(t, &constraint) => {
+                issues.push(err(&file, line, "duplicate-name", crate::tr!("Nome {} già usato in {}", "Name {} already used in {}", constraint.name, t.name)));
+                false
+            }
             (Item::Constraint { mut constraint, .. }, Some(t)) => {
                 constraint.annotations = annotations.clone();
                 t.constraints.push(constraint);
@@ -68,7 +72,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 true
             }
             (Item::Index { mut index, implicit, .. }, Some(t)) => {
-                let taken = |t: &Table, n: &str| t.indexes.iter().any(|i| i.name == n) || t.constraints.iter().any(|c| c.name == n) || t.foreign_keys.iter().any(|f| f.name == n);
+                let taken = |t: &Table, n: &str| t.indexes.iter().any(|i| i.name == n) || t.constraints.iter().any(|c| has_index(c) && c.name == n);
                 if taken(t, &index.name) && implicit {
                     // Postgres numbers clashing implicit names: t_a_idx, t_a_idx1, …
                     let base = if index.columns.is_empty() { "expr".to_string() } else { index.columns.join("_") };
@@ -124,13 +128,23 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
     (schema, issues)
 }
 
+/// Primary keys and UNIQUE have an index of their own, with their name. The names of checks and foreign keys
+/// live apart from those of the indexes: Postgres lets them be equal.
+fn has_index(c: &Constraint) -> bool {
+    matches!(c.kind, ConstraintKind::PrimaryKey { .. } | ConstraintKind::Unique { .. })
+}
+
+fn index_name_clash(t: &Table, c: &Constraint) -> bool {
+    has_index(c) && t.indexes.iter().any(|i| i.name == c.name)
+}
+
 /// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
 /// already exists, for ADD), so the statement stays opaque and is reported.
 fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annotation]) -> bool {
     let col = |t: &mut Table, name: &str| t.columns.iter().position(|c| c.name == name);
     match change {
         ColumnChange::Add { mut column, constraints, foreign_keys } => {
-            if col(t, &column.name).is_some() {
+            if col(t, &column.name).is_some() || constraints.iter().any(|c| index_name_clash(t, c)) {
                 return false;
             }
             column.annotations.extend(annotations.iter().cloned());
