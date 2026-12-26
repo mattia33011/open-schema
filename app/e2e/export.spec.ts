@@ -18,10 +18,11 @@ const DOC: ExportDoc = {
 async function load(page: import('@playwright/test').Page, doc: ExportDoc, hash = '') {
   if (!existsSync('dist-export/export.html')) execSync('npm run build:export', { stdio: 'inherit' });
   const json = JSON.stringify(doc).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+  const file = `test-results/export/${test.info().parallelIndex}.html`; // tests run side by side
   const slot = '<script id="os-data" type="application/json"></script>';
   mkdirSync('test-results/export', { recursive: true });
-  writeFileSync('test-results/export/other.html', readFileSync('dist-export/export.html', 'utf8').replace(slot, () => slot.replace('></script>', `>${json}</script>`)));
-  await page.goto(`file://${process.cwd()}/test-results/export/other.html${hash}`);
+  writeFileSync(file, readFileSync('dist-export/export.html', 'utf8').replace(slot, () => slot.replace('></script>', `>${json}</script>`)));
+  await page.goto(`file://${process.cwd()}/${file}${hash}`);
 }
 
 test('without a diagram file the export still offers "Tutte le tabelle"', async ({ page }) => {

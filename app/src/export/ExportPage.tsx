@@ -36,7 +36,9 @@ function SingleDiagram({ doc }: { doc: ExportDoc }) {
   const goDoc = (k: string) => {
     const el = document.getElementById(`doc:${k}`);
     if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // A scroll still under way would swallow the new one: it stops where it is, and the new one starts after that.
+    scroller.current?.scrollTo({ top: scroller.current.scrollTop, behavior: 'instant' });
+    requestAnimationFrame(() => requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' })));
     setLit(k);
   };
   const usagesOf = (key: string): Usage[] => (doc.views[key] ?? []).map((object) => ({ kind: 'view', object, detail: '', exact: true }));
