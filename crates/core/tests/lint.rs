@@ -299,3 +299,11 @@ fn repeated_columns_are_errors() {
     assert_eq!(dup.len(), 1);
     assert_eq!((dup[0].object.as_deref(), dup[0].severity), (Some("public.d.x"), Severity::Error));
 }
+
+#[test]
+fn fk_type_mismatch_follows_the_language() {
+    // English is the language of a run that did not choose one.
+    let sql = "CREATE TABLE public.a (id bigint PRIMARY KEY); CREATE TABLE public.b (id bigint PRIMARY KEY, a_id text REFERENCES public.a (id));";
+    let issue = lint(&schema(sql), &Config::new("t")).into_iter().find(|i| i.code == "fk-type-mismatch").unwrap();
+    assert_eq!(issue.message, "FK b_a_id_fkey: a_id is text but public.a.id is bigint");
+}

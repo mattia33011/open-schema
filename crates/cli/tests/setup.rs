@@ -3,7 +3,9 @@
 
 use open_schema_cli::setup::{agent, apply, detect, launch_with_prompt, linked, outdated, plan_link, plan_unlink, search_dirs, section, AGENTS};
 #[cfg(unix)]
-use open_schema_cli::setup::install_command;
+use open_schema_cli::setup::{command_target, install_command, started_in};
+#[cfg(unix)]
+use std::ffi::OsString;
 use std::fs;
 use std::path::Path;
 
@@ -203,10 +205,48 @@ fn installs_the_command_as_a_link() {
     let link = install_command(&exe, home.path()).unwrap();
     assert_eq!(fs::read_link(&link).unwrap(), exe);
     install_command(&exe, home.path()).unwrap();
+    // A link left broken (the folder of an AppImage that was closed) is repaired.
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(home.path().join("gone"), &link).unwrap();
+    install_command(&exe, home.path()).unwrap();
+    assert_eq!(fs::read_link(&link).unwrap(), exe);
     fs::remove_file(&link).unwrap();
     fs::write(&link, "mine").unwrap();
     assert!(install_command(&exe, home.path()).is_err());
     assert_eq!(fs::read_to_string(&link).unwrap(), "mine");
+}
+
+/// The variables of an AppImage, as its runtime sets them.
+#[cfg(unix)]
+fn appimage(appdir: &Path) -> impl Fn(&str) -> Option<OsString> {
+    let appdir = appdir.as_os_str().to_owned();
+    move |k| match k {
+        "APPIMAGE" => Some("/opt/OpenSchema.AppImage".into()),
+        "APPDIR" => Some(appdir.clone()),
+        "OWD" => Some("/home/me/project".into()),
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inside_an_appimage_the_command_is_the_appimage_and_runs_where_it_was_typed() {
+    let mount = tempfile::tempdir().unwrap();
+    let exe = mount.path().join("usr/bin/OpenSchema");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, "").unwrap();
+    let exe = exe.canonicalize().unwrap();
+    let env = appimage(mount.path());
+    // The mounted folder is gone once the app is closed: the file of the AppImage stays.
+    assert_eq!(command_target(&exe, &env), Path::new("/opt/OpenSchema.AppImage"));
+    assert_eq!(started_in(&exe, &env), Some("/home/me/project".into()));
+    // Outside an AppImage.
+    assert_eq!(command_target(&exe, &|_| None), exe);
+    assert_eq!(started_in(&exe, &|_| None), None);
+    // Variables inherited from another AppImage (an editor that started the app) are not ours.
+    let other = appimage(Path::new("/tmp/.mount_other"));
+    assert_eq!(command_target(&exe, &other), exe);
+    assert_eq!(started_in(&exe, &other), None);
 }
 
 #[test]

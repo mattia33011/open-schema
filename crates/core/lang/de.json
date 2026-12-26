@@ -96,6 +96,7 @@
  "FK {}: no index on ({}): slow joins and deletes": "FK {}: kein Index auf ({}): langsame Joins und Löschvorgänge",
  "FK {}: the column {col} does not exist": "FK {}: Die Spalte {col} existiert nicht",
  "FK {}: the table {} does not exist in the Project": "FK {}: Die Tabelle {} existiert im Projekt nicht",
+ "FK {}: {} is {} but {}.{} is {}": "FK {}: {} ist {}, aber {}.{} ist {}",
  "FK {}: {}.{rcol} does not exist": "FK {}: {}.{rcol} existiert nicht",
  "FULLTEXT {n} does not exist in Postgres": "FULLTEXT {n} gibt es in Postgres nicht",
  "Failed": "Fehlgeschlagen",

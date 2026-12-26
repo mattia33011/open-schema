@@ -96,6 +96,7 @@
  "FK {}: no index on ({}): slow joins and deletes": "FK {}: geen index op ({}): trage joins en verwijderingen",
  "FK {}: the column {col} does not exist": "FK {}: de kolom {col} bestaat niet",
  "FK {}: the table {} does not exist in the Project": "FK {}: de tabel {} bestaat niet in het Project",
+ "FK {}: {} is {} but {}.{} is {}": "FK {}: {} is {} maar {}.{} is {}",
  "FK {}: {}.{rcol} does not exist": "FK {}: {}.{rcol} bestaat niet",
  "FULLTEXT {n} does not exist in Postgres": "FULLTEXT {n} bestaat niet in Postgres",
  "Failed": "Mislukt",

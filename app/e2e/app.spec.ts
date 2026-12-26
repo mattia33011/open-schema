@@ -111,6 +111,41 @@ test('N adds a table, Ctrl+Z undoes, errors from the core are shown', async ({ p
   await expect(page.locator('.statusbar').getByText('La tabella public.customer esiste già')).toBeVisible();
 });
 
+test('a relationship to a composite primary key asks for one column for each column of the key', async ({ page }) => {
+  const table = (name: string, cols: string[], pk: string[]): Table => ({
+    name: { schema: 'public', name }, columns: cols.map((c) => col(c, 'bigint', true)),
+    constraints: [{ name: `${name}_pkey`, kind: { PrimaryKey: { columns: pk } }, annotations: [] }],
+    foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [],
+  });
+  const tables = [table('price', ['product', 'valid_from'], ['product', 'valid_from']), table('sale', ['id', 'product', 'sold_on'], ['id'])];
+  await boot(page, { view: { ...VIEW, tables, objects: [], issues: [] } });
+  await openProject(page);
+  await page.getByRole('button', { name: 'sale' }).click();
+  const relations = page.getByRole('region', { name: 'Relazioni' });
+  await relations.getByRole('button', { name: 'Aggiungi relazione' }).click();
+  await expect(relations.getByRole('combobox', { name: 'Tabella riferita' })).toHaveText('public.price.(product, valid_from)');
+  // The column with the name of the key's one is proposed; the other is for the user to choose.
+  await expect(relations.getByRole('combobox', { name: 'Colonna per product' })).toHaveText('product');
+  const add = relations.getByRole('button', { name: 'Aggiungi', exact: true });
+  await expect(add).toBeDisabled();
+  await expect(relations).toContainText('Scegli una colonna diversa per ogni colonna della chiave.');
+  await choose(page, relations.getByRole('combobox', { name: 'Colonna per valid_from' }), 'product');
+  await expect(add).toBeDisabled(); // the same column twice
+  await choose(page, relations.getByRole('combobox', { name: 'Colonna per valid_from' }), 'sold_on');
+  await add.click();
+  await expect.poll(async () => await ops(page)).toMatchObject([{ op: 'AddForeignKey', foreign_key: { name: 'sale_product_sold_on_fkey', columns: ['product', 'sold_on'], ref_columns: ['product', 'valid_from'] } }]);
+});
+
+test('a relationship to a single-column primary key takes one column', async ({ page }) => {
+  await boot(page);
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer' }).click();
+  const relations = page.getByRole('region', { name: 'Relazioni' });
+  await relations.getByRole('button', { name: 'Aggiungi relazione' }).click();
+  await relations.getByRole('button', { name: 'Aggiungi', exact: true }).click();
+  await expect.poll(async () => await ops(page)).toMatchObject([{ op: 'AddForeignKey', foreign_key: { name: 'customer_email_fkey', columns: ['email'], ref_columns: ['id'] } }]);
+});
+
 test('deleting a table asks first and lists the FKs that go with it', async ({ page }) => {
   await boot(page);
   await openProject(page);
@@ -832,6 +867,23 @@ test('collega coding agent: preselection, preview, write, approval steps', async
   expect(apply).toEqual({ ids: ['claude', 'codex'], unlink: false, preview });
   await dlg.getByRole('button', { name: 'Fatto' }).click();
   await expect(dlg).toHaveCount(0);
+});
+
+test('with a dialog open the diagram shortcuts do nothing; Escape closes it and they work again', async ({ page }) => {
+  await boot(page, { agents, preview: [] });
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer' }).click(); // Delete would offer to delete it
+  await viaMore(page, 'Collega coding agent');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Chiudi' }).first().focus();
+  for (const key of ['n', 'Delete', 'Control+z', 'Control+y', 'Control+k']) await page.keyboard.press(key);
+  await expect(dialog).toHaveCount(1);
+  expect((await calls(page)).map((c) => c.cmd).filter((c) => c.startsWith('model_'))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('Nome tabella')).toHaveValue('customer'); // the selection is kept
+  await page.keyboard.press('n');
+  await expect(page.locator('.tnode')).toHaveCount(3);
 });
 
 test('scollega previews the removal first', async ({ page }) => {

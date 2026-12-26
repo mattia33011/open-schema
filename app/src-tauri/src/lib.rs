@@ -437,7 +437,7 @@ fn agents_apply(state: State<'_, AppState>, ids: Vec<String>, unlink: bool, prev
 fn command_install() -> Res<String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).ok_or(open_schema_core::lang::pick("Cartella utente sconosciuta", "Unknown user folder"))?;
-    setup::install_command(&exe, &home).map(|p| p.to_string_lossy().into_owned())
+    setup::install_command(&setup::command_target(&exe, &|k| std::env::var_os(k)), &home).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// A new terminal tab in the Project root (the home folder without a Project). `launch` starts

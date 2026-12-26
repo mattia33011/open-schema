@@ -19,6 +19,8 @@ export interface E2EState {
   windowControls?: boolean;
   /** The window is in full screen (read again on every resize). */
   fullscreen?: boolean;
+  /** A shell of the terminal panel ends at its first command. */
+  shellExits?: boolean;
   imported?: DbsImport;
   conversion?: Conversion;
   skipped?: string[];
@@ -86,6 +88,7 @@ export function installMock() {
   const state = (window as unknown as { __OPEN_SCHEMA_E2E__: E2EState }).__OPEN_SCHEMA_E2E__;
   let review: ReviewItem[] = structuredClone(state.view.review ?? []);
   let terms = 0;
+  const shells = new Map<number, { onmessage?: (e: unknown) => void } | undefined>();
   // Tables as the core would hold them: the model operations the canvas sends are applied here.
   let tables: Table[] = structuredClone(state.view.tables);
   const diagrams: Record<string, Diagram> = structuredClone(state.view.diagrams ?? {}) as Record<string, Diagram>;
@@ -123,9 +126,15 @@ export function installMock() {
         // The channel is a Tauri Channel object: greet through it like a shell prompt.
         const ch = (args as { onEvent?: { onmessage?: (e: unknown) => void } }).onEvent;
         setTimeout(() => ch?.onmessage?.({ kind: 'data', data: 'mock$ ' }), 0);
-        return ++terms;
+        shells.set(++terms, ch);
+        return terms;
       }
-      case 'term_write': case 'term_resize': case 'term_close': return null;
+      case 'term_write': {
+        const { id, data } = args as { id: number; data: string };
+        if (state.shellExits && data.includes('\r')) setTimeout(() => shells.get(id)?.onmessage?.({ kind: 'exit' }), 0); // the first command ends the shell
+        return null;
+      }
+      case 'term_resize': case 'term_close': return null;
       case 'plugin:window|is_maximized': return false;
       case 'plugin:window|is_fullscreen': return !!state.fullscreen;
       case 'plugin:window|minimize': case 'plugin:window|toggle_maximize': case 'plugin:window|close': case 'plugin:window|start_dragging': return null;
