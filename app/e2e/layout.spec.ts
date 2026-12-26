@@ -128,3 +128,36 @@ test('status bar at the smallest window: one line, the long Project path is shor
   expect(path.cut).toBe(true);
   expect(path.h).toBeLessThan(20);
 });
+
+// Issue #1: the legend ran out of the "Show in the tables" menu, over its border.
+for (const [locale, view, more, add] of [['it-IT', 'Vista', 'Altre azioni', 'Aggiungi'], ['en-US', 'View', 'More actions', 'Add']]) {
+  test.describe(`menus in ${locale}`, () => {
+    test.use({ locale });
+    test('every entry holds its text and stays inside its menu', async ({ page }) => {
+      await page.setViewportSize({ width: 1100, height: 700 });
+      await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], agents: AGENTS, ds: DS(), windowControls: true });
+      await page.goto('/');
+      await page.getByRole('button', { name: locale === 'it-IT' ? /Apri Progetto/ : /Open Project/ }).click();
+      await expect(page.locator('.tnode')).toHaveCount(2);
+      let seen = 0;
+      for (const name of [view, more, add]) {
+        const button = page.locator(`button[aria-haspopup=menu][aria-label="${name}"]`);
+        if (!(await button.count())) continue;
+        await button.first().click();
+        await expect(page.locator('.menu')).toBeVisible();
+        expect(await page.evaluate(() => [...document.querySelectorAll('.menu')].flatMap((menu) => {
+          const m = menu.getBoundingClientRect();
+          return [...menu.querySelectorAll('.menu-item, .menu-item > span, .menu-heading')].filter((e) => {
+            const r = e.getBoundingClientRect(), row = (e.closest('.menu-item') ?? e).getBoundingClientRect();
+            return r.bottom > m.bottom || r.right > m.right || r.top < row.top - 1 || r.bottom > row.bottom + 1;
+          }).map((e) => e.textContent);
+        })), name).toEqual([]);
+        if (name === view) await page.locator('.menu').screenshot({ path: `test-results/legend-${locale}.png` });
+        seen++;
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.menu')).toHaveCount(0);
+      }
+      expect(seen).toBeGreaterThanOrEqual(2);
+    });
+  });
+}
