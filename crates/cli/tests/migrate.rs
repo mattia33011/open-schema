@@ -497,7 +497,7 @@ fn foreign_key_moved_away_from_a_dropped_table_is_dropped_once() {
 #[test]
 fn function_with_a_new_return_type_is_dropped_in_v_and_created_in_r() {
     let f = |t: &str| format!("CREATE OR REPLACE FUNCTION public.f(a int) RETURNS {t} LANGUAGE sql AS 'select 1';\n");
-    let (p, v) = migration(&f("int"), &f("bigint"), &[]);
+    let (p, v) = migration(&f("int"), &f("bigint"), &["--allow-destructive"]);
     assert!(v.contains("DROP FUNCTION IF EXISTS public.f(integer);"), "{v}");
     assert!(v.contains("-- The function is dropped and created again"), "{v}");
     assert!(!v.contains("CREATE OR REPLACE"), "{v}");

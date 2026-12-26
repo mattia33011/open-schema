@@ -425,5 +425,6 @@
  "{}: the change would produce SQL that does not read back the same; rejected": "{} : la modification produirait du SQL qui ne se relit pas à l’identique ; refusée",
  "{}: {CONFIG_FILE} not found": "{} : {CONFIG_FILE} introuvable",
  "{}: {} tables, {} KB": "{} : {} tables, {} Ko",
- "{}:{}: no answer within 15 s": "{}:{} : aucune réponse en 15 s"
+ "{}:{}: no answer within 15 s": "{}:{} : aucune réponse en 15 s",
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Si la valeur actuelle est hors des nouvelles limites, la séquence redémarre à {start}"
 }
