@@ -1047,3 +1047,15 @@ fn a_view_that_waits_keeps_its_trigger() {
     let (steps, excluded) = mig_full(&t("'a'", "text"), &t("'a', 'c'", "public.e DEFAULT 'c'::public.e"), &Renames::default(), &PlanOptions::default());
     assert_eq!(steps_sql(&steps), ["ALTER TYPE public.e ADD VALUE 'c';"], "{excluded:?}");
 }
+
+#[test]
+fn a_parameter_default_and_a_domain_with_a_new_enum_value_wait() {
+    let e = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m);");
+    let new = "CREATE FUNCTION public.g(x public.m DEFAULT 'c'::public.m) RETURNS int LANGUAGE sql AS 'select 1';
+        CREATE DOMAIN public.d AS public.m DEFAULT 'c'::public.m;
+        CREATE TABLE public.u (n int DEFAULT public.g(), x public.d);";
+    let (steps, excluded) = mig_full(&e("'a'"), &format!("{} {new}", e("'a', 'c'")), &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE public.m ADD VALUE 'c';"]);
+    let items: Vec<&str> = excluded.iter().map(|(item, _)| item.as_str()).collect();
+    assert_eq!(items, ["function:public.g", "table:public.u", "type:public.d"]);
+}
