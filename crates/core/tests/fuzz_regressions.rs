@@ -119,3 +119,15 @@ fn unwritable_unknown_diagram_keys_make_the_file_invalid() {
     let err = open_schema_core::project::Diagram::parse(text).unwrap_err();
     assert!(err.contains("cannot be written back"), "{err}");
 }
+
+/// `diagram_yaml`: a rare line break (U+0085) in a name or a note came back as a space.
+#[test]
+fn unusual_characters_in_a_diagram_stay_the_same() {
+    use open_schema_core::project::Diagram;
+    for c in (0..0x3000).chain(0xfe00..0x10000).filter_map(char::from_u32).filter(|c| *c != '\0') {
+        let d = Diagram::new(format!("a: -{c}b"));
+        assert_eq!(Diagram::parse(&d.to_yaml()).as_ref(), Ok(&d), "U+{:04X}", c as u32);
+    }
+    let kept = Diagram::parse("diagram: x\nowner: \"a: -\\Nb\\Lc\"\n").unwrap();
+    assert_eq!(Diagram::parse(&kept.to_yaml()).unwrap(), kept, "unknown keys too");
+}
