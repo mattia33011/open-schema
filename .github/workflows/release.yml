@@ -26,6 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # Only what install.sh, install.ps1 and the update in the app download: no .dmg, .deb or .rpm.
   build:
     name: Installers (${{ matrix.name }})
     needs: draft
@@ -35,9 +36,9 @@ jobs:
       matrix:
         include:
           # One app for Apple Silicon and Intel: one Mac runner to wait for, and they are scarce.
-          - { name: macOS, os: macos-latest, target: universal-apple-darwin, rust: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: "app,dmg" }
+          - { name: macOS, os: macos-latest, target: universal-apple-darwin, rust: "aarch64-apple-darwin,x86_64-apple-darwin", bundles: app }
           # The oldest supported runner: the app then runs on newer glibc versions too.
-          - { name: Linux, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: "deb,rpm,appimage" }
+          - { name: Linux, os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, bundles: appimage }
           - { name: Windows, os: windows-latest, target: x86_64-pc-windows-msvc, bundles: nsis }
     runs-on: ${{ matrix.os }}
     permissions:
@@ -71,7 +72,7 @@ jobs:
         shell: bash
         run: |
           mkdir out
-          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.dmg' -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.sig' \) -exec cp {} out/ \;
+          find "target/${{ matrix.target }}/release/bundle" -type f \( -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.sig' \) -exec cp {} out/ \;
           if [ "$RUNNER_OS" = macOS ]; then # the update package has no version in its name
             v=$(jq -r .version app/src-tauri/tauri.conf.json)
             rm -f out/*.app.tar.gz.sig
@@ -104,7 +105,7 @@ jobs:
           merge-multiple: true
       - run: node .github/scripts/latest-json.mjs packages "${GITHUB_REF_NAME#v}" "$GITHUB_REPOSITORY" docs/release-notes.md
       - name: Checksums, read by install.sh and install.ps1
-        run: cd packages && sha256sum *.dmg *.app.tar.gz *.exe *.AppImage *.deb *.rpm > SHA256SUMS && cat SHA256SUMS
+        run: cd packages && sha256sum *.app.tar.gz *.exe *.AppImage > SHA256SUMS && cat SHA256SUMS
       - run: gh release upload "$GITHUB_REF_NAME" packages/latest.json packages/SHA256SUMS --clobber
         env:
           GH_TOKEN: ${{ github.token }}

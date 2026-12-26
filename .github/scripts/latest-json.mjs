@@ -10,8 +10,6 @@ const WANTED = {
   'darwin-x86_64': /_universal\.app\.tar\.gz$/,
   'windows-x86_64': /-setup\.exe$/,
   'linux-x86_64-appimage': /\.AppImage$/,
-  'linux-x86_64-deb': /\.deb$/,
-  'linux-x86_64-rpm': /\.rpm$/,
 };
 const files = readdirSync(dir);
 const platforms = {};
