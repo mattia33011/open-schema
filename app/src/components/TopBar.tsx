@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Logo } from './Logo';
 import { Menu, type MenuItem } from './ui';
 import { WindowControls } from './WindowControls';
+import { useSystemButtons } from './windowChrome';
 import type { AgentRow, EnvView } from '../api/core';
 import { envDot } from '../lib/datasource';
 import { startable } from '../lib/agents';
@@ -58,9 +59,10 @@ interface Props {
 
 export function TopBar(p: Props) {
   const runnable = p.agents.filter(startable), analysis = p.analysis;
+  const systemButtons = useSystemButtons();
   const status = p.toReview ? tr('{0} da rivedere', '{0} to review', p.toReview) : p.agentBusy ? tr('Al lavoro', 'Working') : undefined;
   return (
-    <header className="topbar" data-tauri-drag-region>
+    <header className={`topbar${systemButtons ? ' system-buttons' : ''}`} data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region><Logo size={22} />{!p.projectName && <span className="brand-t">open-schema</span>}</div>
       {p.projectName && (
         <>

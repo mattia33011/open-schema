@@ -708,6 +708,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 /* Detached panels: the window is the background, every panel is a rounded card, and the space between
    two panels is their drag handle. Only in the app: the exported page keeps its plain top bar. */
 .app .topbar { height: 54px; margin: var(--gap) var(--gap) 0; padding: 0 14px 0 16px; border: none; border-radius: var(--r-panel); box-shadow: var(--shadow-panel); }
+/* macOS: room on the left for the system buttons. They stay where tauri.macos.conf.json puts them
+   (from 26 px, centred at 39 px), so the bar does not move up with the narrower gap of small windows. */
+.app .topbar.system-buttons { margin-top: 12px; padding-left: calc(98px - var(--gap)); }
 .app .gitbar { margin: var(--gap) var(--gap) 0; border: none; border-radius: var(--r-box); box-shadow: var(--shadow-panel); }
 .workspace { padding: var(--gap) var(--gap) 4px; }
 .app :is(.sidebar, .inspector, .term-panel, .docs-page) { border: none; border-radius: var(--r-panel); background: var(--panel); box-shadow: var(--shadow-panel); }

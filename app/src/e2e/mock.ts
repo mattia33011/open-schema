@@ -17,6 +17,8 @@ export interface E2EState {
   openError?: string;
   /** Draw minimize / maximize / close, as in the desktop window (the top bar is measured with them). */
   windowControls?: boolean;
+  /** The window is in full screen (read again on every resize). */
+  fullscreen?: boolean;
   imported?: DbsImport;
   conversion?: Conversion;
   skipped?: string[];
@@ -123,6 +125,7 @@ export function installMock() {
       }
       case 'term_write': case 'term_resize': case 'term_close': return null;
       case 'plugin:window|is_maximized': return false;
+      case 'plugin:window|is_fullscreen': return !!state.fullscreen;
       case 'plugin:window|minimize': case 'plugin:window|toggle_maximize': case 'plugin:window|close': case 'plugin:window|start_dragging': return null;
       case 'project_open': case 'project_create':
         if (state.openError || state.openDelay) return new Promise((ok, fail) => setTimeout(() => (state.openError ? fail(state.openError) : ok(state.view)), state.openDelay ?? 0));
