@@ -9,6 +9,9 @@ use open_schema_core::flyway::incremental;
 use open_schema_core::model::Schema;
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::sql::{assemble, parse_file};
+use open_schema_db::secret::{Keyring, Secrets};
+use open_schema_pg::connect::connect;
+use open_schema_pg::introspect::introspect;
 use std::collections::BTreeSet;
 
 fn sch(sql: &str) -> Schema {
@@ -114,5 +117,120 @@ fn column_type_changed_together_with_its_default() {
         for db in [name.to_string(), format!("{name}_migrate")] {
             assert_eq!(pg.value(&db, info).trim_end(), want.trim_end(), "{db}");
         }
+    }
+}
+
+struct NoKeyring;
+
+impl Keyring for NoKeyring {
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// The schema of the database `name` as Apply reads it.
+fn read(pg: &Pg, name: &str) -> Schema {
+    let ds = pg.datasource("d1", name);
+    let env = |_: &str| None;
+    let secrets = Secrets { keyring: &NoKeyring, pgpass: None, env: &env };
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut c = connect(&ds, &secrets).await.unwrap();
+        introspect(&mut c, &ds, true).await.unwrap().0
+    })
+}
+
+/// One Apply of every difference between the database `name` and `project`.
+fn apply_all(pg: &Pg, name: &str, project: &str) -> Plan {
+    let ds = pg.datasource("d1", name);
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let (p, d) = (sch(project), read(pg, name));
+    let cmp = compare(&p, &d, None, &o);
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o);
+    let sql = plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
+    pg.psql(name, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{name}: {e}\n{sql}"));
+    plan
+}
+
+/// Runs the files `open-schema migrate` writes from `old` to `new`.
+fn flyway(pg: &Pg, name: &str, old: &str, new: &str) {
+    let files = incremental(&sch(new), &sch(old), "202601010000", "change", "x", true).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    let (mut versioned, repeatable): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.name.starts_with('V'));
+    versioned.extend(repeatable);
+    for f in versioned {
+        pg.psql(name, &format!("BEGIN;\n{}\nCOMMIT;", f.sql)).unwrap_or_else(|e| panic!("{name}, {}: {e}\n{}", f.name, f.sql));
+    }
+}
+
+/// Applies `project` to a database in the state `db`, twice: what the first Apply leaves out the
+/// second one does, and then no difference remains. `open-schema migrate` gets there with the same
+/// change, or, when something has to wait, with `values` (the enum change) committed first.
+/// Returns the items the first Apply left out.
+fn apply_twice(pg: &Pg, name: &str, db: &str, values: &str, project: &str) -> Vec<String> {
+    let migrated = format!("{name}_migrate");
+    for d in [name, &migrated] {
+        pg.psql("postgres", &format!("CREATE DATABASE {d}")).unwrap();
+        pg.psql(d, db).unwrap();
+    }
+    let first = apply_all(pg, name, project);
+    let second = apply_all(pg, name, project);
+    assert!(second.excluded.is_empty(), "{name}: {:?}", second.excluded);
+    let mut left: Vec<String> = first.excluded.into_iter().map(|(item, _)| item).collect();
+    left.sort();
+    if left.is_empty() {
+        assert!(second.steps.is_empty(), "{name}: {:?}", second.steps);
+        flyway(pg, &migrated, db, project);
+    } else {
+        assert!(incremental(&sch(project), &sch(db), "202601010000", "change", "x", true).is_err(), "{name}");
+        flyway(pg, &migrated, db, values);
+        flyway(pg, &migrated, values, project);
+    }
+    for d in [name, &migrated] {
+        let ds = pg.datasource("d1", d);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let changes = compare(&sch(project), &read(pg, d), None, &o).changes;
+        assert!(changes.is_empty(), "{d}: {:?}", changes.iter().map(|c| &c.id).collect::<Vec<_>>());
+    }
+    left
+}
+
+/// The three cases of the review of pull request 98, with `extra` in the database and the Project.
+fn review_cases(pg: &Pg, prefix: &str, extra: &str) -> [Vec<String>; 3] {
+    let enum_of = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); {extra}");
+    let t = "CREATE TABLE public.t (id int PRIMARY KEY);";
+    let db = format!("{} {t}", enum_of("'a'"));
+    let values = format!("{} {t}", enum_of("'a', 'c'"));
+    let new = enum_of("'a', 'c'");
+    let u = "CREATE TABLE public.u (id int PRIMARY KEY, m public.m DEFAULT 'c');";
+    let fk = "CREATE TABLE public.t (id int PRIMARY KEY, u_id int, CONSTRAINT t_u FOREIGN KEY (u_id) REFERENCES public.u (id));";
+    [
+        apply_twice(pg, &format!("{prefix}_fk"), &db, &values, &format!("{new} {u} {fk}")),
+        apply_twice(pg, &format!("{prefix}_index"), &db, &values, &format!("{new} CREATE TABLE public.t (id int PRIMARY KEY, m public.m DEFAULT 'c'); CREATE INDEX t_m ON public.t (m);")),
+        apply_twice(pg, &format!("{prefix}_view"), &db, &values, &format!("{new} {t} {u} CREATE VIEW public.v AS SELECT id FROM public.u;")),
+    ]
+}
+
+#[test]
+fn what_depends_on_a_change_that_waits_for_a_value_waits_too() {
+    let Some(pg) = Pg::start(None) else { return };
+    // A column uses the enum: the values are added, the rest waits.
+    let [fk, index, view] = review_cases(&pg, "used", "CREATE TABLE public.k (m public.m);");
+    assert_eq!(fk, ["fk:public.t:t_u", "table:public.u"]);
+    assert_eq!(index, ["column:public.t.m", "index:public.t:t_m"]);
+    assert_eq!(view, ["table:public.u", "view:public.v"]);
+}
+
+#[test]
+fn an_enum_nothing_uses_is_created_again_and_everything_applies_at_once() {
+    let Some(pg) = Pg::start(None) else { return };
+    for left in review_cases(&pg, "unused", "") {
+        assert!(left.is_empty(), "{left:?}");
     }
 }
