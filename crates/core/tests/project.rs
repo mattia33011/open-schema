@@ -313,3 +313,81 @@ fn files_changed_on_disk_are_found_before_saving() {
     std::fs::write(dir.path().join("schema/public/b.sql"), "CREATE TABLE public.b (w int);\n").unwrap();
     assert_eq!(p.changed_on_disk(), ["schema/public/b.sql", "schema/public/a.sql"]);
 }
+
+fn rename_table(p: &mut Project, from: &str, to: &str) {
+    let mut t = p.schema.tables.remove(&QName::new("public", from)).unwrap();
+    t.name = QName::new("public", to);
+    p.schema.tables.insert(t.name.clone(), t);
+}
+
+#[test]
+fn a_rename_onto_a_file_created_outside_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    write(root, "schema/public/a.sql", "CREATE TABLE public.a (id int PRIMARY KEY, precious text);");
+    let mut p = Project::open(root).unwrap();
+    rename_table(&mut p, "a", "b");
+    write(root, "schema/public/b.sql", "CREATE TABLE public.b (other int PRIMARY KEY);");
+    let r = p.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
+    assert!(r.deleted.is_empty(), "{r:?}");
+    assert!(read(root, "schema/public/a.sql").contains("precious"));
+}
+
+/// Where case is ignored the two spellings are one file, so this cannot happen.
+#[test]
+fn a_case_only_rename_onto_a_file_created_outside_keeps_the_old_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    write(root, "schema/public/Users.sql", "CREATE TABLE public.\"Users\" (precious text);");
+    if root.join("schema/public/users.sql").exists() {
+        return;
+    }
+    let mut p = Project::open(root).unwrap();
+    rename_table(&mut p, "Users", "users");
+    write(root, "schema/public/users.sql", "CREATE TABLE public.users (other int);");
+    let r = p.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/users.sql"], "{r:?}");
+    assert!(read(root, "schema/public/Users.sql").contains("precious"));
+}
+
+/// The old file also holds statements that stay in it, so it is rewritten rather than deleted.
+#[test]
+fn a_conflict_never_takes_a_table_out_of_a_file_that_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    let dump = "SET statement_timeout = 0;\nCREATE TABLE public.a (precious text);\n";
+    write(root, "schema/dump.sql", dump);
+    let mut p = Project::open(root).unwrap();
+    rename_table(&mut p, "a", "b");
+    write(root, "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+    let r = p.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
+    assert_eq!(read(root, "schema/dump.sql"), dump);
+
+    // Once the other file is gone, the same save goes through.
+    fs::remove_file(root.join("schema/public/b.sql")).unwrap();
+    let r = p.save().unwrap();
+    assert!(r.conflicts.is_empty(), "{r:?}");
+    assert!(read(root, "schema/public/b.sql").contains("precious"));
+    assert!(!read(root, "schema/dump.sql").contains("precious"));
+}
+
+#[test]
+fn a_conflict_on_one_table_does_not_hold_back_edits_to_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    write(root, "schema/public/a.sql", "CREATE TABLE public.a (x int);");
+    write(root, "schema/public/c.sql", "CREATE TABLE public.c (y int);");
+    let mut p = Project::open(root).unwrap();
+    rename_table(&mut p, "a", "b");
+    p.schema.tables.get_mut(&QName::new("public", "c")).unwrap().comment = Some("mine".into());
+    write(root, "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+    let r = p.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
+    assert!(read(root, "schema/public/c.sql").contains("mine"));
+}

@@ -204,22 +204,16 @@ impl Project {
     /// touched only if its disk content is still what this Project last read or wrote: anything
     /// changed outside meanwhile (editor, git, agent) is reported as a conflict and left alone.
     /// Invalid files are never written or deleted.
+    ///
+    /// Content is never removed before it is written elsewhere: files that give nothing up are
+    /// written first, then the others, then the old files are deleted. If an SQL file could not be
+    /// written, no SQL file is deleted and none loses a table or another object (the same for
+    /// diagram files); a later save does it.
     pub fn save(&mut self) -> Result<SaveReport, String> {
         let files = self.render();
         let mut report = SaveReport::default();
-        let lower: BTreeSet<String> = files.keys().map(|p| p.to_lowercase()).collect();
-        let stale: Vec<String> = self
-            .on_disk
-            .keys()
-            .filter(|p| !files.contains_key(*p) && !self.invalid_files.contains(*p) && self.owned.contains(*p))
-            .cloned()
-            .collect();
-        // On case-insensitive file systems `Users.sql` and `users.sql` are one file: remove the old
-        // spelling before writing the new one, or the delete would remove what was just written.
-        let (colliding, other): (Vec<String>, Vec<String>) = stale.into_iter().partition(|p| lower.contains(&p.to_lowercase()));
-        for path in colliding {
-            self.delete(&path, &mut report)?;
-        }
+        self.rename_case_only(&files, &mut report)?;
+        let mut writes = vec![];
         for (path, content) in &files {
             if self.invalid_files.contains(path) {
                 report.skipped.push(path.clone());
@@ -228,8 +222,7 @@ impl Project {
             if self.on_disk.get(path) == Some(content) {
                 continue;
             }
-            let full = self.root.join(path);
-            let disk = fs::read_to_string(&full).ok();
+            let disk = fs::read_to_string(self.root.join(path)).ok();
             if disk.as_ref() == Some(content) {
                 self.on_disk.insert(path.clone(), content.clone());
                 continue;
@@ -238,18 +231,54 @@ impl Project {
                 report.conflicts.push(path.clone());
                 continue;
             }
-            write_atomic(&full, content).map_err(|e| format!("{path}: {e}"))?;
+            let gives_up = path.ends_with(".sql") && disk.is_some_and(|old| loses_objects(&old, content));
+            writes.push((gives_up, path, content));
+        }
+        // Every conflict is known by now, so nothing has to be undone.
+        let failed: BTreeSet<bool> = report.conflicts.iter().chain(&report.skipped).map(|p| p.ends_with(".sql")).collect();
+        writes.sort_by_key(|w| w.0);
+        for (gives_up, path, content) in writes {
+            if gives_up && failed.contains(&true) {
+                continue;
+            }
+            write_atomic(&self.root.join(path), content).map_err(|e| format!("{path}: {e}"))?;
             self.on_disk.insert(path.clone(), content.clone());
             self.owned.insert(path.clone());
             report.written.push(path.clone());
         }
-        for path in other {
-            self.delete(&path, &mut report)?;
+        for path in self.stale(&files) {
+            if !failed.contains(&path.ends_with(".sql")) {
+                self.delete(&path, &mut report)?;
+            }
         }
         if let Some(c) = files.get(CONFIG_FILE).filter(|_| !report.conflicts.iter().any(|p| p == CONFIG_FILE)) {
             self.config_text = c.clone();
         }
         Ok(report)
+    }
+
+    /// Files whose content is now rendered elsewhere.
+    fn stale(&self, files: &BTreeMap<String, String>) -> Vec<String> {
+        self.on_disk.keys().filter(|p| !files.contains_key(*p) && !self.invalid_files.contains(*p) && self.owned.contains(*p)).cloned().collect()
+    }
+
+    /// `Users.sql` → `users.sql` is a rename, not a write and a delete: where case is ignored the two
+    /// are one file. The old content stays under the new name until the new one is written.
+    fn rename_case_only(&mut self, files: &BTreeMap<String, String>, report: &mut SaveReport) -> Result<(), String> {
+        for (old, new) in case_renames(&self.root, &self.stale(files), files) {
+            // Changed outside: left where it is, and reported by the write or the delete.
+            if fs::read_to_string(self.root.join(&old)).ok().as_ref() != self.on_disk.get(&old) {
+                continue;
+            }
+            rename_file(&self.root, &old, &new)?;
+            if let Some(text) = self.on_disk.remove(&old) {
+                self.on_disk.insert(new.clone(), text);
+            }
+            self.owned.remove(&old);
+            self.owned.insert(new);
+            report.deleted.push(old);
+        }
+        Ok(())
     }
 
     fn delete(&mut self, path: &str, report: &mut SaveReport) -> Result<(), String> {
@@ -301,6 +330,44 @@ fn read_text(p: &Path, path: &str, issues: &mut Vec<Issue>, invalid: &mut BTreeS
             invalid.insert(path.to_string());
             None
         }
+    }
+}
+
+/// The `stale` files to rename, ignoring case, to a `wanted` one that no file is listed under.
+pub(crate) fn case_renames(root: &Path, stale: &[String], wanted: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    wanted
+        .keys()
+        .filter(|new| !listed(root, new))
+        .filter_map(|new| stale.iter().find(|old| old.to_lowercase() == new.to_lowercase()).map(|old| (old.clone(), new.clone())))
+        .collect()
+}
+
+/// Whether `path` is on disk spelled exactly like this, also where the file system ignores case.
+fn listed(root: &Path, path: &str) -> bool {
+    path.split('/').try_fold(root.to_path_buf(), |dir, name| fs::read_dir(&dir).ok()?.flatten().any(|e| e.file_name() == name).then(|| dir.join(name))).is_some()
+}
+
+pub(crate) fn rename_file(root: &Path, old: &str, new: &str) -> Result<(), String> {
+    let to = root.join(new);
+    to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::rename(root.join(old), &to)).map_err(|e| format!("{old}: {e}"))?;
+    remove_empty_dirs(root, root.join(old).parent());
+    Ok(())
+}
+
+/// Whether rewriting an SQL file from `old` to `new` takes a table or another object out of it.
+fn loses_objects(old: &str, new: &str) -> bool {
+    fn objects(sql: &str) -> Option<BTreeSet<String>> {
+        let (schema, _) = assemble(vec![(String::new(), parse_file(sql).ok()?.0)]);
+        // Views, functions and types are known by name, so that editing one does not count.
+        let opaque = schema.opaque.iter().map(|o| match &o.name {
+            Some(n) if matches!(o.kind.as_str(), "view" | "function" | "type") => format!("{} {n}", o.kind),
+            _ => o.sql.clone(),
+        });
+        Some(schema.tables.keys().map(|q| format!("table {q}")).chain(opaque).collect())
+    }
+    match (objects(old), objects(new)) {
+        (Some(old), Some(new)) => !old.is_subset(&new),
+        _ => true,
     }
 }
 
