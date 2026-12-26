@@ -1017,3 +1017,33 @@ fn what_uses_a_column_created_again_is_dropped_and_added() {
     }
     assert!(!v.iter().any(|s| s.contains("t_a")), "a check over another column stays: {v:#?}");
 }
+
+#[test]
+fn a_view_comment_follows_its_view_and_a_foreign_key_follows_its_unique_index() {
+    let t = |a: &str, b: &str| {
+        format!(
+            "CREATE TABLE public.t (a {a}, b int {b}); CREATE UNIQUE INDEX t_b ON public.t (b);
+             CREATE TABLE public.o (b int, CONSTRAINT o_t FOREIGN KEY (b) REFERENCES public.t (b));
+             CREATE VIEW public.v AS SELECT a FROM public.t; COMMENT ON VIEW v IS 'kept';
+             COMMENT ON FUNCTION public.f() IS 'not a view';"
+        )
+    };
+    let v = mig(&t("int", ""), &t("bigint", "GENERATED ALWAYS AS (a * 2) STORED"));
+    assert!(pos(&v, "ALTER TABLE public.o DROP CONSTRAINT o_t") < pos(&v, "DROP INDEX public.t_b"), "{v:#?}");
+    assert!(pos(&v, "CREATE UNIQUE INDEX t_b") < pos(&v, "ALTER TABLE public.o ADD CONSTRAINT o_t"), "{v:#?}");
+    assert!(pos(&v, "CREATE VIEW public.v") < pos(&v, "COMMENT ON VIEW v"), "{v:#?}");
+    assert!(!v.iter().any(|s| s.contains("ON FUNCTION")), "{v:#?}");
+}
+
+#[test]
+fn a_view_that_waits_keeps_its_trigger() {
+    let t = |values: &str, m: &str| {
+        format!(
+            "CREATE TYPE public.e AS ENUM ({values}); CREATE TABLE public.k (e public.e); CREATE TABLE public.t (m {m});
+             CREATE VIEW public.v AS SELECT m FROM public.t;
+             CREATE TRIGGER tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.f();"
+        )
+    };
+    let (steps, excluded) = mig_full(&t("'a'", "text"), &t("'a', 'c'", "public.e DEFAULT 'c'::public.e"), &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE public.e ADD VALUE 'c';"], "{excluded:?}");
+}
