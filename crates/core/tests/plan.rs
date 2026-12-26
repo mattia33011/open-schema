@@ -439,7 +439,7 @@ fn function_signature_changes_drop_and_create_again() {
         let (steps, ex) = mig_full(&f(a), &f(b), &Renames::default(), &PlanOptions::default());
         assert!(ex.is_empty());
         let drop = find(&steps, "DROP FUNCTION s.f(integer);");
-        assert!(!drop.destructive && drop.note.as_ref().unwrap().contains("privileges"), "{a} -> {b}");
+        assert!(drop.destructive && drop.note.as_ref().unwrap().contains("privileges"), "{a} -> {b}");
         let v = steps_sql(&steps);
         assert!(pos(&v, "DROP FUNCTION") < pos(&v, "CREATE OR REPLACE FUNCTION"), "{a} -> {b}: {v:?}");
     }
@@ -571,13 +571,15 @@ fn a_change_that_uses_an_added_enum_value_waits_for_the_next_apply() {
 fn sequences_are_altered() {
     let s = |o: &str| format!("CREATE SEQUENCE s.q {o};");
     let alter = |a: &str, b: &str| mig(&s(a), &s(b));
+    // Narrower bounds: with a current value outside them the sequence restarts.
+    let narrowed = |options: &str, min: i64, max: i64, start: i64| format!("DO $open_schema$ BEGIN\n  IF (SELECT last_value NOT BETWEEN {min} AND {max} FROM s.q) THEN\n    ALTER SEQUENCE s.q {options} RESTART WITH {start};\n  ELSE\n    ALTER SEQUENCE s.q {options};\n  END IF;\nEND $open_schema$;");
     assert_eq!(alter("", "INCREMENT BY 2"), ["ALTER SEQUENCE s.q INCREMENT BY 2;"]);
     assert_eq!(alter("INCREMENT BY 2 CACHE 5 CYCLE", ""), ["ALTER SEQUENCE s.q INCREMENT BY 1 CACHE 1 NO CYCLE;"]);
-    assert_eq!(alter("", "MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE"), ["ALTER SEQUENCE s.q MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE;"]);
+    assert_eq!(alter("", "MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE"), [narrowed("MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE", 5, 90, 7)]);
     assert_eq!(alter("MINVALUE 5 MAXVALUE 90", ""), ["ALTER SEQUENCE s.q NO MINVALUE NO MAXVALUE START WITH 1;"]);
     assert_eq!(alter("AS integer", "AS bigint"), ["ALTER SEQUENCE s.q AS bigint NO MAXVALUE;"]);
-    assert_eq!(alter("", "AS smallint"), ["ALTER SEQUENCE s.q AS smallint NO MAXVALUE;"]);
-    assert_eq!(alter("", "INCREMENT BY -1"), ["ALTER SEQUENCE s.q INCREMENT BY -1 NO MINVALUE NO MAXVALUE START WITH -1;"]);
+    assert_eq!(alter("", "AS smallint"), [narrowed("AS smallint NO MAXVALUE", 1, 32767, 1)]);
+    assert_eq!(alter("", "INCREMENT BY -1"), [narrowed("INCREMENT BY -1 NO MINVALUE NO MAXVALUE START WITH -1", i64::MIN, -1, -1)]);
     assert_eq!(alter("", "OWNED BY s.t.id"), ["ALTER SEQUENCE s.q OWNED BY s.t.id;"]);
     assert_eq!(alter("OWNED BY s.t.id", ""), ["ALTER SEQUENCE s.q OWNED BY NONE;"]);
     // The same sequence written out in full, as the database prints it: nothing to do.
@@ -956,6 +958,16 @@ fn what_depends_on_a_waiting_change_waits_too() {
     for id in ["column:s.t.x", "table:s.old", "function:s.f"] {
         assert!(why(id).starts_with("s.held still uses it"), "{id}: {}", why(id));
     }
+}
+
+/// A step that stays although its item waits does not count the item as applied.
+#[test]
+fn what_runs_of_a_waiting_change_belongs_to_no_item() {
+    let a = "CREATE TYPE public.m AS ENUM ('a');\nCREATE TABLE public.k (m public.m);";
+    let b = "CREATE TYPE public.m AS ENUM ('a', 'c');\nCREATE TABLE public.k (m public.m);\nCREATE TABLE nn.u (m public.m DEFAULT 'c');";
+    let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
+    assert!(ex.iter().any(|(id, _)| id == "table:nn.u"), "{ex:?}");
+    assert_eq!(find(&steps, "CREATE SCHEMA").item, None);
 }
 
 #[test]

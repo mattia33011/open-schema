@@ -384,7 +384,9 @@ fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
         return None;
     }
     let mut v = vec![];
-    if a.data_type != b.data_type {
+    // With another type Postgres moves a bound that equals the old type's limit: a stated one is written.
+    let retyped = a.data_type != b.data_type;
+    if retyped {
         let name = match b.data_type.as_str() {
             "int2" => "smallint",
             "int4" => "integer",
@@ -395,10 +397,10 @@ fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
     if a.increment != b.increment {
         v.push(format!("INCREMENT BY {}", b.increment));
     }
-    if a.min != b.min {
+    if a.min != b.min || (retyped && b.bounded.0) {
         v.push(if b.bounded.0 { format!("MINVALUE {}", b.min) } else { "NO MINVALUE".into() });
     }
-    if a.max != b.max {
+    if a.max != b.max || (retyped && b.bounded.1) {
         v.push(if b.bounded.1 { format!("MAXVALUE {}", b.max) } else { "NO MAXVALUE".into() });
     }
     if a.start != b.start {
@@ -414,6 +416,20 @@ fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
         v.push(format!("OWNED BY {}", b.owned_by.as_deref().unwrap_or("NONE")));
     }
     Some(v)
+}
+
+/// The `ALTER SEQUENCE` for narrower bounds: Postgres refuses it when the current value is outside
+/// them, so then the sequence restarts. `None` when the bounds do not narrow.
+fn restart_outside(q: &QName, old: &[&Opaque], new: &[&Opaque], alter: &str) -> Option<Step> {
+    let (a, b) = (sequence(old)?, sequence(new)?);
+    if b.min <= a.min && b.max >= a.max {
+        return None;
+    }
+    let name = quote_qname(q);
+    let (min, max, start) = (b.min, b.max, b.start);
+    let sql = format!("DO $open_schema$ BEGIN\n  IF (SELECT last_value NOT BETWEEN {min} AND {max} FROM {name}) THEN\n    {alter} RESTART WITH {start};\n  ELSE\n    {alter};\n  END IF;\nEND $open_schema$");
+    let step = st(sql, &key(q, Part::Object { object: "sequence".into() }));
+    Some(destructive(step, &crate::tr!("Se il valore attuale è fuori dai nuovi limiti, la sequenza riparte da {start}", "If the current value is outside the new bounds, the sequence restarts at {start}"), None))
 }
 
 /// Whether `name` is in `text` as a whole name, not as a part of a longer one.
@@ -447,6 +463,7 @@ fn type_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool
 /// What one item creates, changes or removes, as far as other items can depend on it.
 enum Thing {
     Relation(QName),
+    Type(QName),
     Column(QName, String),
     Function(QName),
 }
@@ -454,7 +471,7 @@ enum Thing {
 impl Thing {
     fn name(&self) -> String {
         match self {
-            Thing::Relation(q) | Thing::Function(q) => object_name(q),
+            Thing::Relation(q) | Thing::Function(q) | Thing::Type(q) => object_name(q),
             Thing::Column(q, c) => format!("{}.{c}", object_name(q)),
         }
     }
@@ -528,14 +545,14 @@ impl Refs {
         match t {
             Thing::Relation(q) => self.relations.contains(q),
             Thing::Column(q, c) => self.whole.contains(q) || (self.relations.contains(q) && (self.star || self.columns.contains(c))),
-            Thing::Function(_) => false,
+            Thing::Function(_) | Thing::Type(_) => false,
         }
     }
 }
 
 /// The items that make something `b` has and `a` lacks, or has in another form: a table, a column
-/// (new, or of another type), a view. With `functions`, also the functions that differ.
-fn differing(a: &Schema, b: &Schema, functions: bool) -> BTreeMap<String, Thing> {
+/// (new, or of another type), a view. With `routines`, also the functions and types that differ.
+fn differing(a: &Schema, b: &Schema, routines: bool) -> BTreeMap<String, Thing> {
     let mut out = BTreeMap::new();
     for (q, t) in &b.tables {
         let Some(old) = a.tables.get(q) else {
@@ -555,7 +572,8 @@ fn differing(a: &Schema, b: &Schema, functions: bool) -> BTreeMap<String, Thing>
         }
         let thing = match kind.as_str() {
             "view" => Thing::Relation(q.clone()),
-            "function" if functions => Thing::Function(q.clone()),
+            "function" if routines => Thing::Function(q.clone()),
+            "type" if routines => Thing::Type(q.clone()),
             _ => continue,
         };
         out.insert(key(q, Part::Object { object: kind.clone() }).id(), thing);
@@ -572,8 +590,23 @@ fn taken_away(from: &Schema, to: &Schema) -> BTreeMap<String, Thing> {
         Thing::Relation(q) => from.tables.contains_key(q) || ga.contains_key(&("view".to_string(), q.clone())),
         Thing::Function(q) => ga.contains_key(&("function".to_string(), q.clone())) && !gb.contains_key(&("function".to_string(), q.clone())),
         Thing::Column(..) => true,
+        Thing::Type(_) => false,
     });
     out
+}
+
+/// The text of the parameter defaults that use `value` of the enum `q`: a body is not checked when
+/// the function is created, a default is evaluated.
+fn default_uses(sql: &str, q: &QName, value: &str) -> bool {
+    let Some(NodeEnum::CreateFunctionStmt(f)) = pg_query::parse(sql, 0).ok().and_then(|r| r.protobuf.stmts.first()?.stmt.clone()?.node) else { return false };
+    let of_enum = |t: &TypeName| signature_type(t).is_some_and(|t| is_of_type(t.trim_start_matches("setof "), q));
+    f.parameters.iter().any(|p| {
+        let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return false };
+        let Some(default) = p.defexpr.as_ref().and_then(|d| d.node.as_ref()) else { return false };
+        let text = serde_json::to_string(default).unwrap_or_default();
+        let has = |word: &str| text.contains(&format!("\"sval\":{}", serde_json::Value::from(word)));
+        has(value) && (p.arg_type.as_ref().is_some_and(of_enum) || has(&q.name))
+    })
 }
 
 /// Postgres refuses to use an enum value in the transaction that adds it: the changes that do are
@@ -582,7 +615,7 @@ fn taken_away(from: &Schema, to: &Schema) -> BTreeMap<String, Thing> {
 fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName, String)], excluded: &mut Vec<(String, String)>) -> BTreeSet<QName> {
     let mut wait: BTreeMap<String, String> = BTreeMap::new();
     let mut enums = BTreeSet::new();
-    let steps: Vec<(&String, &str)> = [&ph.drop_parts, &ph.create_tables, &ph.alter_columns, &ph.add_constraints, &ph.indexes, &ph.fks, &ph.late_objects, &ph.drop_columns, &ph.drop_tables, &ph.drop_early_objects, &ph.drop_objects, &ph.props, &ph.outside]
+    let steps: Vec<(&String, &str)> = [&ph.early_objects, &ph.drop_parts, &ph.create_tables, &ph.alter_columns, &ph.add_constraints, &ph.indexes, &ph.fks, &ph.late_objects, &ph.drop_columns, &ph.drop_tables, &ph.drop_early_objects, &ph.drop_objects, &ph.props, &ph.outside]
         .into_iter()
         .flatten()
         .filter_map(|s| s.item.as_ref().map(|i| (i, s.sql.as_str())))
@@ -608,10 +641,16 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
         let name = quote_qname(q);
         let text = literal(value);
         for ((item, sql), r) in steps.iter().zip(&refs) {
-            if item.starts_with("function:") || !sql.contains(&text) {
+            // The statements that add the value are not uses of it.
+            if !sql.contains(&text) || sql.starts_with("ALTER TYPE ") {
                 continue;
             }
-            if mentions(sql, &name) || (!others.contains(*item) && !r.relations.is_disjoint(&carriers)) {
+            let uses = if item.starts_with("function:") {
+                default_uses(sql, q, value)
+            } else {
+                mentions(sql, &name) || (!others.contains(*item) && !r.relations.is_disjoint(&carriers))
+            };
+            if uses {
                 enums.insert(q.clone());
                 wait.insert((*item).clone(), crate::tr!("Usa il valore {} appena aggiunto all'enum {}: applicala dopo", "It uses the value {} just added to the enum {}: apply it afterwards", literal(value), object_name(q)));
             }
@@ -621,14 +660,19 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
         return enums;
     }
     // Follow the chain until nothing else depends on what waits.
-    let made = differing(from, to, false);
+    let made = differing(from, to, true);
     let gone = taken_away(from, to);
     let old = groups(from);
     loop {
         let mut more: BTreeMap<String, String> = BTreeMap::new();
         for (item, what) in wait.keys().filter_map(|i| made.get(i).map(|t| (i, t))) {
-            for ((other, _), r) in steps.iter().zip(&refs) {
-                if *other != item && !wait.contains_key(*other) && r.uses(what) {
+            for ((other, sql), r) in steps.iter().zip(&refs) {
+                let used = match what {
+                    Thing::Function(f) => calls(sql, f),
+                    Thing::Type(t) => mentions(sql, &quote_qname(t)) || (t.schema == "public" && mentions(sql, &quote_ident(&t.name))),
+                    _ => r.uses(what),
+                };
+                if *other != item && !wait.contains_key(*other) && used {
                     more.entry((*other).clone()).or_insert_with(|| crate::tr!("Dipende da {}, che va applicata dopo: applicala dopo", "It depends on {}, which has to wait: apply it afterwards", what.name()));
                 }
             }
@@ -658,6 +702,15 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
     }
     for phase in [&mut ph.drop_fks, &mut ph.drop_objects, &mut ph.drop_parts, &mut ph.create_tables, &mut ph.alter_columns, &mut ph.add_constraints, &mut ph.indexes, &mut ph.fks, &mut ph.late_objects, &mut ph.drop_columns, &mut ph.drop_tables, &mut ph.drop_early_objects, &mut ph.props, &mut ph.validate, &mut ph.outside] {
         phase.retain(|s| !s.item.as_ref().is_some_and(|i| wait.contains_key(i)));
+    }
+    let waits = |s: &Step| s.item.as_ref().is_some_and(|i| wait.contains_key(i));
+    // A rename and a schema a new table needs are run all the same: they belong to no item, or the
+    // baseline would record the waiting change as applied.
+    ph.early_objects.retain(|s| !waits(s) || s.sql.starts_with("CREATE SCHEMA IF NOT EXISTS"));
+    for s in ph.renames.iter_mut().chain(&mut ph.early_objects) {
+        if waits(s) {
+            s.item = None;
+        }
     }
     excluded.extend(wait);
     enums
@@ -1045,7 +1098,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                     let owner = options.iter().any(|o| o.starts_with("OWNED BY"));
                     let into = if owner { &mut ph.late_objects } else { &mut ph.early_objects };
                     if !options.is_empty() {
-                        into.push(st(format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" ")), &k));
+                        let alter = format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" "));
+                        into.push(restart_outside(&kq.1, stmts, new, &alter).unwrap_or_else(|| st(alter, &k)));
                     }
                     manual.insert(kq.clone());
                     continue;
@@ -1091,11 +1145,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         let into = if EARLY.contains(&kind.as_str()) && kind != "function" && !gb.contains_key(&(kind.clone(), q.clone())) { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
         for (sql, destr) in d {
-            let mut s = st(sql, &k);
-            if recreated.contains(&(kind.clone(), q.clone())) {
-                s.note = Some(crate::lang::pick("La funzione viene eliminata e creata di nuovo: perde i permessi e il proprietario", "The function is dropped and created again: it loses its privileges and owner").into());
-            }
-            into.push(if destr || removed { destructive(s, crate::lang::pick("Elimina l'oggetto", "Drops the object"), None) } else { s });
+            let s = st(sql, &k);
+            into.push(if recreated.contains(&(kind.clone(), q.clone())) {
+                destructive(s, crate::lang::pick("La funzione viene eliminata e creata di nuovo: perde i permessi e il proprietario", "The function is dropped and created again: it loses its privileges and owner"), None)
+            } else if destr || removed {
+                destructive(s, crate::lang::pick("Elimina l'oggetto", "Drops the object"), None)
+            } else {
+                s
+            });
         }
     }
     let vcreate = views_order(&gb);

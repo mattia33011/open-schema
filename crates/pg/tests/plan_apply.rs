@@ -296,6 +296,47 @@ fn owned_by_a_column_that_waits() {
 }
 
 #[test]
+fn a_function_created_again_asks_to_confirm_the_lost_privileges() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = |a: &str| format!("CREATE OR REPLACE FUNCTION public.f({a} int) RETURNS int LANGUAGE sql SECURITY DEFINER AS 'select 1';");
+    let p = apply(&pg, "priv", &format!("{} REVOKE EXECUTE ON FUNCTION public.f(int) FROM PUBLIC;", f("a")), &f("b"));
+    assert!(p.steps.iter().any(|s| s.sql.starts_with("DROP FUNCTION") && s.destructive), "{:?}", p.steps);
+}
+
+#[test]
+fn a_sequence_that_changes_type_keeps_its_stated_limit() {
+    let Some(pg) = Pg::start(None) else { return };
+    apply(&pg, "widen", "CREATE SEQUENCE public.s AS integer;", "CREATE SEQUENCE public.s AS bigint MAXVALUE 2147483647;");
+    for db in ["widen", "widen_migrate"] {
+        assert_eq!(pg.value(db, "SELECT max_value FROM pg_sequences WHERE sequencename = 's'"), "2147483647", "{db}");
+    }
+}
+
+#[test]
+fn a_sequence_value_outside_the_new_limits_restarts() {
+    let Some(pg) = Pg::start(None) else { return };
+    let last = "SELECT last_value FROM public.s";
+    apply(&pg, "low", "CREATE SEQUENCE public.s;", "CREATE SEQUENCE public.s MINVALUE 5 START WITH 7;");
+    apply(&pg, "down", "CREATE SEQUENCE public.s;", "CREATE SEQUENCE public.s INCREMENT BY -1;");
+    // A value inside the new limits stays.
+    apply_with_data(&pg, "kept", "CREATE SEQUENCE public.s;", "SELECT setval('public.s', 40);", "CREATE SEQUENCE public.s MINVALUE 5 MAXVALUE 90 START WITH 7;");
+    for (db, want) in [("low", "7"), ("low_migrate", "7"), ("down", "-1"), ("down_migrate", "-1"), ("kept", "40"), ("kept_migrate", "40")] {
+        assert_eq!(pg.value(db, last), want, "{db}");
+    }
+}
+
+#[test]
+fn what_is_evaluated_at_creation_waits_for_the_new_value() {
+    let Some(pg) = Pg::start(None) else { return };
+    let e = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m);");
+    let new = "CREATE FUNCTION public.g(x public.m DEFAULT 'c'::public.m) RETURNS int LANGUAGE sql AS 'select 1';
+        CREATE DOMAIN public.d AS public.m DEFAULT 'c'::public.m;
+        CREATE TABLE public.u (n int DEFAULT public.g(), x public.d);";
+    let left = apply_twice(&pg, "made", &e("'a'"), &e("'a', 'c'"), &format!("{} {new}", e("'a', 'c'")));
+    assert_eq!(left, ["function:public.g", "table:public.u", "type:public.d"]);
+}
+
+#[test]
 fn renamed_table_with_triggers() {
     let Some(pg) = Pg::start(None) else { return };
     let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin new.n := new.n + 1; return new; end';";

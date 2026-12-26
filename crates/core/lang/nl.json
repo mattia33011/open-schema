@@ -427,5 +427,6 @@
  "{}: the change would produce SQL that does not read back the same; rejected": "{}: de wijziging zou SQL opleveren die niet hetzelfde wordt teruggelezen; geweigerd",
  "{}: {CONFIG_FILE} not found": "{}: {CONFIG_FILE} niet gevonden",
  "{}: {} tables, {} KB": "{}: {} tabellen, {} KB",
- "{}:{}: no answer within 15 s": "{}:{}: geen antwoord binnen 15 s"
+ "{}:{}: no answer within 15 s": "{}:{}: geen antwoord binnen 15 s",
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Als de huidige waarde buiten de nieuwe grenzen valt, start de reeks opnieuw bij {start}"
 }
