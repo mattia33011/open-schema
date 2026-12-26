@@ -9,6 +9,24 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  macos:
+    name: Rust (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.90"
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # The same checks as the other systems in ci.yml.
+      - run: cargo clippy --workspace --all-targets --keep-going -- -D warnings
+      - name: Tests (no Docker on macOS)
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --no-fail-fast
+        env:
+          OPEN_SCHEMA_SKIP_DOCKER: "1"
+
   fuzz:
     name: Fuzz ${{ matrix.target }}
     strategy:
