@@ -8,7 +8,7 @@ use open_schema_core::model::{Schema, Severity};
 use open_schema_core::project::Project;
 use open_schema_pg::connect::{connect, Conn};
 use open_schema_pg::introspect::introspect;
-use open_schema_pg::secret::{Keyring, Secrets};
+use open_schema_db::secret::{Keyring, Secrets};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command, Stdio};

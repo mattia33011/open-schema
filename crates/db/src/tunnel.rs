@@ -124,7 +124,7 @@ mod tests {
     use open_schema_core::datasource::SshTunnel;
 
     fn ds(host: &str, ssh: SshTunnel) -> Datasource {
-        let mut d = crate::secret::tests::sample("x");
+        let mut d = crate::secret::sample("x");
         d.host = host.into();
         d.ssh = Some(ssh);
         d

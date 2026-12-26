@@ -133,8 +133,34 @@ impl Secrets<'_> {
     }
 }
 
+/// A datasource for tests, also of other crates: not part of normal builds.
+#[cfg(any(test, feature = "test-support"))]
+pub fn sample(id: &str) -> Datasource {
+    Datasource {
+        id: id.into(),
+        name: String::new(),
+        dialect: "postgres".into(),
+        host: "db.example".into(),
+        port: 5432,
+        database: "shop".into(),
+        user: "app".into(),
+        ssl: Default::default(),
+        ssl_root_cert: None,
+        keyring: false,
+        ssh: None,
+        read_only: false,
+        ai_access: false,
+        role_map: std::collections::BTreeMap::new(),
+        ignore_owner: false,
+        ignore_grants: false,
+        include: vec![],
+        exclude: vec![],
+        scope: vec![],
+    }
+}
+
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::Mutex;
@@ -163,30 +189,6 @@ pub(crate) mod tests {
         let mut d = sample("shop-dev");
         d.keyring = keyring;
         d
-    }
-
-    pub fn sample(id: &str) -> Datasource {
-        Datasource {
-            id: id.into(),
-            name: String::new(),
-            dialect: "postgres".into(),
-            host: "db.example".into(),
-            port: 5432,
-            database: "shop".into(),
-            user: "app".into(),
-            ssl: Default::default(),
-            ssl_root_cert: None,
-            keyring: false,
-            ssh: None,
-            read_only: false,
-            ai_access: false,
-            role_map: BTreeMap::new(),
-            ignore_owner: false,
-            ignore_grants: false,
-            include: vec![],
-            exclude: vec![],
-            scope: vec![],
-        }
     }
 
     fn pgpass_file(dir: &Path, text: &str, mode: u32) -> PathBuf {

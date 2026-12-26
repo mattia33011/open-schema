@@ -3158,6 +3158,7 @@ dependencies = [
  "notify",
  "open-schema-cli",
  "open-schema-core",
+ "open-schema-db",
  "open-schema-pg",
  "portable-pty",
  "serde",
@@ -3176,6 +3177,7 @@ name = "open-schema-cli"
 version = "0.1.4"
 dependencies = [
  "open-schema-core",
+ "open-schema-db",
  "open-schema-pg",
  "rmcp",
  "schemars 1.2.3",
@@ -3205,12 +3207,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "open-schema-pg"
+name = "open-schema-db"
 version = "0.1.4"
 dependencies = [
  "keyring",
+ "open-schema-core",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "open-schema-pg"
+version = "0.1.4"
+dependencies = [
  "native-tls",
  "open-schema-core",
+ "open-schema-db",
  "postgres-native-tls",
  "serde",
  "serde_json",

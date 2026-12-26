@@ -13,7 +13,7 @@ use open_schema_core::session::{ApplyResult, Op};
 use open_schema_pg::apply::{log, Outcome};
 use open_schema_pg::connect::{test, Conn, TestReport};
 use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, uncommitted, Compared};
-use open_schema_pg::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
+use open_schema_db::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;

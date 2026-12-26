@@ -1,9 +1,9 @@
 //! Connecting to a Postgres datasource (SPEC §5.1): SSL modes as in libpq, optional SSH tunnel,
 //! password from [`Secrets`]. Every error leaving this module is redacted.
 
-use crate::secret::{redact, Password, Secrets};
-use crate::tunnel::{Endpoint, Tunnel};
 use open_schema_core::datasource::{Datasource, SslMode};
+use open_schema_db::secret::{redact, Password, Secrets};
+use open_schema_db::tunnel::{Endpoint, Tunnel};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -238,7 +238,7 @@ mod tests {
 
     #[test]
     fn ssl_modes_follow_libpq() {
-        let mut d = crate::secret::tests::sample("x");
+        let mut d = open_schema_db::secret::sample("x");
         d.ssl = SslMode::Disable;
         assert!(tls_connector(&d).unwrap().is_none());
         for m in [SslMode::Prefer, SslMode::Require, SslMode::VerifyCa, SslMode::VerifyFull] {
@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn protected_environments_warn_below_require() {
-        let mut d = crate::secret::tests::sample("x");
+        let mut d = open_schema_db::secret::sample("x");
         for (m, warn) in [(SslMode::Disable, true), (SslMode::Prefer, true), (SslMode::Require, false), (SslMode::VerifyFull, false)] {
             d.ssl = m;
             assert_eq!(ssl_warning(&d, true).is_some(), warn, "{m:?}");
