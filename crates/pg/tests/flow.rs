@@ -19,7 +19,7 @@ use open_schema_pg::apply::Outcome;
 use open_schema_pg::connect::test as test_connection;
 use open_schema_pg::connect::Conn;
 use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared};
-use open_schema_pg::secret::{Keyring, Secrets};
+use open_schema_db::secret::{Keyring, Secrets};
 use std::path::Path;
 
 struct NoKeyring;

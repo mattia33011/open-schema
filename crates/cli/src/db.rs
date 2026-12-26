@@ -11,7 +11,7 @@ use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
 use open_schema_pg::apply::log;
 use open_schema_pg::flow::{build_plan, by_env, finish_sync, run_apply, run_compare, uncommitted, Compared};
-use open_schema_pg::secret::{pgpass_path, OsKeyring, Secrets};
+use open_schema_db::secret::{pgpass_path, OsKeyring, Secrets};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
 

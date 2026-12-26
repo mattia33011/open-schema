@@ -1,0 +1,17 @@
+[package]
+name = "open-schema-db"
+version = "0.1.4"
+description = "open-schema datasources, for any database: secrets and SSH tunnel"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+open-schema-core = { path = "../core" }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "time"] }
+keyring = "4.2.0"
+tempfile = "3"
+
+[features]
+# Test helpers for the tests of other crates: enable it only in their dev-dependencies.
+test-support = []

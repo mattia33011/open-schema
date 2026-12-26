@@ -9,7 +9,7 @@ use open_schema_core::git;
 use open_schema_core::model::Schema;
 use open_schema_core::project::Project;
 use open_schema_pg::flow::{by_env, options, run_compare};
-use open_schema_pg::secret::{pgpass_path, OsKeyring, Secrets};
+use open_schema_db::secret::{pgpass_path, OsKeyring, Secrets};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 

@@ -4,11 +4,11 @@
 use crate::apply::{self, Outcome};
 use crate::connect::{connect, ssl_warning, Conn};
 use crate::introspect::{introspect, schema_names};
-use crate::secret::Secrets;
 use open_schema_core::compare::baseline::{self, Meta};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, Targets};
+use open_schema_db::secret::Secrets;
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -70,7 +70,7 @@ pub fn options<'a>(project: &Project, t: &'a Target) -> Result<CompareOptions<'a
 /// Uncommitted changes to the Schema SQL, diagrams or settings (`git status`); empty outside Git.
 pub fn uncommitted(root: &Path) -> Vec<String> {
     let mut cmd = std::process::Command::new("git");
-    for v in crate::secret::secret_vars() {
+    for v in open_schema_db::secret::secret_vars() {
         cmd.env_remove(v);
     }
     let out = cmd.arg("-C").arg(root).args(["status", "--porcelain", "--", "schema", "diagrams", "open-schema.yaml"]).output();

@@ -336,8 +336,8 @@ impl Server {
         if !target.ds.ai_access {
             return Err(open_schema_core::tr!("Il datasource dell'ambiente {env} non consente l'accesso agli agent (ai_access: false). Solo l'utente può abilitarlo.", "The datasource of the environment {env} does not allow access to agents (ai_access: false). Only the user can enable it."));
         }
-        let keyring = open_schema_pg::secret::OsKeyring;
-        let secrets = open_schema_pg::secret::Secrets { keyring: &keyring, pgpass: open_schema_pg::secret::pgpass_path(&vars), env: &vars };
+        let keyring = open_schema_db::secret::OsKeyring;
+        let secrets = open_schema_db::secret::Secrets { keyring: &keyring, pgpass: open_schema_db::secret::pgpass_path(&vars), env: &vars };
         let (conn, c) = open_schema_pg::flow::run_compare(&project, target, &secrets).await?;
         Ok((project, conn, c))
     }

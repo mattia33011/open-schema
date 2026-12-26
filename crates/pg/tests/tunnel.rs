@@ -8,7 +8,7 @@ mod common;
 use common::Pg;
 use open_schema_core::datasource::SshTunnel;
 use open_schema_pg::connect::connect;
-use open_schema_pg::secret::{Keyring, Secrets};
+use open_schema_db::secret::{Keyring, Secrets};
 use std::os::unix::fs::PermissionsExt;
 
 const FAKE_SSH: &str = r#"#!/usr/bin/env python3
