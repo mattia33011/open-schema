@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import { NAMES, say, speak, untranslated } from './languages';
 import type { CompareChange, ProjectView, ReviewItem, Table } from '../src/api/bindings';
@@ -46,8 +47,8 @@ async function italian(page: Page): Promise<string[]> {
   return texts.filter((t) => !Object.values(NAMES).includes(t) && ITALIAN.test(t));
 }
 
-async function boot(page: Page) {
-  await page.addInitScript((state) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = state; }, STATE);
+async function boot(page: Page, extra = {}) {
+  await page.addInitScript((state) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = state; }, { ...STATE, ...extra });
   await page.goto('/');
 }
 const languages = (page: Page) => page.evaluate(() => (window as unknown as { __OPEN_SCHEMA_E2E__: { calls: { cmd: string; args: { lang?: string } }[] } }).__OPEN_SCHEMA_E2E__.calls.filter((c) => c.cmd === 'set_language').map((c) => c.args.lang));
@@ -116,6 +117,29 @@ test('the language is chosen in the app, and remembered', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Synchronize', exact: true })).toBeVisible();
   expect(await italian(page)).toEqual([]);
   expect(await languages(page)).toEqual(['de', 'en']);
+});
+
+test('what is new is shown before an update, in the language of the user', async ({ context }) => {
+  const notes = Object.fromEntries(Object.keys(NAMES).map((l) => [l, readFileSync(new URL(`../../docs/release-notes${l === 'en' ? '' : `.${l}`}.md`, import.meta.url), 'utf8')]));
+  for (const l of Object.keys(NAMES)) {
+    const p = await context.newPage();
+    await speak(p, l);
+    await boot(p, { update: { version: '0.2.0', notes } });
+    await p.getByRole('button', { name: say(l, 'Aggiorna…', 'Update…') }).click();
+    const region = p.getByRole('region', { name: say(l, 'Novità', "What's new") });
+    await expect(region).toHaveAttribute('lang', l);
+    await expect(region.getByRole('listitem')).toHaveText(notes[l].split('\n').filter((x) => x.startsWith('- ')).map((x) => x.slice(2).replace(/[`]|\*\*/g, '')));
+    await expect(p.getByRole('button', { name: say(l, 'Aggiorna e riavvia', 'Update and restart') })).toBeInViewport();
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/${l}.png` });
+    await p.close();
+  }
+});
+
+test('notes that are not translated are shown in English', async ({ page }) => {
+  await speak(page, 'fr');
+  await boot(page, { update: { version: '0.2.0', notes: { en: '- Only English' } } });
+  await page.getByRole('button', { name: say('fr', 'Aggiorna…', 'Update…') }).click();
+  await expect(page.locator('.upd-notes[lang=en]')).toHaveText('Only English');
 });
 
 for (const lang of ['es', 'fr', 'de', 'nl']) {

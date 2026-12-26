@@ -753,7 +753,7 @@ test('the version is in the status bar; asked by hand, the check says there is n
 });
 
 test('a new version is announced at start, can wait, and installs with its progress', async ({ page }) => {
-  await boot(page, { update: { version: '0.2.0', notes: '- Novità di prova' }, installError: 'Aggiornamento non installato: firma non valida' });
+  await boot(page, { update: { version: '0.2.0', notes: { en: '- Test news', it: 'Prima riga.\n\n- Novità di prova con `codice`\n- **Seconda**' } }, installError: 'Aggiornamento non installato: firma non valida' });
   const toast = page.locator('.upd-toast');
   await expect(toast).toContainText('È disponibile la versione 0.2.0');
   await toast.getByRole('button', { name: 'Più tardi' }).click();
@@ -761,7 +761,9 @@ test('a new version is announced at start, can wait, and installs with its progr
   await openProject(page);
   await page.getByRole('button', { name: 'Aggiorna alla 0.2.0' }).click();
   const dialog = page.getByRole('dialog');
-  await expect(dialog).toContainText('Novità di prova');
+  const notes = dialog.getByRole('region', { name: 'Novità' });
+  await expect(notes.getByRole('listitem')).toHaveText(['Novità di prova con codice', 'Seconda']);
+  await expect(notes.locator('code')).toHaveText('codice');
   await dialog.getByRole('button', { name: 'Aggiorna e riavvia' }).click();
   await expect(dialog).toContainText('Scaricamento: 5,0 di 10,0 MB');
   await page.keyboard.press('Escape'); // it goes on: not closed by mistake

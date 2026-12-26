@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUpCircle, X } from 'lucide-react';
 import { core, errorText, type UpdateInfo } from '../api/core';
-import { progressText } from '../lib/update';
+import { progressText, releaseNotes, type Piece } from '../lib/update';
 import { Dialog } from './ui';
-import { tr } from '../lib/lang';
+import { tr, useLang } from '../lib/lang';
 
 export const RELEASES = 'https://github.com/mattia33011/open-schema/releases/latest';
+const line = (pieces: Piece[]) => pieces.map(({ text, as: Tag }, i) => (Tag ? <Tag key={i}>{text}</Tag> : text));
 type State = { step: 'checking' | 'none' | 'found' } | { step: 'installing'; text: string; share?: number } | { step: 'error'; text: string };
 
 /** The app's version and its updates: a silent check at start, one on request, the installation. */
@@ -39,6 +40,8 @@ export function useUpdate({ running }: { /** A terminal or an agent is open: it 
       await core.updateInstall((p) => setState({ step: 'installing', ...progressText(p) }));
     } catch (e) { setState({ step: 'error', text: errorText(e) }); }
   };
+  const l = useLang();
+  const notes = found && releaseNotes(found, l);
   const busy = state?.step === 'installing';
   const close = useCallback(() => { if (!busy) setState(undefined); }, [busy]);
 
@@ -70,7 +73,11 @@ export function useUpdate({ running }: { /** A terminal or an agent is open: it 
             {state.step === 'none' && <p role="status">{tr('Hai l\'ultima versione: ', 'You have the latest version: ')}{version}.</p>}
             {state.step === 'found' && found && <>
               <p><b>open-schema {found.version}</b> <span className="muted">{tr('· ora hai la ', '· you now have ')}{version}</span></p>
-              {found.notes && <div className="upd-notes">{found.notes}</div>}
+              {notes && (
+                <div className="upd-notes" role="region" aria-label={tr('Novità', 'What\'s new')} lang={notes.lang} tabIndex={0}>
+                  {notes.blocks.map((b, i) => ('items' in b ? <ul key={i}>{b.items.map((x, j) => <li key={j}>{line(x)}</li>)}</ul> : <p key={i}>{line(b.text)}</p>))}
+                </div>
+              )}
               <p className="muted">{tr('Il Progetto viene salvato e l\'app si riavvia.', 'The Project is saved and the app restarts.')}{running && tr(' Terminali e agenti aperti vengono chiusi.', ' Open terminals and agents are closed.')}</p>
             </>}
             {state.step === 'installing' && <>

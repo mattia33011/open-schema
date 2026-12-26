@@ -276,11 +276,12 @@ Le fixture in `fixtures/` (uno schema sintetico `shop`, Pagila, AdventureWorks) 
 perché siano canoniche e applicate a un PostgreSQL 18 vuoto in Docker. `examples/` contiene tre piccoli Progetti
 (`library`, `clinic`, `school`) da aprire nell'app; anche questi vengono controllati perché siano canonici.
 
-<!-- Releasing @5357c116d7 -->
+<!-- Releasing @aba7dd1244 -->
 ## Rilasciare una versione
 
 Imposta la versione in `app/src-tauri/tauri.conf.json`, `app/package.json` e nei crate, scrivi
-`docs/release-notes.md`, invia il tag `v<versione>`. Il workflow *Release* crea gli installer e il manifesto degli
+`docs/release-notes.md` e le sue traduzioni (`release-notes.it.md`, …: l'app le mostra prima di un aggiornamento, un
+test controlla che abbiano le stesse voci), invia il tag `v<versione>`. Il workflow *Release* crea gli installer e il manifesto degli
 aggiornamenti in una bozza, da controllare e pubblicare a mano: da quel momento le app installate la vedono. Servono
 i segreti `TAURI_SIGNING_PRIVATE_KEY` e `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; senza quella chiave le app installate
 non si possono più aggiornare, quindi conservane una copia.

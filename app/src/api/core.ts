@@ -35,7 +35,7 @@ export interface StepOutcome { sql: string; item: string | null; status: Status;
 export interface Outcome { steps: StepOutcome[]; ok: boolean; ms: number }
 export interface ApplyView { outcome: Outcome; log: string }
 /** src-tauri/src/update.rs (not generated). */
-export interface UpdateInfo { version: string; notes: string | null }
+export interface UpdateInfo { version: string; /** What is new, by language code. */ notes: Record<string, string> }
 export interface UpdateProgress { done: number; total: number | null; installing: boolean }
 export type TermEvent = { kind: 'data'; data: string } | { kind: 'exit' };
 

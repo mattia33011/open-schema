@@ -7,7 +7,7 @@ import type { AgentsStatus, ApplyView, CloneScan, CompareView, DatasourcesView, 
 export interface E2EState {
   view: ProjectView;
   calls: { cmd: string; args: unknown }[];
-  update?: { version: string; notes: string | null };
+  update?: { version: string; notes: Record<string, string> };
   updateError?: string;
   installError?: string;
   pick?: string | null;

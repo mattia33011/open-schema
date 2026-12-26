@@ -320,7 +320,8 @@ checked to be canonical too.
 ## Releasing
 
 Set the version in `app/src-tauri/tauri.conf.json`, `app/package.json` and the crates, write
-`docs/release-notes.md`, push the tag `v<version>`. The *Release* workflow builds the installers and the
+`docs/release-notes.md` and its translations (`release-notes.it.md`, …: the app shows them before an update, a
+test checks that they have the same items), push the tag `v<version>`. The *Release* workflow builds the installers and the
 update manifest into a draft release, to check and publish by hand: the installed apps see it from then on.
 It needs the secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`; without that
 key the installed apps can no longer be updated, so keep a copy of it.

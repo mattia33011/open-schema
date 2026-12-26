@@ -1,12 +1,7 @@
-The interface now speaks six languages: English, Italian, Spanish, French, German and Dutch.
+Before an update, the app now shows what is new in your language.
 
-- It starts in English, whatever the language of the system. Choose yours on the start screen, or in "…" → Language: the choice is kept, and the `open-schema` command follows it. If you used it in Italian without choosing it, choose Italian once.
-- The exported documentation is in the language of who exports it.
-- An index may have the same name as a foreign key or a check, as in PostgreSQL.
-- A type with modifiers that PostgreSQL refuses, such as `int8(3)`, no longer gives a file that cannot be read back.
-- A rare line break pasted into the name or the notes of a diagram no longer becomes a space when saved.
-- The legend stays inside the "Show in the tables" menu (#1).
-- On a small window the start screen is no longer cut on the right.
-- macOS and Linux: install and update with the command below. There are no more `.dmg`, `.deb` and `.rpm` files; if you installed one of those, run the command once.
+- The list follows the language chosen in the app: English, Italian, Spanish, French, German or Dutch.
+- It is laid out as a list you can scroll, no longer as plain text.
+- In an exported page, a link clicked while the page is still scrolling is no longer ignored.
 
 Early development: keep your Project in Git.
