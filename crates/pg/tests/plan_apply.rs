@@ -19,10 +19,15 @@ fn sch(sql: &str) -> Schema {
 /// selected. A second database gets the files `open-schema migrate` writes for the same change, one
 /// transaction per file as Flyway runs them (versioned first, then the repeatable ones).
 fn apply(pg: &Pg, name: &str, db: &str, project: &str) -> Plan {
+    apply_with_data(pg, name, db, "", project)
+}
+
+/// As [`apply`], with rows or other state in the database that are not part of its schema.
+fn apply_with_data(pg: &Pg, name: &str, db: &str, data: &str, project: &str) -> Plan {
     let migrated = format!("{name}_migrate");
     for d in [name, &migrated] {
         pg.psql("postgres", &format!("CREATE DATABASE {d}")).unwrap();
-        pg.psql(d, db).unwrap();
+        pg.psql(d, &format!("{db}\n{data}")).unwrap();
     }
     let ds = pg.datasource("d1", name);
     let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
@@ -67,5 +72,27 @@ fn function_with_a_new_return_type_or_parameter_name() {
     // Used by a column default: left to the user, the rest still applies.
     let t = "CREATE TABLE public.t (id int DEFAULT public.f(1), n int);";
     let out = apply(&pg, "used", &format!("{base} CREATE TABLE public.t (id int DEFAULT public.f(1));"), &format!("CREATE OR REPLACE FUNCTION public.f(b int) RETURNS int LANGUAGE sql AS 'select 1'; {t}"));
+    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+}
+
+#[test]
+fn enum_and_sequence_in_use() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = "CREATE TABLE public.t (id int PRIMARY KEY, m public.mood);";
+    let labels = "SELECT string_agg(enumlabel, ',' ORDER BY enumsortorder) FROM pg_enum";
+    apply(&pg, "en", &format!("CREATE TYPE public.mood AS ENUM ('a', 'b'); {t}"), &format!("CREATE TYPE public.mood AS ENUM ('z', 'a', 'm', 'b', 'c'); {t}"));
+    for db in ["en", "en_migrate"] {
+        assert_eq!(pg.value(db, labels), "z,a,m,b,c", "{db}");
+    }
+    let t = "CREATE TABLE public.t (id int PRIMARY KEY DEFAULT nextval('public.s'), n int);";
+    apply_with_data(&pg, "seq", &format!("CREATE SEQUENCE public.s; {t}"), "INSERT INTO public.t (n) VALUES (1), (2);", &format!("CREATE SEQUENCE public.s INCREMENT BY 2; {t}"));
+    for db in ["seq", "seq_migrate"] {
+        assert_eq!(pg.value(db, "SELECT last_value FROM public.s"), "2", "{db}");
+        assert_eq!(pg.value(db, "SELECT nextval('public.s')"), "4", "{db}");
+    }
+    // A default with the new value: the value is added now, the default at the next apply.
+    let old = "CREATE TYPE public.mood AS ENUM ('a'); CREATE TABLE public.t (m public.mood);";
+    let new = "CREATE TYPE public.mood AS ENUM ('a', 'c'); CREATE TABLE public.t (m public.mood DEFAULT 'c');";
+    let out = apply(&pg, "used", old, new);
     assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
 }

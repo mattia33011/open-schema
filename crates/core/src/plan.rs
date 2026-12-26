@@ -14,6 +14,7 @@ use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
 use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
+use pg_query::protobuf::Node;
 use pg_query::NodeEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -270,6 +271,206 @@ fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> 
         !matches!(o.kind.as_str(), "function" | "grant") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
     });
     in_tables || in_objects
+}
+
+/// The single `CREATE` statement of a type or a sequence.
+fn created(stmts: &[&Opaque]) -> Option<NodeEnum> {
+    let [o] = stmts else { return None };
+    pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node
+}
+
+fn text_of(n: &Node) -> Option<&str> {
+    match &n.node {
+        Some(NodeEnum::String(s)) => Some(&s.sval),
+        _ => None,
+    }
+}
+
+/// The `ALTER TYPE … ADD VALUE` statements from one enum to another, with the values added; `None`
+/// when they are not both enums, or values are removed or change order.
+fn add_values(q: &QName, old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<(String, String)>> {
+    let labels = |v: &[&Opaque]| match created(v)? {
+        NodeEnum::CreateEnumStmt(e) => e.vals.iter().map(|n| text_of(n).map(String::from)).collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let (old, new) = (labels(old)?, labels(new)?);
+    let mut rest = new.iter();
+    if !old.iter().all(|x| rest.any(|y| y == x)) {
+        return None;
+    }
+    let mut done = 0; // old values already behind
+    let mut out = vec![];
+    for (i, v) in new.iter().enumerate() {
+        if old.get(done) == Some(v) {
+            done += 1;
+            continue;
+        }
+        let place = match (old.get(done), i.checked_sub(1)) {
+            (None, _) => String::new(),
+            (Some(_), Some(prev)) => format!(" AFTER {}", literal(&new[prev])),
+            (Some(next), None) => format!(" BEFORE {}", literal(next)),
+        };
+        out.push((format!("ALTER TYPE {} ADD VALUE {}{place}", quote_qname(q), literal(v)), v.clone()));
+    }
+    Some(out)
+}
+
+/// What a `CREATE SEQUENCE` states, with the defaults written out.
+struct Sequence {
+    persistence: String,
+    data_type: String,
+    increment: i128,
+    min: i128,
+    max: i128,
+    start: i128,
+    cache: i128,
+    cycle: bool,
+    owned_by: Option<String>,
+    /// `MINVALUE` and `MAXVALUE` written, not the default ones.
+    bounded: (bool, bool),
+}
+
+fn sequence(stmts: &[&Opaque]) -> Option<Sequence> {
+    let NodeEnum::CreateSeqStmt(s) = created(stmts)? else { return None };
+    let (mut data_type, mut increment, mut min, mut max, mut start, mut cache, mut cycle, mut owned_by) = ("int8".to_string(), 1, None, None, None, 1, false, None);
+    let number = |n: Option<&NodeEnum>| match n {
+        Some(NodeEnum::Integer(i)) => Some(i128::from(i.ival)),
+        Some(NodeEnum::Float(f)) => f.fval.parse().ok(),
+        _ => None,
+    };
+    for o in &s.options {
+        let Some(NodeEnum::DefElem(d)) = &o.node else { return None };
+        let arg = d.arg.as_ref().and_then(|a| a.node.as_ref());
+        match d.defname.as_str() {
+            "as" => match arg {
+                Some(NodeEnum::TypeName(t)) => data_type = signature_type(t)?,
+                _ => return None,
+            },
+            "increment" => increment = number(arg)?,
+            "minvalue" => min = number(arg),
+            "maxvalue" => max = number(arg),
+            "start" => start = Some(number(arg)?),
+            "cache" => cache = number(arg)?,
+            "cycle" => cycle = matches!(arg, Some(NodeEnum::Boolean(b)) if b.boolval),
+            "owned_by" => match arg {
+                Some(NodeEnum::List(l)) => {
+                    let names = l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?;
+                    owned_by = (names != ["none"]).then(|| names.iter().map(|n| quote_ident(n)).collect::<Vec<_>>().join("."));
+                }
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    let (low, high) = match data_type.as_str() {
+        "int2" => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        "int4" => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        _ => (i128::from(i64::MIN), i128::from(i64::MAX)),
+    };
+    let up = increment > 0;
+    let (dmin, dmax) = if up { (1, high) } else { (low, -1) };
+    let bounded = (min.is_some_and(|x| x != dmin), max.is_some_and(|x| x != dmax));
+    let (min, max) = (min.unwrap_or(dmin), max.unwrap_or(dmax));
+    let persistence = s.sequence.map(|r| r.relpersistence).unwrap_or_default();
+    Some(Sequence { persistence, data_type, increment, min, max, start: start.unwrap_or(if up { min } else { max }), cache, cycle, owned_by, bounded })
+}
+
+/// The options of the `ALTER SEQUENCE` from one sequence to another: the current value stays.
+/// `None` when it cannot be altered.
+fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
+    let (a, b) = (sequence(old)?, sequence(new)?);
+    if a.persistence != b.persistence {
+        return None;
+    }
+    let mut v = vec![];
+    if a.data_type != b.data_type {
+        let name = match b.data_type.as_str() {
+            "int2" => "smallint",
+            "int4" => "integer",
+            _ => "bigint",
+        };
+        v.push(format!("AS {name}"));
+    }
+    if a.increment != b.increment {
+        v.push(format!("INCREMENT BY {}", b.increment));
+    }
+    if a.min != b.min {
+        v.push(if b.bounded.0 { format!("MINVALUE {}", b.min) } else { "NO MINVALUE".into() });
+    }
+    if a.max != b.max {
+        v.push(if b.bounded.1 { format!("MAXVALUE {}", b.max) } else { "NO MAXVALUE".into() });
+    }
+    if a.start != b.start {
+        v.push(format!("START WITH {}", b.start));
+    }
+    if a.cache != b.cache {
+        v.push(format!("CACHE {}", b.cache));
+    }
+    if a.cycle != b.cycle {
+        v.push(if b.cycle { "CYCLE" } else { "NO CYCLE" }.into());
+    }
+    if a.owned_by != b.owned_by {
+        v.push(format!("OWNED BY {}", b.owned_by.as_deref().unwrap_or("NONE")));
+    }
+    Some(v)
+}
+
+/// Whether `name` is in `text` as a whole name, not as a part of a longer one.
+fn mentions(text: &str, name: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '"' || c == '.';
+    text.match_indices(name).any(|(i, _)| !text[..i].ends_with(part) && !text[i + name.len()..].starts_with(|c: char| c != '.' && part(c)))
+}
+
+/// Whether a column of this type uses the type `q`, also as an array.
+fn is_of_type(data_type: &str, q: &QName) -> bool {
+    let base = data_type.trim_end_matches("[]");
+    base == quote_qname(q) || (q.schema == "public" && base == quote_ident(&q.name))
+}
+
+/// Whether something that stays in place uses the type `q`, so it cannot be dropped.
+fn type_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
+    let name = quote_qname(q);
+    let in_tables = s.tables.values().any(|t| {
+        t.columns.iter().any(|c| is_of_type(&c.data_type, q) || c.default.as_ref().is_some_and(|d| mentions(d, &name)))
+            || t.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::Check { expr } if mentions(expr, &name)))
+    });
+    // Views that change are dropped before the type.
+    let in_objects = s.opaque.iter().any(|o| {
+        let own = o.kind == "type" && o.name.as_ref() == Some(q);
+        let goes = o.kind == "view" && o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone())));
+        o.kind != "grant" && !own && !goes && mentions(&o.sql, &name)
+    });
+    in_tables || in_objects
+}
+
+/// Postgres refuses to use an enum value in the transaction that adds it: the changes that do are
+/// left out, to be applied after it.
+fn wait_for_values(ph: &mut Phases, to: &Schema, added: &[(QName, String)], excluded: &mut Vec<(String, String)>) {
+    let mut wait: BTreeMap<String, (&QName, &str)> = BTreeMap::new();
+    for (q, value) in added {
+        let tables: Vec<&Table> = to.tables.values().filter(|t| t.columns.iter().any(|c| is_of_type(&c.data_type, q))).collect();
+        // A column of another type may well hold the same text.
+        let others: BTreeSet<String> = tables.iter().flat_map(|t| t.columns.iter().filter(|c| !is_of_type(&c.data_type, q)).map(|c| key(&t.name, Part::Column { name: c.name.clone() }).id())).collect();
+        let name = quote_qname(q);
+        let text = literal(value);
+        let steps = [&ph.create_tables, &ph.alter_columns, &ph.add_constraints, &ph.indexes, &ph.late_objects];
+        for s in steps.into_iter().flatten() {
+            let Some(item) = &s.item else { continue };
+            if item.starts_with("function:") || !s.sql.contains(&text) {
+                continue;
+            }
+            if mentions(&s.sql, &name) || (!others.contains(item) && tables.iter().any(|t| mentions(&s.sql, &quote_qname(&t.name)))) {
+                wait.insert(item.clone(), (q, value));
+            }
+        }
+    }
+    if wait.is_empty() {
+        return;
+    }
+    for phase in [&mut ph.drop_fks, &mut ph.drop_objects, &mut ph.drop_parts, &mut ph.create_tables, &mut ph.alter_columns, &mut ph.add_constraints, &mut ph.indexes, &mut ph.fks, &mut ph.late_objects, &mut ph.props, &mut ph.validate, &mut ph.outside] {
+        phase.retain(|s| !s.item.as_ref().is_some_and(|i| wait.contains_key(i)));
+    }
+    excluded.extend(wait.into_iter().map(|(item, (q, value))| (item, crate::tr!("Usa il valore {} appena aggiunto all'enum {}: applicala dopo", "It uses the value {} just added to the enum {}: apply it afterwards", literal(value), object_name(q)))));
 }
 
 fn groups(s: &Schema) -> BTreeMap<(String, QName), Vec<&Opaque>> {
@@ -532,7 +733,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         }
     }
 
-    // Objects kept as text: changed ones are dropped and created again.
+    // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
         let deps: BTreeMap<String, BTreeSet<String>> = g.iter().filter(|((k, _), _)| k == "view").map(|((_, q), v)| (q.to_string(), v.iter().flat_map(|o| view_deps(&o.sql)).filter(|d| *d != q.to_string()).collect())).collect();
         let order = topo(&deps).0;
@@ -551,12 +752,40 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
+    let mut added: Vec<(QName, String)> = vec![];
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
         if kq.0 == "table" && gb.contains_key(kq) {
             manual.insert(kq.clone());
             excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(&kq.1))));
             continue;
+        }
+        // Types and sequences in use cannot be dropped: they are altered where Postgres can.
+        if let Some(new) = gb.get(kq).filter(|_| kq.0 == "sequence" || kq.0 == "type") {
+            let k = key(&kq.1, Part::Object { object: kq.0.clone() });
+            if kq.0 == "sequence" {
+                if let Some(options) = alter_sequence(stmts, new) {
+                    // The owning column may be a new one.
+                    let owner = options.iter().any(|o| o.starts_with("OWNED BY"));
+                    let into = if owner { &mut ph.late_objects } else { &mut ph.early_objects };
+                    if !options.is_empty() {
+                        into.push(st(format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" ")), &k));
+                    }
+                    manual.insert(kq.clone());
+                    continue;
+                }
+            } else if let Some(values) = add_values(&kq.1, stmts, new) {
+                for (sql, value) in values {
+                    ph.early_objects.push(st(sql, &k));
+                    added.push((kq.1.clone(), value));
+                }
+                manual.insert(kq.clone());
+                continue;
+            } else if type_in_use(&cur, &kq.1, &stale) {
+                excluded.push((k.id(), crate::tr!("Tipo {}: la modifica richiede di eliminarlo e altri oggetti lo usano, va applicata a mano", "Type {}: the change needs to drop it and other objects use it, apply it by hand", object_name(&kq.1))));
+                manual.insert(kq.clone());
+                continue;
+            }
         }
         let d = drop_object(&kq.0, &kq.1, stmts);
         // Same signature: the replacement happens in place (another one would add an overload).
@@ -604,6 +833,8 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
     }
+
+    wait_for_values(&mut ph, to, &added, &mut excluded);
 
     let mut steps = vec![];
     let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;

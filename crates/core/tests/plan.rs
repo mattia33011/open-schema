@@ -481,10 +481,12 @@ fn triggers_types_sequences_extensions_schemas() {
     // Both triggers of the table are dropped (changed group); the ones of b are created again.
     assert!(v.contains(&"DROP TRIGGER trg ON s.t;".to_string()) && v.contains(&"DROP TRIGGER \"Odd\" ON s.t;".to_string()));
     // Changed objects are dropped before they are created again; the new ones are never dropped.
-    for (d, c) in [("DROP DOMAIN s.dm", "CREATE DOMAIN s.dm"), ("DROP TYPE s.mood", "CREATE TYPE s.mood"), ("DROP SEQUENCE s.sq", "CREATE SEQUENCE s.sq"), ("DROP EXTENSION pg_trgm", "CREATE EXTENSION pg_trgm"), ("DROP SCHEMA yy", "CREATE SCHEMA yy"), ("DROP TRIGGER trg", "CREATE TRIGGER trg")] {
+    for (d, c) in [("DROP DOMAIN s.dm", "CREATE DOMAIN s.dm"), ("DROP EXTENSION pg_trgm", "CREATE EXTENSION pg_trgm"), ("DROP SCHEMA yy", "CREATE SCHEMA yy"), ("DROP TRIGGER trg", "CREATE TRIGGER trg")] {
         assert!(pos(&v, d) < pos(&v, c), "{d} before {c}: {v:#?}");
     }
-    assert_eq!(v.iter().filter(|s| s.starts_with("DROP TYPE s.mood")).count(), 1);
+    // An enum with a value more and a changed sequence are altered, never dropped.
+    assert!(v.contains(&"ALTER TYPE s.mood ADD VALUE 'b';".to_string()) && v.contains(&"ALTER SEQUENCE s.sq INCREMENT BY 2;".to_string()), "{v:#?}");
+    assert!(!v.iter().any(|s| s.contains("TYPE s.mood;") || s.contains("CREATE TYPE s.mood") || s.contains("SEQUENCE s.sq;") || s.starts_with("CREATE SEQUENCE s.sq")), "{v:#?}");
     // Removed ones: after the tables; type, sequence, domain are destructive; extension and schema are not.
     for d in ["DROP SEQUENCE s.gone_sq;", "DROP TYPE s.gone_t;", "DROP SCHEMA zz;"] {
         assert!(v.contains(&d.to_string()), "{d}");
@@ -494,14 +496,77 @@ fn triggers_types_sequences_extensions_schemas() {
     assert!(find(&steps, "DROP SCHEMA zz").destructive);
     assert!(steps.iter().filter(|s| s.sql.starts_with("DROP SCHEMA yy") || s.sql.starts_with("DROP EXTENSION") || s.sql.starts_with("DROP TRIGGER")).all(|s| !s.destructive));
     assert!(v.contains(&"CREATE SCHEMA nn;".to_string()));
-    // Creation order of the early objects: extension, schema, type, sequence.
-    assert!(pos(&v, "CREATE EXTENSION") < pos(&v, "CREATE SCHEMA yy") && pos(&v, "CREATE SCHEMA yy") < pos(&v, "CREATE DOMAIN") && pos(&v, "CREATE TYPE s.mood") < pos(&v, "CREATE SEQUENCE"));
+    // Creation order of the early objects: extension, schema, type.
+    assert!(pos(&v, "CREATE EXTENSION") < pos(&v, "CREATE SCHEMA yy") && pos(&v, "CREATE SCHEMA yy") < pos(&v, "CREATE DOMAIN"));
     // A removed trigger is dropped; its drop comes before view drops.
     let v = mig("CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER trg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();", "CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';");
     assert_eq!(v, ["DROP TRIGGER trg ON s.t;"]);
     // A removed composite type and a removed domain.
     assert_eq!(mig("CREATE DOMAIN s.d AS int;", ""), ["DROP DOMAIN s.d;"]);
     assert_eq!(mig("CREATE TYPE s.c AS (a int);", ""), ["DROP TYPE s.c;"]);
+}
+
+#[test]
+fn enum_values_are_added_in_place() {
+    let e = |v: &str| format!("CREATE TYPE s.m AS ENUM ({v});\nCREATE TABLE s.t (m s.m);");
+    let add = |a: &str, b: &str| mig(&e(a), &e(b));
+    assert_eq!(add("'b', 'd'", "'b', 'd', 'e'"), ["ALTER TYPE s.m ADD VALUE 'e';"]);
+    assert_eq!(add("'b', 'd'", "'a', 'b', 'c', 'd'"), ["ALTER TYPE s.m ADD VALUE 'a' BEFORE 'b';", "ALTER TYPE s.m ADD VALUE 'c' AFTER 'b';"]);
+    assert_eq!(add("", "'it''s', 'z'"), ["ALTER TYPE s.m ADD VALUE 'it''s';", "ALTER TYPE s.m ADD VALUE 'z';"]);
+}
+
+#[test]
+fn a_type_in_use_that_needs_a_drop_is_left_to_the_user() {
+    let used = "CREATE TABLE s.t (m s.m);";
+    let not_in_use = "CREATE TABLE s.t (m int);";
+    for (a, b) in [
+        ("CREATE TYPE s.m AS ENUM ('a', 'b')", "CREATE TYPE s.m AS ENUM ('a')"),
+        ("CREATE TYPE s.m AS ENUM ('a', 'b')", "CREATE TYPE s.m AS ENUM ('b', 'a')"),
+        ("CREATE DOMAIN s.m AS int", "CREATE DOMAIN s.m AS bigint"),
+        ("CREATE TYPE s.m AS (a int)", "CREATE TYPE s.m AS (a bigint)"),
+    ] {
+        let (steps, ex) = mig_full(&format!("{a};\n{used}"), &format!("{b};\n{used}"), &Renames::default(), &PlanOptions::default());
+        assert!(steps.is_empty(), "{a} -> {b}: {:?}", steps_sql(&steps));
+        assert_eq!(ex.len(), 1);
+        assert!(ex[0].0 == "type:s.m" && ex[0].1.contains("by hand"), "{ex:?}");
+        // Nothing uses it: dropped and created again.
+        let v = mig(&format!("{a};\n{not_in_use}"), &format!("{b};\n{not_in_use}"));
+        assert!(v.len() == 2 && v[0].starts_with("DROP ") && v[1].starts_with("CREATE "), "{v:?}");
+    }
+    // Arrays, another type and a function use it too.
+    for user in ["CREATE TABLE s.t (m s.m[]);", "CREATE TYPE s.c AS (x s.m);", "CREATE FUNCTION s.f(a s.m) RETURNS int LANGUAGE sql AS 'select 1';"] {
+        let (_, ex) = mig_full(&format!("CREATE DOMAIN s.m AS int;\n{user}"), &format!("CREATE DOMAIN s.m AS bigint;\n{user}"), &Renames::default(), &PlanOptions::default());
+        assert_eq!(ex.len(), 1, "{user}");
+    }
+}
+
+#[test]
+fn a_change_that_uses_an_added_enum_value_waits_for_the_next_apply() {
+    let a = "CREATE TYPE s.m AS ENUM ('a');\nCREATE TABLE s.t (m s.m, n s.m, x text);";
+    let b = "CREATE TYPE s.m AS ENUM ('a', 'c');\nCREATE TABLE s.t (m s.m DEFAULT 'c', n s.m DEFAULT 'a', x text DEFAULT 'c');\nCREATE TABLE s.u (m s.m DEFAULT 'c');\nCREATE VIEW s.v AS SELECT m FROM s.t WHERE m = 'c';";
+    let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
+    let v = steps_sql(&steps);
+    assert_eq!(v, ["ALTER TYPE s.m ADD VALUE 'c';", "ALTER TABLE s.t ALTER COLUMN n SET DEFAULT 'a';", "ALTER TABLE s.t ALTER COLUMN x SET DEFAULT 'c';"]);
+    let ids: Vec<&str> = ex.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids.len(), 3, "{ex:?}");
+    assert!(ex.iter().all(|(_, why)| why.contains("'c'") && why.contains("s.m")), "{ex:?}");
+}
+
+#[test]
+fn sequences_are_altered() {
+    let s = |o: &str| format!("CREATE SEQUENCE s.q {o};");
+    let alter = |a: &str, b: &str| mig(&s(a), &s(b));
+    assert_eq!(alter("", "INCREMENT BY 2"), ["ALTER SEQUENCE s.q INCREMENT BY 2;"]);
+    assert_eq!(alter("INCREMENT BY 2 CACHE 5 CYCLE", ""), ["ALTER SEQUENCE s.q INCREMENT BY 1 CACHE 1 NO CYCLE;"]);
+    assert_eq!(alter("", "MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE"), ["ALTER SEQUENCE s.q MINVALUE 5 MAXVALUE 90 START WITH 7 CYCLE;"]);
+    assert_eq!(alter("MINVALUE 5 MAXVALUE 90", ""), ["ALTER SEQUENCE s.q NO MINVALUE NO MAXVALUE START WITH 1;"]);
+    assert_eq!(alter("AS integer", "AS bigint"), ["ALTER SEQUENCE s.q AS bigint NO MAXVALUE;"]);
+    assert_eq!(alter("", "AS smallint"), ["ALTER SEQUENCE s.q AS smallint NO MAXVALUE;"]);
+    assert_eq!(alter("", "INCREMENT BY -1"), ["ALTER SEQUENCE s.q INCREMENT BY -1 NO MINVALUE NO MAXVALUE START WITH -1;"]);
+    assert_eq!(alter("", "OWNED BY s.t.id"), ["ALTER SEQUENCE s.q OWNED BY s.t.id;"]);
+    assert_eq!(alter("OWNED BY s.t.id", ""), ["ALTER SEQUENCE s.q OWNED BY NONE;"]);
+    // The same sequence written out in full, as the database prints it: nothing to do.
+    assert!(alter("AS bigint INCREMENT BY 1 MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1", "").is_empty());
 }
 
 #[test]

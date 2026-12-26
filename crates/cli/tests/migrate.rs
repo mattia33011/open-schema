@@ -504,3 +504,11 @@ fn function_with_a_new_return_type_is_dropped_in_v_and_created_in_r() {
     let r = p.files("migrations").into_iter().find(|n| n.starts_with("R__")).unwrap();
     assert!(p.read(&format!("migrations/{r}")).contains("RETURNS bigint"));
 }
+
+#[test]
+fn enum_values_and_sequences_are_altered() {
+    let s = |values: &str, options: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\nCREATE SEQUENCE public.s {options};\nCREATE TABLE public.t (m public.mood, n int DEFAULT nextval('public.s'));\n");
+    let (_, v) = migration(&s("'a'", ""), &s("'a', 'b'", "INCREMENT BY 2"), &[]);
+    assert!(v.contains("ALTER TYPE public.mood ADD VALUE 'b';") && v.contains("ALTER SEQUENCE public.s INCREMENT BY 2;"), "{v}");
+    assert!(!v.contains("DROP "), "{v}");
+}
