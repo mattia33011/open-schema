@@ -158,11 +158,14 @@ pub(super) fn without_dropped(schema: &Schema, moves: &Moves, text: &str) -> Opt
     (before.tables == after.tables && others(&before) == others(&after)).then_some(out)
 }
 
+/// The files that hold each table, and each object kept as text.
+type Homes = (BTreeMap<QName, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>);
+
 /// The files a save renders, and which of them holds each table and object.
 pub(super) struct Rendered<'a> {
     pub files: &'a BTreeMap<String, String>,
     /// Read only when something moves: it means parsing every file.
-    homes: OnceCell<(BTreeMap<QName, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>)>,
+    homes: OnceCell<Homes>,
 }
 
 impl<'a> Rendered<'a> {
@@ -170,7 +173,7 @@ impl<'a> Rendered<'a> {
         Self { files, homes: OnceCell::new() }
     }
 
-    fn homes(&self) -> &(BTreeMap<QName, BTreeSet<String>>, BTreeMap<String, BTreeSet<String>>) {
+    fn homes(&self) -> &Homes {
         self.homes.get_or_init(|| {
             let (mut tables, mut others) = (BTreeMap::<_, BTreeSet<_>>::new(), BTreeMap::<_, BTreeSet<_>>::new());
             for (path, content) in self.files.iter().filter(|(p, _)| p.ends_with(".sql")) {
