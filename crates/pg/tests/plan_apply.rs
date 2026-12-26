@@ -382,3 +382,51 @@ fn views_of_a_column_change_that_waits_are_left_alone() {
     let left = apply_twice(&pg, "held_view", &db, &values, &schema("'a', 'c'", "public.e DEFAULT 'c'::public.e"));
     assert_eq!(left, ["column:public.t.m", "view:public.v"]);
 }
+
+#[test]
+fn what_uses_a_column_that_becomes_generated_is_created_again() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schema = |b: &str| {
+        format!(
+            "CREATE TABLE public.r (b int PRIMARY KEY);
+             CREATE TABLE public.t (id int PRIMARY KEY, a int, b int {b}, c int,
+               CONSTRAINT t_bc UNIQUE (b, c), CONSTRAINT t_lt CHECK (b < c), CONSTRAINT t_pos CHECK (b > 0));
+             ALTER TABLE public.t ADD CONSTRAINT t_r FOREIGN KEY (b) REFERENCES public.r (b);
+             COMMENT ON COLUMN public.t.b IS 'twice a';
+             CREATE INDEX t_b_idx ON public.t (b);
+             CREATE INDEX t_cb_idx ON public.t (c, b);
+             CREATE INDEX t_expr_idx ON public.t ((b + 1));
+             CREATE INDEX t_part_idx ON public.t (a) WHERE (b > 0);
+             CREATE UNIQUE INDEX t_u ON public.t (b);
+             CREATE TABLE public.one (x int PRIMARY KEY, b int, CONSTRAINT one_t FOREIGN KEY (b) REFERENCES public.t (b));
+             CREATE TABLE public.two (b int, c int, CONSTRAINT two_t FOREIGN KEY (b, c) REFERENCES public.t (b, c));
+             CREATE VIEW public.v AS SELECT b FROM public.t;"
+        )
+    };
+    let data = "INSERT INTO public.r VALUES (2), (4); INSERT INTO public.t VALUES (1, 1, 2, 3), (2, 2, 4, 5);
+                INSERT INTO public.one VALUES (1, 2); INSERT INTO public.two VALUES (4, 5);";
+    let left = apply_twice_with_data(&pg, "gen", &schema(""), data, "", &schema("GENERATED ALWAYS AS (a * 2) STORED"));
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["gen", "gen_migrate"] {
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 't\\_%'"), "7", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_constraint WHERE conname IN ('t_bc', 't_lt', 't_pos', 't_r', 'one_t', 'two_t') AND convalidated"), "6", "{db}");
+        assert_eq!(pg.value(db, "SELECT col_description('public.t'::regclass, attnum) FROM pg_attribute WHERE attrelid = 'public.t'::regclass AND attname = 'b'"), "twice a", "{db}");
+        assert_eq!(pg.value(db, "SELECT string_agg(b::text, ',' ORDER BY b) FROM public.v"), "2,4", "{db}");
+    }
+}
+
+#[test]
+fn stored_to_virtual_keeps_the_checks_and_a_waiting_column_keeps_its_index() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = |kind: &str| format!("CREATE TABLE public.t (a int, c int, b int GENERATED ALWAYS AS (a * 2) {kind}, CONSTRAINT t_bc CHECK (b <> c));");
+    let left = apply_twice_with_data(&pg, "virtual", &t("STORED"), "INSERT INTO public.t (a, c) VALUES (1, 1);", "", &t("VIRTUAL"));
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["virtual", "virtual_migrate"] {
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_constraint WHERE conname = 't_bc'"), "1", "{db}");
+    }
+    let schema = |values: &str, b: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m); CREATE TABLE public.t (m public.m, b boolean {b}); CREATE INDEX t_b ON public.t (b);");
+    let new = schema("'a', 'c'", "GENERATED ALWAYS AS (m = 'c'::public.m) STORED");
+    let left = apply_twice(&pg, "waits", &schema("'a'", ""), &schema("'a', 'c'", ""), &new);
+    assert_eq!(left, ["column:public.t.b"]);
+    assert_eq!(pg.value("waits", "SELECT count(*) FROM pg_indexes WHERE indexname = 't_b'"), "1");
+}

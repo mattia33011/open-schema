@@ -988,3 +988,20 @@ fn a_trigger_of_a_table_whose_rename_is_not_chosen_is_left_out() {
     assert!(out.steps.is_empty(), "{:?}", out.steps);
     assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
 }
+
+#[test]
+fn what_uses_a_column_created_again_is_dropped_and_added() {
+    let t = |b: &str| {
+        format!(
+            "CREATE TABLE public.t (id int PRIMARY KEY, a int, b int {b}, CONSTRAINT t_u UNIQUE (b), CONSTRAINT t_c CHECK (b > 0), CONSTRAINT t_a CHECK (a > 0));
+             CREATE INDEX t_b ON public.t (b);
+             CREATE TABLE public.o (b int, CONSTRAINT o_t FOREIGN KEY (b) REFERENCES public.t (b));"
+        )
+    };
+    let v = mig(&t(""), &t("GENERATED ALWAYS AS (a * 2) STORED"));
+    for (before, after) in [("DROP CONSTRAINT o_t", "ADD CONSTRAINT o_t"), ("DROP CONSTRAINT t_u", "ADD CONSTRAINT t_u"), ("DROP CONSTRAINT t_c", "ADD CONSTRAINT t_c"), ("DROP INDEX public.t_b", "CREATE INDEX t_b")] {
+        let at = |x: &str| v.iter().position(|s| s.contains(x)).unwrap_or_else(|| panic!("{x} not in {v:#?}"));
+        assert!(at(before) < at("DROP COLUMN b") && at("ADD COLUMN b") < at(after), "{v:#?}");
+    }
+    assert!(!v.iter().any(|s| s.contains("t_a")), "a check over another column stays: {v:#?}");
+}

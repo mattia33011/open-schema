@@ -12,6 +12,7 @@ use crate::ddl::{relations, topo, view_deps};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
+use crate::sql::rewrite::{expr_uses_column, index_uses_column};
 use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
 use pg_query::protobuf::{Node, ObjectType};
@@ -797,8 +798,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
     }
 
-    // Foreign keys that must be dropped and added again because the key they point at changes.
-    let mut rebuild: BTreeSet<(QName, String)> = BTreeSet::new();
+    // Foreign keys that must be dropped and added again because the key they point at changes, or a
+    // column they use is created again; in that case with the item of the column.
+    let mut rebuild: BTreeMap<(QName, String), Option<String>> = BTreeMap::new();
     for (q, a) in &cur.tables {
         let Some(b) = to.tables.get(q) else { continue };
         for c in &a.constraints {
@@ -813,10 +815,15 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
             let pk = matches!(c.kind, ConstraintKind::PrimaryKey { .. });
             for (fq, ft) in &cur.tables {
                 for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (&f.ref_columns == cols || (pk && f.ref_columns.is_empty()))) {
-                    rebuild.insert((fq.clone(), f.name.clone()));
+                    rebuild.insert((fq.clone(), f.name.clone()), None);
                 }
             }
         }
+    }
+
+    for (q, a) in &cur.tables {
+        let Some(b) = to.tables.get(q) else { continue };
+        create_again(&mut ph, &mut rebuild, &cur, a, b);
     }
 
     // Schemas used by new tables that the database does not have yet.
@@ -860,7 +867,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                 continue;
             };
             alter_column(&mut ph.alter_columns, q, old, c, &k);
-            if old.comment != c.comment {
+            // A column created again has no comment yet.
+            if old.comment != c.comment || (regenerates(old, c) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
                 let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
                 ph.props.push(st(format!("COMMENT ON COLUMN {qq}.{qc} IS {v}"), &k));
             }
@@ -921,8 +929,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
             match b.foreign_keys.iter().find(|x| x.name == f.name) {
                 // Rebuilt only because the key it points at changes: not this item's change.
                 Some(x) if x == f => {
-                    if rebuild.contains(&(q.clone(), f.name.clone())) {
-                        ph.drop_fks.push(Step { item: None, ..s });
+                    if rebuild.contains_key(&(q.clone(), f.name.clone())) {
+                        ph.drop_fks.push(Step { item: rebuild[&(q.clone(), f.name.clone())].clone(), ..s });
                     }
                 }
                 Some(_) => ph.drop_fks.push(s),
@@ -931,12 +939,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
         for f in &b.foreign_keys {
             let same = a.foreign_keys.iter().find(|x| x.name == f.name) == Some(f);
-            if same && !rebuild.contains(&(q.clone(), f.name.clone())) {
+            if same && !rebuild.contains_key(&(q.clone(), f.name.clone())) {
                 continue;
             }
             let k = key(q, Part::ForeignKey { name: f.name.clone() });
             if same {
-                ph.fks.push(Step { item: None, ..st(fk_statement(q, f), &k) });
+                ph.fks.push(Step { item: rebuild[&(q.clone(), f.name.clone())].clone(), ..st(fk_statement(q, f), &k) });
             } else if o.not_valid && !f.not_valid {
                 let fv = ForeignKey { not_valid: true, ..f.clone() };
                 ph.fks.push(st(fk_statement(q, &fv), &k));
@@ -962,7 +970,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         for (fq, ft) in &cur.tables {
             for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && fq != q && to.tables.contains_key(fq)) {
                 // Removed, changed and rebuilt ones are dropped above with their own table's changes.
-                if !to.tables[fq].foreign_keys.contains(f) || rebuild.contains(&(fq.clone(), f.name.clone())) {
+                if !to.tables[fq].foreign_keys.contains(f) || rebuild.contains_key(&(fq.clone(), f.name.clone())) {
                     continue;
                 }
                 ph.drop_fks.push(Step { item: None, ..st(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(fq), quote_ident(&f.name)), &key(fq, Part::ForeignKey { name: f.name.clone() })) });
@@ -1150,6 +1158,61 @@ fn regenerates(a: &Column, b: &Column) -> bool {
         (None, Some(_)) => true,
         (Some(x), Some(y)) => x.stored != y.stored,
         _ => false,
+    }
+}
+
+/// Postgres drops with a column the indexes and constraints that use it, and refuses to drop it
+/// while a foreign key points at it: for a column that is created again, those that stay as they are
+/// get dropped before it and added after it.
+fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<String>>, cur: &Schema, a: &Table, b: &Table) {
+    let q = &a.name;
+    let qq = quote_qname(q);
+    let columns: Vec<&str> = a.columns.iter().filter(|c| b.columns.iter().any(|x| x.name == c.name && regenerates(c, x))).map(|c| c.name.as_str()).collect();
+    if columns.is_empty() {
+        return;
+    }
+    let first = |uses: &dyn Fn(&str) -> bool| columns.iter().find(|c| uses(c)).map(|c| key(q, Part::Column { name: c.to_string() }));
+    // The column lists a foreign key can point at, among what is created again.
+    let mut keys: Vec<(BTreeSet<&String>, ItemKey)> = vec![];
+    let mut primary: &[String] = &[];
+    for c in &a.constraints {
+        let (cols, expr) = match &c.kind {
+            ConstraintKind::PrimaryKey { columns } => {
+                primary = columns;
+                (Some(columns), None)
+            }
+            ConstraintKind::Unique { columns, .. } => (Some(columns), None),
+            ConstraintKind::Check { expr } => (None, Some(expr)),
+        };
+        let Some(k) = first(&|col| cols.is_some_and(|x| x.iter().any(|y| y == col)) || expr.is_some_and(|e| expr_uses_column(e, col))) else { continue };
+        if let Some(cols) = cols {
+            keys.push((cols.iter().collect(), k.clone()));
+        }
+        // A changed or removed one is dropped, and added, with its own change.
+        if b.constraints.contains(c) {
+            ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k));
+            ph.add_constraints.push(st(format!("ALTER TABLE {qq} ADD {}", constraint_line(c)), &k));
+        }
+    }
+    for i in &a.indexes {
+        let Some(k) = first(&|col| index_uses_column(&i.definition, col)) else { continue };
+        if i.unique {
+            keys.push((i.columns.iter().collect(), k.clone()));
+        }
+        if b.indexes.contains(i) {
+            ph.drop_parts.push(st(format!("DROP INDEX {}", quote_qname(&QName::new(&q.schema, &i.name))), &k));
+            ph.indexes.push(st(i.definition.clone(), &k));
+        }
+    }
+    for (fq, ft) in &cur.tables {
+        for f in &ft.foreign_keys {
+            let own = if fq == q { first(&|col| f.columns.iter().any(|x| x == col)) } else { None };
+            let to: BTreeSet<&String> = if f.ref_columns.is_empty() { primary.iter().collect() } else { f.ref_columns.iter().collect() };
+            let pointed = keys.iter().find(|(cols, _)| &f.ref_table == q && *cols == to).map(|(_, k)| k.clone());
+            if let Some(k) = own.or(pointed) {
+                rebuild.entry((fq.clone(), f.name.clone())).or_insert_with(|| Some(k.id()));
+            }
+        }
     }
 }
 
