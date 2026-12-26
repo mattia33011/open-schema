@@ -95,10 +95,9 @@ fn enum_and_sequence_in_use() {
         assert_eq!(pg.value(db, "SELECT nextval('public.s')"), "4", "{db}");
     }
     // A default with the new value: the value is added now, the default at the next apply.
-    let old = "CREATE TYPE public.mood AS ENUM ('a'); CREATE TABLE public.t (m public.mood);";
-    let new = "CREATE TYPE public.mood AS ENUM ('a', 'c'); CREATE TABLE public.t (m public.mood DEFAULT 'c'::public.m);";
-    let out = apply(&pg, "used", old, new);
-    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+    let e = |values: &str, default: &str| format!("CREATE TYPE public.mood AS ENUM ({values}); CREATE TABLE public.t (m public.mood{default});");
+    let left = apply_twice(&pg, "used", &e("'a'", ""), &e("'a', 'c'", ""), &e("'a', 'c'", " DEFAULT 'c'::public.mood"));
+    assert_eq!(left, ["column:public.t.m"]);
 }
 
 #[test]
