@@ -505,8 +505,10 @@ export default function App() {
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     keyRef.current = (e: KeyboardEvent) => {
-      if (pending && e.key === 'Escape' && !confirm) { setPending(null); return; }
-      if (confirm || prompt || searching || ddl !== null || dsDialog || pending?.mode === 'dialog' || !view || isTyping(e)) return;
+      // With a dialog open the keys are its own: nothing acts on what is underneath.
+      if (document.querySelector('[aria-modal="true"]')) return;
+      if (pending && e.key === 'Escape') { setPending(null); return; }
+      if (!view || isTyping(e)) return;
       const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
       if (mod && k === 'k') { e.preventDefault(); setSearching(true); return; }
       if (mode === 'docs') return; // the canvas shortcuts act on the diagram, which is not on screen

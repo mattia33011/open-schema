@@ -869,6 +869,23 @@ test('collega coding agent: preselection, preview, write, approval steps', async
   await expect(dlg).toHaveCount(0);
 });
 
+test('with a dialog open the diagram shortcuts do nothing; Escape closes it and they work again', async ({ page }) => {
+  await boot(page, { agents, preview: [] });
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer' }).click(); // Delete would offer to delete it
+  await viaMore(page, 'Collega coding agent');
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Chiudi' }).first().focus();
+  for (const key of ['n', 'Delete', 'Control+z', 'Control+y', 'Control+k']) await page.keyboard.press(key);
+  await expect(dialog).toHaveCount(1);
+  expect((await calls(page)).map((c) => c.cmd).filter((c) => c.startsWith('model_'))).toEqual([]);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByLabel('Nome tabella')).toHaveValue('customer'); // the selection is kept
+  await page.keyboard.press('n');
+  await expect(page.locator('.tnode')).toHaveCount(3);
+});
+
 test('scollega previews the removal first', async ({ page }) => {
   await boot(page, { agents, preview: [{ path: '.codex/config.toml', before: 'x', after: null, error: null }] });
   await openProject(page);
