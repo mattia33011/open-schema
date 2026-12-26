@@ -2,9 +2,12 @@
 
 # open-schema
 
-A visual database modeller that keeps your schema as plain, reviewable SQL in Git.
+A visual PostgreSQL schema modeller: ER diagrams over plain, reviewable SQL files in Git. Coding agents
+can propose changes to the model; you accept or reject each one.
 
-**[See it at work on the website](https://mattia33011.github.io/open-schema/)** · **[Documentation, also in Italian](https://mattia33011.github.io/open-schema/docs/)**
+<p align="center"><a href="https://mattia33011.github.io/open-schema/"><b>Website</b></a> · <a href="https://mattia33011.github.io/open-schema/docs/"><b>Documentation</b></a> · <a href="#install"><b>Install</b></a> · <a href="https://github.com/mattia33011/open-schema/releases/latest"><b>Download</b></a></p>
+
+<p align="center"><a href="https://mattia33011.github.io/open-schema/"><img src="site/app-en.png" width="880" alt="The open-schema window: an ER diagram of six PostgreSQL tables, two of them changed by a coding agent and waiting for Accept or Reject"></a></p>
 
 - **Schema as SQL.** Every table is a canonical PostgreSQL file (`schema/<schema>/<table>.sql`),
   readable and diff-friendly. Views, functions and anything the editor does not model are kept

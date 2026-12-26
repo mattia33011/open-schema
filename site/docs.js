@@ -2,7 +2,7 @@
 const $$ = (s) => [...document.querySelectorAll(s)];
 // The same choice as the first page.
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private window */ } } };
-const WORDS = { en: { copy: 'Copy', copied: 'Copied', select: 'Press Ctrl+C or ⌘C', title: 'Documentation' }, it: { copy: 'Copia', copied: 'Copiato', select: 'Premi Ctrl+C o ⌘C', title: 'Documentazione' } };
+const WORDS = { en: { copy: 'Copy', copied: 'Copied', select: 'Press Ctrl+C or ⌘C', title: 'Documentation · open-schema, PostgreSQL schema modeller' }, it: { copy: 'Copia', copied: 'Copiato', select: 'Premi Ctrl+C o ⌘C', title: 'Documentazione · open-schema, modellatore di schemi PostgreSQL' } };
 let lang = store.get('lang') || (navigator.language?.startsWith('it') ? 'it' : 'en');
 
 const copies = $$('.code').map((box) => {
@@ -33,7 +33,7 @@ addEventListener('scroll', here, { passive: true });
 
 function speak(l, stay) {
   const at = stay && here(), top = at && at.getBoundingClientRect().top;
-  lang = l; document.documentElement.lang = l; document.title = `${WORDS[l].title} · open-schema`;
+  lang = l; document.documentElement.lang = l; document.title = WORDS[l].title;
   $$('[data-lang]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.lang === l));
   copies.forEach((b) => { b.textContent = WORDS[l].copy; });
   // The two texts differ in length: the reader stays on the same part.

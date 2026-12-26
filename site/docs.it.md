@@ -2,10 +2,11 @@
      `[[1]]` is the first code block of the English part. When the English changes, its part shows in English
      until it is translated again: then run `python3 docs.py --translated`. -->
 
-<!-- Overview @c479c41ed8 -->
+<!-- Overview @decd1b9865 -->
 ## Panoramica
 
-Un modellatore visuale di database che tiene lo schema in SQL semplice e revisionabile, in Git.
+Un modellatore visuale di schemi PostgreSQL: diagrammi ER sopra file SQL semplici e revisionabili, in Git. I
+coding agent possono proporre modifiche al modello; tu accetti o rifiuti ciascuna.
 
 - **Lo schema è SQL.** Ogni tabella è un file PostgreSQL canonico (`schema/<schema>/<table>.sql`),
   leggibile e facile da confrontare. Viste, funzioni e tutto ciò che l'editor non modella restano
