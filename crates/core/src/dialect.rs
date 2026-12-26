@@ -1,0 +1,56 @@
+//! The native dialect of a Project and the dialect of a datasource. Reading one from text is the only
+//! place that accepts or refuses it: whoever opens a Project or a datasource goes through here.
+
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dialect {
+    #[default]
+    Postgres,
+    Mysql,
+    Mariadb,
+    Mssql,
+    Sqlite,
+}
+
+impl Dialect {
+    pub const ALL: [Dialect; 5] = [Self::Postgres, Self::Mysql, Self::Mariadb, Self::Mssql, Self::Sqlite];
+
+    pub fn as_str(self) -> &'static str {
+        ["postgres", "mysql", "mariadb", "mssql", "sqlite"][self as usize]
+    }
+
+    /// Whether this build opens it: unreleased dialects open in tests and development builds
+    /// (`cargo run`, `tauri dev`), never in distributed ones, which are built in release.
+    pub fn supported(self) -> bool {
+        self == Self::Postgres || cfg!(debug_assertions)
+    }
+}
+
+impl fmt::Display for Dialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Dialect {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        let supported = || Self::ALL.into_iter().filter(|d| d.supported());
+        supported().find(|d| d.as_str() == name).ok_or_else(|| {
+            let list = supported().map(Self::as_str).collect::<Vec<_>>().join(", ");
+            crate::tr!("dialetto {name} non supportato: quelli supportati sono {list}", "dialect {name} is not supported: the supported ones are {list}")
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Dialect {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?.parse().map_err(serde::de::Error::custom)
+    }
+}

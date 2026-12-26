@@ -7,6 +7,7 @@ pub use open_schema_tr::tr;
 pub mod compare;
 pub mod datasource;
 pub mod ddl;
+pub mod dialect;
 pub mod export;
 pub mod flyway;
 pub mod git;

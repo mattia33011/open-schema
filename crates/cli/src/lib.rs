@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod setup;
 
+use open_schema_core::dialect::Dialect;
 use open_schema_core::model::Severity;
 use open_schema_core::project::{Project, CONFIG_FILE};
 use open_schema_core::session::Session;
@@ -133,10 +134,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             Ok(0)
         }
         Some("lint") => project().map_err(|e| (3, e)).and_then(|root| lint(&root, a.json, a.strict, out).map_err(|e| (3, e))),
-        Some("ddl") => match a.dialect.as_deref() {
-            None | Some("postgres") => project().map_err(|e| (3, e)).and_then(|root| ddl(&root, a.json, out).map_err(|e| (3, e))),
-            Some(d) => Err((2, open_schema_core::tr!("dialetto {d} non ancora supportato: per ora solo postgres", "dialect {d} not supported yet: only postgres for now"))),
-        },
+        Some("ddl") => a.dialect.as_deref().map_or(Ok(Dialect::Postgres), str::parse).and_then(only_postgres).map_err(|e| (2, e)).and_then(|_| project().map_err(|e| (3, e)).and_then(|root| ddl(&root, a.json, out).map_err(|e| (3, e)))),
         Some("docs") => match a.out.as_deref() {
             None => Err((2, open_schema_core::lang::pick("docs vuole --out <file.html>", "docs needs --out <file.html>").into())),
             Some(o) => project().map_err(|e| (3, e)).and_then(|root| docs(&root, o, a.json, out).map_err(|e| (3, e))),
@@ -159,6 +157,14 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             let _ = writeln!(err, "{e}");
             code
         }
+    }
+}
+
+/// The scripts and the compatibility check exist for PostgreSQL only.
+fn only_postgres(d: Dialect) -> Result<Dialect, String> {
+    match d {
+        Dialect::Postgres => Ok(d),
+        d => Err(open_schema_core::tr!("dialetto {d} non ancora supportato: per ora solo postgres", "dialect {d} not supported yet: only postgres for now")),
     }
 }
 
@@ -196,7 +202,7 @@ fn lint(root: &Path, json: bool, strict: bool, out: &mut dyn Write) -> Result<i3
 fn ddl(root: &Path, json: bool, out: &mut dyn Write) -> Result<i32, String> {
     let p = Project::open(root)?;
     let script = open_schema_core::ddl::full_script(&p.schema).join("\n\n") + "\n";
-    let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": "postgres", "sql": script })) } else { write!(out, "{script}") };
+    let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": Dialect::Postgres, "sql": script })) } else { write!(out, "{script}") };
     r.map_err(|e| e.to_string())?;
     Ok(0)
 }

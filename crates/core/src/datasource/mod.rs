@@ -2,13 +2,10 @@
 //! environments (SPEC §5.1). No network here: connecting lives in `open-schema-pg`.
 //! Passwords are never stored in these files (keyring, `~/.pgpass` or `OPEN_SCHEMA_PASSWORD_<ID>`).
 
+use crate::dialect::Dialect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Not;
-
-fn postgres() -> String {
-    "postgres".into()
-}
 
 fn default_port() -> u16 {
     5432
@@ -47,8 +44,8 @@ pub struct Datasource {
     /// Display name; empty = the id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    #[serde(default = "postgres")]
-    pub dialect: String,
+    #[serde(default)]
+    pub dialect: Dialect,
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
@@ -127,7 +124,7 @@ impl Datasource {
         if !valid_id(id) {
             return Err(crate::tr!("Id di datasource non valido: {id:?} (minuscole, cifre, - e _, al massimo 63)", "Invalid datasource id: {id:?} (lowercase letters, digits, - and _, 63 at most)"));
         }
-        if self.dialect != "postgres" {
+        if self.dialect != Dialect::Postgres {
             return Err(crate::tr!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", "Datasource {id}: dialect {} not supported yet (only postgres for now)", self.dialect));
         }
         // Host and user reach `ssh` as arguments: nothing that looks like an option.

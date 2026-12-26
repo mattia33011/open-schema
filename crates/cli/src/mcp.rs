@@ -6,6 +6,7 @@
 //! to a database, Accept / Reject, credentials, Git.
 
 use crate::guide::GUIDE;
+use open_schema_core::dialect::Dialect;
 use open_schema_core::import::plan::plan;
 use open_schema_core::lint::{usages, Usage};
 use open_schema_core::model::{Issue, QName, Schema, Severity, Table};
@@ -109,7 +110,8 @@ pub struct DdlParams {
     /// Only these tables (`schema.table`); the whole schema, dependency-ordered, if absent.
     pub tables: Option<Vec<String>>,
     /// `postgres` (the default and, for now, the only one).
-    pub dialect: Option<String>,
+    #[schemars(with = "Option<String>")]
+    pub dialect: Option<Dialect>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,7 +147,8 @@ pub struct StatsResult {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct DialectParams {
-    pub dialect: String,
+    #[schemars(with = "String")]
+    pub dialect: Dialect,
 }
 
 /// Adds new objects written as PostgreSQL DDL: `CREATE TABLE` (with its constraints, indexes,
@@ -262,13 +265,15 @@ pub struct Validation {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Ddl {
-    pub dialect: String,
+    #[schemars(with = "String")]
+    pub dialect: Dialect,
     pub sql: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Compatibility {
-    pub dialect: String,
+    #[schemars(with = "String")]
+    pub dialect: Dialect,
     pub compatible: bool,
     pub notes: Vec<String>,
 }
@@ -512,10 +517,7 @@ impl Server {
 
     #[tool(description = "DDL script: the whole schema in dependency order, or the Schema SQL of some tables.", annotations(read_only_hint = true))]
     pub async fn ddl(&self, Parameters(p): Parameters<DdlParams>) -> Result<Json<Ddl>, String> {
-        let dialect = p.dialect.unwrap_or_else(|| "postgres".into());
-        if dialect != "postgres" {
-            return Err(open_schema_core::tr!("dialetto {dialect} non ancora supportato: per ora solo postgres", "dialect {dialect} not supported yet: only postgres for now"));
-        }
+        let dialect = crate::only_postgres(p.dialect.unwrap_or_default())?;
         let s = self.open()?;
         let schema = &s.project.schema;
         let sql = match p.tables {
@@ -531,10 +533,8 @@ impl Server {
 
     #[tool(description = "Whether the Project can be generated for a database dialect, with notes on what is approximated.", annotations(read_only_hint = true))]
     pub async fn compatibility(&self, Parameters(p): Parameters<DialectParams>) -> Result<Json<Compatibility>, String> {
-        match p.dialect.as_str() {
-            "postgres" => Ok(Json(Compatibility { dialect: p.dialect, compatible: true, notes: vec![] })),
-            d => Err(open_schema_core::tr!("dialetto {d} non ancora supportato: per ora solo postgres", "dialect {d} not supported yet: only postgres for now")),
-        }
+        let dialect = crate::only_postgres(p.dialect)?;
+        Ok(Json(Compatibility { dialect, compatible: true, notes: vec![] }))
     }
 
     #[tool(description = "Changes waiting for the user's review (made by agents or by editing files). Only the user can accept or reject them, in the app.", annotations(read_only_hint = true))]
