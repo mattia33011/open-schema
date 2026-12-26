@@ -189,3 +189,62 @@ for (const lang of Object.keys(NAMES)) {
     await page.screenshot({ path: `test-results/project-${lang}.png` });
   });
 }
+
+// macOS: the system draws close, minimize and zoom over the top left corner (26–86 px, centred at
+// 39 px: tauri.macos.conf.json). The browser has none, so what is measured is the room left for them.
+test.describe('on macOS', () => {
+  test.use({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)' });
+
+  const corner = (page: Page) => page.evaluate(() => {
+    const bar = document.querySelector('header.topbar')!.getBoundingClientRect();
+    const first = document.querySelector('header.topbar .brand')!.getBoundingClientRect();
+    return { top: bar.top, bottom: bar.bottom, left: bar.left, content: first.left };
+  });
+  const roomForButtons = async (page: Page) => {
+    const c = await corner(page);
+    expect(c.content).toBeGreaterThanOrEqual(96);
+    expect(c.left).toBeLessThan(26);
+    expect((c.top + c.bottom) / 2).toBe(39);
+  };
+
+  for (const size of [[1920, 1000], [1100, 700]] as [number, number][]) {
+    test(`at ${size.join('x')} the top bar leaves room for the system buttons and draws none`, async ({ page }) => {
+      await boot(page, size);
+      await expect(page.locator('.win-controls')).toHaveCount(0);
+      await roomForButtons(page);
+      expect(await page.evaluate(() => { const tb = document.querySelector('header.topbar')!; return tb.scrollWidth - tb.clientWidth; })).toBeLessThanOrEqual(0);
+      expect(await reachable(page, 'button[aria-label="Ambiente"]')).toBeNull();
+      expect(await reachable(page, 'button[aria-label="Altre azioni"]')).toBeNull();
+    });
+  }
+
+  test('the start screen leaves room too', async ({ page }) => {
+    await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], windowControls: true });
+    await page.goto('/');
+    await expect(page.getByRole('button', { name: /Apri Progetto/ })).toBeVisible();
+    await expect(page.locator('.win-controls')).toHaveCount(0);
+    await roomForButtons(page);
+  });
+
+  test('in full screen the system buttons are gone and so is their room', async ({ page }) => {
+    await boot(page, [1920, 1000]);
+    const fullscreen = (on: boolean) => page.evaluate(async (on) => {
+      const w = window as unknown as { __OPEN_SCHEMA_E2E__: { fullscreen?: boolean }; __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } };
+      w.__OPEN_SCHEMA_E2E__.fullscreen = on;
+      await w.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'tauri://resize', payload: { width: 1920, height: 1000 } });
+    }, on);
+    await fullscreen(true);
+    await expect(page.locator('header.topbar')).not.toHaveClass(/system-buttons/);
+    expect((await corner(page)).content).toBeLessThan(40);
+    await expect(page.locator('.win-controls')).toHaveCount(0);
+    await fullscreen(false);
+    await expect(page.locator('header.topbar')).toHaveClass(/system-buttons/);
+    await roomForButtons(page);
+  });
+});
+
+test('Windows and Linux keep their own window buttons and the top bar as it was', async ({ page }) => {
+  await boot(page, [1920, 1000]);
+  await expect(page.locator('.win-controls .win-btn')).toHaveCount(3);
+  await expect(page.locator('header.topbar')).not.toHaveClass(/system-buttons/);
+});

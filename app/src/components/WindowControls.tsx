@@ -2,23 +2,22 @@ import { useEffect, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Copy, Minus, Square, X } from 'lucide-react';
 import { tr } from '../lib/lang';
+import { hasSystemButtons, inTauri } from './windowChrome';
 
-/** In Tauri; in the browser tests only when a test asks for them (`windowControls`), to measure the top bar with them. */
-const inTauri = () => '__TAURI_INTERNALS__' in window && (!('__OPEN_SCHEMA_E2E__' in window) || !!(window as unknown as { __OPEN_SCHEMA_E2E__: { windowControls?: boolean } }).__OPEN_SCHEMA_E2E__.windowControls);
-
-/** Minimize / maximize / close for the undecorated Tauri window. Renders nothing in a plain browser. */
+/** Minimize / maximize / close for the undecorated Tauri window. Renders nothing in a plain browser, nor on macOS. */
 export function WindowControls() {
+  const own = inTauri() && !hasSystemButtons();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
-    if (!inTauri()) return;
+    if (!own) return;
     const win = getCurrentWindow();
     win.isMaximized().then(setMaximized);
     const off = win.onResized(() => win.isMaximized().then(setMaximized));
     return () => { off.then((f) => f()); };
-  }, []);
+  }, [own]);
 
-  if (!inTauri()) return null;
+  if (!own) return null;
   const win = getCurrentWindow();
   return (
     <div className="win-controls">
