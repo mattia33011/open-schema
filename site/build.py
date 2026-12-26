@@ -1,5 +1,5 @@
 # index.html from its parts: python3 build.py, in this folder. t(en, it): English in the page, Italian beside it.
-import html
+import html, json
 def t(tag,en,it,attr=''): return f'<{tag}{" "+attr if attr else ""} data-it="{html.escape(it)}">{en}</{tag}>'
 def tab(name,c,rows,style='',cls=''):
     r=''.join(f'<div{" class=new id=paid style=height:26px" if len(x)>2 else ""}><span>{x[0]}</span><i>{x[1]}</i></div>' for x in rows)
@@ -30,13 +30,19 @@ jobs+=job(sh(0,18,'up',0)+sh(46,18,'up',2)+sh(92,18,'up',4,'#2FD0BC')+'<path cla
 jobs+=job(card(0,34,'#FF9364','up',0)+card(130,34,'#FF9364','up',1)+'<path class="dash" style="--d:3" pathLength="1" d="M74 60h56" stroke="#F5C35B" stroke-width="3"/><g class="up" style="--d:5"><circle cx="102" cy="60" r="15" fill="#F5C35B"/><path d="M102 52v9M102 67v.5" stroke="#2B1D00" stroke-width="3.5" stroke-linecap="round"/></g>','Catch problems early','Trova i problemi prima','Missing references, foreign keys without an index, redundant indexes, mismatched types.','Riferimenti mancanti, chiavi esterne senza indice, indici ridondanti, tipi che non combaciano.')
 jobs+=job('<g class="up"><rect x="0" y="8" width="170" height="104" rx="12" fill="#0E1C1E" stroke="#2C4245"/><path d="M0 30h170" stroke="#2C4245" stroke-width="2"/><circle cx="14" cy="19" r="3.5" fill="#7C979A"/><circle cx="26" cy="19" r="3.5" fill="#7C979A"/></g><path class="dash" style="--d:3" pathLength="1" d="M16 48h56" stroke="#2FD0BC" stroke-width="5" stroke-linecap="round"/><path class="dash" style="--d:4" pathLength="1" d="M16 66h66M16 80h50M16 94h60" stroke="#7C979A" stroke-width="3" stroke-linecap="round"/><g transform="translate(98 46) scale(.76)">'+card(0,0,'#B794FF','up',5)+'</g>','Share the documentation','Condividi la documentazione','One offline HTML file with every table and diagram.','Un solo file HTML offline con tutte le tabelle e i diagrammi.')
 shot=lambda l,alt:f'<picture class="{l}"><source media="(max-width: 860px)" srcset="phone-{l}.png" width="800" height="980"><img src="app-{l}.png" width="2880" height="1720" loading="lazy" alt="{html.escape(alt)}"></picture>'
+# What search engines read about the app.
+about=json.dumps({'@context':'https://schema.org','@type':'SoftwareApplication','name':'open-schema','url':SITE,
+ 'description':'A visual PostgreSQL schema modeller: ER diagrams over plain SQL files in Git, with every change by a coding agent reviewed by you.',
+ 'applicationCategory':'DeveloperApplication','operatingSystem':'macOS, Windows, Linux','image':SITE+'app-en.png',
+ 'downloadUrl':GH+'/releases/latest','sameAs':GH,'license':'https://www.apache.org/licenses/LICENSE-2.0','offers':{'@type':'Offer','price':'0','priceCurrency':'EUR'}})
 page=f'''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>open-schema: agents propose, you decide</title>
-<meta name="description" content="A visual modeller for PostgreSQL. Your coding agent edits the model; every change stays marked on the diagram until you accept or reject it.">
+<title>open-schema: visual PostgreSQL schema modeller, SQL in Git</title>
+<meta name="description" content="Free, open source PostgreSQL schema modeller: ER diagrams over plain SQL files in Git. Coding agents propose changes, you accept or reject each one.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="google-site-verification" content="8nWhwcRSOBdqgcy4D_ES8pTXkPlg-JpKyb4HJ7qa9qY">
 <link rel="canonical" href="{SITE}">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
@@ -45,6 +51,7 @@ page=f'''<!DOCTYPE html>
 <meta property="og:description" content="A visual modeller for PostgreSQL. Your schema stays plain SQL in Git, and every change by an agent waits for you.">
 <meta property="og:image" content="{SITE}app-en.png">
 <meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{about}</script>
 <link rel="preload" href="fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <script>document.documentElement.className = 'js'</script>

@@ -72,8 +72,8 @@ def parts(md):
 
 slug = lambda t: re.sub(r'[^\w\- ]', '', t.lower()).replace(' ', '-')  # as GitHub names its anchors
 english = parts(open('../README.md').read())
-# The title, the logo and the link to this site mean nothing here.
-english[0] = ('Overview', re.sub(r'^(<p align.*|# .*|\*\*\[See it .*)\n', '', english[0][1], flags=re.M).strip())
+# The title and the centred lines (logo, links, screenshot) mean nothing here.
+english[0] = ('Overview', re.sub(r'^(<p align.*|# .*)\n+', '', english[0][1], flags=re.M).strip())
 
 source = open('docs.it.md').read()
 MARK = re.compile(r'^<!-- ([^\n]+?)(?: @([0-9a-f]{10}))? -->\n## (.+)\n', re.M)
@@ -105,11 +105,17 @@ page = f'''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Documentation · open-schema</title>
+<title>Documentation · open-schema, PostgreSQL schema modeller</title>
 <meta name="description" content="How to install and use open-schema: diagrams, imports, PostgreSQL databases, coding agents, Git, the command line and Flyway migrations.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="canonical" href="https://mattia33011.github.io/open-schema/docs/">
 <link rel="icon" href="../logo.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://mattia33011.github.io/open-schema/docs/">
+<meta property="og:title" content="open-schema documentation">
+<meta property="og:description" content="Diagrams, imports, PostgreSQL databases, coding agents, Git, the command line and Flyway migrations.">
+<meta property="og:image" content="https://mattia33011.github.io/open-schema/app-en.png">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="../style.css">
 <link rel="stylesheet" href="../docs.css">
 </head>
