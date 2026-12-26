@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest] # macOS runs every night (nightly.yml): its machines keep pull requests waiting
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
