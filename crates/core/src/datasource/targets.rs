@@ -111,3 +111,22 @@ pub fn add_ignore(root: &Path, id: &str, patterns: &[String]) -> Result<(), Stri
     ensure_gitignore(root)?;
     write_private(&ignore_path(root, id)?, &serde_norway::to_string(&all).expect("strings serialize"))
 }
+
+/// Deletes the patterns ignored for a datasource, if any.
+pub fn remove_ignore(root: &Path, id: &str) -> Result<(), String> {
+    let p = ignore_path(root, id)?;
+    match std::fs::remove_file(&p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", p.display())),
+        _ => Ok(()),
+    }
+}
+
+/// The ignored patterns follow a datasource whose id changes; those left behind under the new id are replaced.
+pub fn rename_ignore(root: &Path, old: &str, new: &str) -> Result<(), String> {
+    let (from, to) = (ignore_path(root, old)?, ignore_path(root, new)?);
+    remove_ignore(root, new)?;
+    match std::fs::rename(&from, &to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", from.display())),
+        _ => Ok(()),
+    }
+}

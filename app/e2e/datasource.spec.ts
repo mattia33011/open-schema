@@ -257,6 +257,17 @@ test('Apply: a failure is shown per statement', async ({ page }) => {
   await expect(out.locator('[data-status=Skipped]')).toHaveCount(1);
 });
 
+test('Apply: what fails after the database changed is a warning next to the outcome', async ({ page }) => {
+  await boot(page, { applyWarning: 'Le modifiche sono nel database, ma la baseline non è stata aggiornata: disco pieno' });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al database');
+  await expect(d.getByLabel('Script DDL')).toContainText('CREATE TABLE shop.gift_cards');
+  await d.getByRole('button', { name: 'Esegui', exact: true }).click();
+  const out = dialog(page, 'Script applicato a shop_dev');
+  await expect(out.getByRole('alert')).toContainText('la baseline non è stata aggiornata: disco pieno');
+  await expect(out.locator('[data-status=Ok]').first()).toBeVisible();
+});
+
 test('Apply: a read-only datasource cannot run', async ({ page }) => {
   await boot(page, { compare: { ...CMP, read_only: true } });
   await openWay(page, 'Importa nel database dal Progetto');

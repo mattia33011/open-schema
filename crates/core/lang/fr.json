@@ -203,6 +203,7 @@
  "The area name cannot be empty": "Le nom de la zone ne peut pas être vide",
  "The area {} already exists": "La zone {} existe déjà",
  "The branch has no remote branch to pull from": "La branche n’a pas de branche distante à récupérer",
+ "The changes are in the database, but the baseline was not updated: {e}": "Les modifications sont dans la base de données, mais la baseline n'a pas été mise à jour : {e}",
  "The column is created again: its current values are lost": "La colonne est recréée : ses valeurs actuelles sont perdues",
  "The column {column} is used by a generated column: delete that one first": "La colonne {column} est utilisée par une colonne générée : supprimez d’abord celle-ci",
  "The column {new_name} already exists": "La colonne {new_name} existe déjà",

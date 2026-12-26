@@ -195,6 +195,7 @@ mod tests {
     fn compared(changes: Vec<Change>) -> Compared {
         let ds = open_schema_core::datasource::Datasources::parse("datasources: [{id: d, host: h, database: shop, user: u}]").unwrap().datasources.remove(0);
         Compared {
+            source: open_schema_core::compare::baseline::Source::of(&ds),
             target: Target { ds, env: Some("dev".into()), protected: false },
             version: "18.1".into(),
             database: "shop".into(),

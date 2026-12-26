@@ -285,11 +285,21 @@ keep_project: Array<string>,
  */
 split: Array<string>, };
 
+export type BaselineSource = { host: string, port: number, database: string, 
+/**
+ * `host:port` of the SSH tunnel: `localhost` behind two tunnels is two servers.
+ */
+ssh: string | null, };
+
 export type BaselineMeta = { 
 /**
  * When the baseline last changed (ISO 8601, UTC).
  */
-synced_at: string, server_version: string, };
+synced_at: string, server_version: string, 
+/**
+ * `None` in baselines written before it was stored: they are not used.
+ */
+source: BaselineSource | null, };
 
 export type PlanOptions = { 
 /**

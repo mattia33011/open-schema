@@ -2,13 +2,33 @@
 //! folders (read back with the same parser) and `meta.yaml` (SPEC §5.2).
 
 use super::Baseline;
-use crate::datasource::valid_id;
+use crate::datasource::{valid_id, Datasource};
 use crate::model::Schema;
 use crate::project::{layout, Config, Project, CONFIG_FILE};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Which database a baseline was taken from: a datasource can be edited to point at another one.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", ts(rename = "BaselineSource"))]
+pub struct Source {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    /// `host:port` of the SSH tunnel: `localhost` behind two tunnels is two servers.
+    #[serde(default)]
+    pub ssh: Option<String>,
+}
+
+impl Source {
+    pub fn of(ds: &Datasource) -> Self {
+        let ssh = ds.ssh.as_ref().map(|s| format!("{}:{}", s.host.to_lowercase(), s.port.unwrap_or(22)));
+        Self { host: ds.host.to_lowercase(), port: ds.port, database: ds.database.clone(), ssh }
+    }
+}
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +37,16 @@ pub struct Meta {
     /// When the baseline last changed (ISO 8601, UTC).
     pub synced_at: String,
     pub server_version: String,
+    /// `None` in baselines written before it was stored: they are not used.
+    #[serde(default)]
+    pub source: Option<Source>,
+}
+
+impl Meta {
+    /// Whether the baseline was taken from the database `ds` points at now.
+    pub fn is_of(&self, ds: &Datasource) -> bool {
+        self.source.as_ref() == Some(&Source::of(ds))
+    }
 }
 
 pub fn dir(root: &Path, id: &str) -> Result<PathBuf, String> {
@@ -75,6 +105,25 @@ pub fn save(root: &Path, id: &str, b: &Baseline, meta: &Meta) -> Result<(), Stri
     fs::rename(&tmp, &d).map_err(|e| format!("{}: {e}", d.display()))?;
     let _ = fs::remove_dir_all(&old);
     Ok(())
+}
+
+/// Deletes the baseline of a datasource, if any.
+pub fn remove(root: &Path, id: &str) -> Result<(), String> {
+    let d = dir(root, id)?;
+    match fs::remove_dir_all(&d) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", d.display())),
+        _ => Ok(()),
+    }
+}
+
+/// The baseline follows a datasource whose id changes; one left behind under the new id is replaced.
+pub fn rename(root: &Path, old: &str, new: &str) -> Result<(), String> {
+    let (from, to) = (dir(root, old)?, dir(root, new)?);
+    remove(root, new)?;
+    match fs::rename(&from, &to) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", from.display())),
+        _ => Ok(()),
+    }
 }
 
 /// Every stored baseline (datasource id → meta), e.g. to show "last Sync" per datasource.

@@ -14,7 +14,7 @@ use open_schema_core::ops::{ColumnUpdate, Edit, ModelOp};
 use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
-use open_schema_pg::apply::Outcome;
+use open_schema_pg::apply::{Outcome, Status};
 #[cfg(unix)]
 use open_schema_pg::connect::test as test_connection;
 use open_schema_pg::connect::Conn;
@@ -87,8 +87,9 @@ async fn dev_test_prod_with_rename() {
     let Some(pg) = Pg::start(None) else { return };
     let s = Setup::new(&pg, &["dev", "test", "prod"], |_| {});
     for env in ["dev", "test", "prod"] {
-        let (p, _) = align(&s, env).await;
+        let (p, o) = align(&s, env).await;
         assert!(!p.steps.is_empty());
+        assert_eq!(o.warning, None);
         pg.psql(env, "INSERT INTO public.\"user\" (email, full_name, tags) VALUES ('ada@example.com', 'Ada', '{vip}'), ('bob@example.com', 'Bob', '{}')").unwrap();
         assert_clean(&s, env).await;
         assert!(s.root().join(format!(".open-schema/baseline/{env}/meta.yaml")).is_file());
@@ -106,6 +107,56 @@ async fn dev_test_prod_with_rename() {
         let stored = std::fs::read_to_string(base.join("db/schema/public/user.sql")).unwrap();
         assert!(stored.contains("labels") && !stored.contains("tags"), "{env}: {stored}");
     }
+}
+
+/// The datasource is edited to point at another, empty database: nothing there was "removed" (#28).
+#[tokio::test]
+async fn the_baseline_of_another_database_is_not_used() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    assert!(!compare(&s, "dev").await.1.cmp.first);
+
+    pg.psql("postgres", "CREATE DATABASE other").unwrap();
+    let point_at = |db: &str| {
+        let mut all = Datasources::load(&s.datasources()).unwrap();
+        all.datasources[0].database = db.into();
+        all.save(&s.datasources()).unwrap();
+    };
+    point_at("other");
+    let (_, c) = compare(&s, "dev").await;
+    let removed: Vec<_> = c.cmp.changes.iter().filter(|x| x.side == Side::Db && x.db.is_none()).map(|x| &x.id).collect();
+    assert!(c.cmp.first && c.meta.is_none(), "the old database's baseline was used; removed: {removed:#?}");
+    // Only looking at the other database does not lose the baseline of the first.
+    point_at("dev");
+    assert!(!compare(&s, "dev").await.1.cmp.first);
+
+    // Edited between the comparison and Applica, which reloads the datasource: the baseline is
+    // still the one of the database that was changed.
+    edit(&s, vec![ModelOp::RenameColumn { table: user(), column: "tags".into(), new_name: "labels".into() }]);
+    let (mut conn, mut c) = compare(&s, "dev").await;
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    c.target.ds.database = "other".into();
+    let o = run_apply(&mut conn, &Project::open(s.root()).unwrap(), &c, &p, &PlanOptions::default(), Some("dev")).await.unwrap();
+    assert!(o.ok, "{o:?}");
+    point_at("other");
+    assert!(compare(&s, "dev").await.1.cmp.first);
+    point_at("dev");
+    assert_clean(&s, "dev").await;
+}
+
+/// The baseline cannot be saved after the commit: the outcome is still there, with a warning (#31).
+#[tokio::test]
+async fn an_error_after_the_commit_keeps_the_outcome() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    // A file sits where the folder should be; in real life a full disk, or missing permissions.
+    std::fs::create_dir_all(s.root().join(".open-schema")).unwrap();
+    std::fs::write(s.root().join(".open-schema/baseline"), "").unwrap();
+    let (_, o) = align(&s, "dev").await;
+    assert!(o.steps.iter().all(|x| x.status == Status::Ok), "{o:?}");
+    assert!(o.warning.as_ref().is_some_and(|w| w.contains("the baseline was not updated")), "{:?}", o.warning);
+    assert_ne!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
 }
 
 #[tokio::test]

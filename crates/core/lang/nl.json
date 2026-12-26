@@ -203,6 +203,7 @@
  "The area name cannot be empty": "De naam van het gebied mag niet leeg zijn",
  "The area {} already exists": "Het gebied {} bestaat al",
  "The branch has no remote branch to pull from": "De branch heeft geen remote branch om van te pullen",
+ "The changes are in the database, but the baseline was not updated: {e}": "De wijzigingen staan in de database, maar de baseline is niet bijgewerkt: {e}",
  "The column is created again: its current values are lost": "De kolom wordt opnieuw aangemaakt: de huidige waarden gaan verloren",
  "The column {column} is used by a generated column: delete that one first": "De kolom {column} wordt gebruikt door een gegenereerde kolom: verwijder die eerst",
  "The column {new_name} already exists": "De kolom {new_name} bestaat al",

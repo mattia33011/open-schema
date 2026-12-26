@@ -83,6 +83,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
     return (
       <Dialog width={780} title={o.ok ? tr('Script applicato a {0}', 'Script applied to {0}', cv.database) : tr('Esecuzione non riuscita su {0}', 'Run failed on {0}', cv.database)} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
         footer={<><button className="btn" onClick={() => void save(`${cv.database}.log`, result.log)}>{tr('Scarica log', 'Download log')}</button><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Chiudi', 'Close')}</button></>}>
+        {o.warning && <div className="banner" role="alert"><AlertTriangle size={14} />{o.warning}</div>}
         <div className="dlg-body" style={{ padding: 0 }}>
           {o.steps.map((s, i) => (
             <div key={i} className="out-row" data-status={s.status}>

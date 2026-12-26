@@ -68,6 +68,7 @@ fn bindings_are_up_to_date() {
         open_schema_core::compare::Change::decl(&cfg),
         open_schema_core::compare::Comparison::decl(&cfg),
         open_schema_core::compare::sync::SyncChoice::decl(&cfg),
+        open_schema_core::compare::baseline::Source::decl(&cfg),
         open_schema_core::compare::baseline::Meta::decl(&cfg),
         open_schema_core::plan::PlanOptions::decl(&cfg),
         open_schema_core::plan::Impact::decl(&cfg),

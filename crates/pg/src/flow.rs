@@ -4,7 +4,7 @@
 use crate::apply::{self, Outcome};
 use crate::connect::{connect, ssl_warning, Conn};
 use crate::introspect::{introspect, schema_names};
-use open_schema_core::compare::baseline::{self, Meta};
+use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, Targets};
@@ -89,6 +89,8 @@ pub struct Compared {
     pub db: Schema,
     pub base: Option<Baseline>,
     pub meta: Option<Meta>,
+    /// The database that was read: `target` may be reloaded before Applica, this may not.
+    pub source: Source,
     pub cmp: Comparison,
     /// SSL on a protected environment, objects that could not be read, uncommitted changes.
     pub warnings: Vec<String>,
@@ -154,14 +156,15 @@ pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_
     let mut conn = connect(&target.ds, secrets).await?;
     let (db, mut warnings) = introspect(&mut conn, &target.ds, project.config.manage_grants && !target.ds.ignore_grants).await?;
     warnings.extend(ssl_warning(&target.ds, target.protected));
-    let stored = baseline::load(&project.root, &target.ds.id)?;
+    // The baseline of another database (the datasource was edited) would show its tables as removed.
+    let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
     let (base, meta) = match stored {
         Some((b, m)) => (Some(b), Some(m)),
         None => (None, None),
     };
     let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?);
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let c = Compared { version: conn.version.clone(), database: conn.database.clone(), target, db, base, meta, cmp, warnings, ms };
+    let c = Compared { version: conn.version.clone(), database: conn.database.clone(), source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
     Ok((conn, c))
 }
 
@@ -169,7 +172,7 @@ pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_
 pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Result<(), String> {
     let prepared = prepare_db(&c.db, &options(project, &c.target)?);
     let b = base_after_sync(c.base.clone(), &prepared, &c.cmp, choice);
-    baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone() })
+    baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
@@ -180,7 +183,7 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
 }
 
 /// Runs a plan after checking the database did not change since the compare, then reads the
-/// database back and updates the baseline for the items fully applied.
+/// database back and updates the baseline for the items fully applied. `Err` means nothing was run.
 pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
     let grants = project.config.manage_grants && !c.target.ds.ignore_grants;
     // The guard runs first, before anything touches the database.
@@ -189,14 +192,22 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
     if now != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
-    let out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
+    let mut out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
     let ids = apply::applied_items(&out);
-    if !ids.is_empty() {
-        let (after, _) = introspect(conn, &c.target.ds, grants).await?;
-        let co = options(project, &c.target)?;
-        let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
-        let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
-        baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone() })?;
+    // The database has changed: from here on a failure is a warning, never the loss of the outcome.
+    if !ids.is_empty()
+        && let Err(e) = baseline_after_apply(conn, project, c, &ids, grants).await
+    {
+        out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
     Ok(out)
+}
+
+/// Reads the database back and stores the baseline of the applied items.
+async fn baseline_after_apply(conn: &mut Conn, project: &Project, c: &Compared, ids: &[String], grants: bool) -> Result<(), String> {
+    let (after, _) = introspect(conn, &c.target.ds, grants).await?;
+    let co = options(project, &c.target)?;
+    let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
+    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
+    baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }

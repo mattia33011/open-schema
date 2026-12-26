@@ -6,7 +6,7 @@ use crate::{schedule_autosave, with_session, AppState, Res};
 use open_schema_core::compare::baseline::{self, Meta};
 use open_schema_core::compare::sync::{sync_ops, SyncChoice};
 use open_schema_core::compare::{prepare_db, Change};
-use open_schema_core::datasource::{add_ignore, datasources_path, password_env_var, protected, Datasource, Datasources, Targets};
+use open_schema_core::datasource::{add_ignore, datasources_path, password_env_var, protected, remove_ignore, rename_ignore, Datasource, Datasources, Targets};
 use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
@@ -77,7 +77,9 @@ fn view(state: &AppState) -> Res<DatasourcesView> {
     let targets = Targets::load(&root)?;
     let environments = config.environments().into_iter().map(|e| EnvView { datasource: targets.0.get(&e.name).cloned(), name: e.name, color: e.color, protected: e.protected }).collect();
     let protected = all.datasources.iter().map(|d| (d.id.clone(), protected(&config, &targets, &d.id))).collect();
-    Ok(DatasourcesView { datasources: all.datasources, environments, protected, baselines: baseline::list(&root), path: path.to_string_lossy().into_owned() })
+    let mut baselines = baseline::list(&root);
+    baselines.retain(|id, m| all.get(id).is_some_and(|d| m.is_of(d)));
+    Ok(DatasourcesView { datasources: all.datasources, environments, protected, baselines, path: path.to_string_lossy().into_owned() })
 }
 
 #[tauri::command(async)]
@@ -107,6 +109,8 @@ pub fn ds_save(state: State<'_, AppState>, ds: Datasource, previous: Option<Stri
     if old != ds.id {
         let _ = OsKeyring.delete(&old);
         let root = root(&state)?;
+        baseline::rename(&root, &old, &ds.id)?;
+        rename_ignore(&root, &old, &ds.id)?;
         let mut t = Targets::load(&root)?;
         if let Some(env) = t.env_of(&old).map(String::from) {
             t.set(&env, Some(&ds.id));
@@ -126,6 +130,8 @@ pub fn ds_delete(state: State<'_, AppState>, id: String) -> Res<DatasourcesView>
     all.datasources.retain(|d| d.id != id);
     all.save(&path)?;
     let root = root(&state)?;
+    baseline::remove(&root, &id)?;
+    remove_ignore(&root, &id)?;
     let mut t = Targets::load(&root)?;
     if let Some(env) = t.env_of(&id).map(String::from) {
         t.set(&env, None);

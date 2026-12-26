@@ -37,6 +37,8 @@ pub struct Outcome {
     /// Every statement ran and the transaction (if any) was committed.
     pub ok: bool,
     pub ms: u32,
+    /// Something that failed after the database had already changed: the baseline was not updated.
+    pub warning: Option<String>,
 }
 
 fn ms(t: Instant) -> u32 {
@@ -157,7 +159,7 @@ pub async fn execute(c: &mut Conn, ds: &Datasource, protected: bool, confirm: Op
         }
         done.push(out);
     }
-    Ok(Outcome { steps: done, ok: !failed, ms: ms(start) })
+    Ok(Outcome { steps: done, ok: !failed, ms: ms(start), warning: None })
 }
 
 /// Items whose every statement succeeded (and stayed): their baseline is updated.
@@ -172,6 +174,10 @@ pub fn applied_items(o: &Outcome) -> Vec<String> {
 /// Plain-text log of an outcome ("Scarica log").
 pub fn log(o: &Outcome, header: &str) -> String {
     let mut out = format!("{header}\n{} in {} ms\n\n", if o.ok { open_schema_core::lang::pick("Completato", "Completed") } else { open_schema_core::lang::pick("Non riuscito", "Failed") }, o.ms);
+    if let Some(w) = &o.warning {
+        out.push_str(&open_schema_core::tr!("avviso: {w}", "warning: {w}"));
+        out.push_str("\n\n");
+    }
     for s in &o.steps {
         let st = match s.status {
             Status::Ok => "OK",
@@ -237,7 +243,7 @@ mod tests {
 
     #[test]
     fn only_fully_applied_items_count() {
-        let o = Outcome { steps: vec![so("a", Status::Ok), so("b", Status::Ok), so("b", Status::Failed), so("c", Status::Skipped), so("a", Status::Ok)], ok: false, ms: 3 };
+        let o = Outcome { steps: vec![so("a", Status::Ok), so("b", Status::Ok), so("b", Status::Failed), so("c", Status::Skipped), so("a", Status::Ok)], ok: false, ms: 3, warning: None };
         assert_eq!(applied_items(&o), ["a"]);
     }
 
@@ -248,8 +254,8 @@ mod tests {
         f.notices = vec!["NOTICE: n".into()];
         let mut ok = so("a", Status::Ok);
         ok.rows = Some(12);
-        let l = log(&Outcome { steps: vec![ok, f, so("c", Status::Skipped), so("d", Status::RolledBack)], ok: false, ms: 9 }, "shop");
-        for want in ["shop", "Failed in 9 ms", "[OK] 1 ms · 12 rows", "[ERROR]", "boom", "NOTICE: n", "NOT RUN", "ROLLED BACK"] {
+        let l = log(&Outcome { steps: vec![ok, f, so("c", Status::Skipped), so("d", Status::RolledBack)], ok: false, ms: 9, warning: Some("disk full".into()) }, "shop");
+        for want in ["shop", "Failed in 9 ms", "warning: disk full", "[OK] 1 ms · 12 rows", "[ERROR]", "boom", "NOTICE: n", "NOT RUN", "ROLLED BACK"] {
             assert!(l.contains(want), "{want}\n{l}");
         }
     }
