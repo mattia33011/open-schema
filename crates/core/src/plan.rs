@@ -139,7 +139,7 @@ fn concurrently(def: &str) -> String {
 }
 
 /// Statements that remove an object kept as text, or `None` when it cannot be removed automatically.
-fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {
+pub(crate) fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {
     let q = quote_qname(name);
     let creates = stmts.iter().filter(|o| stmt_rank(&o.sql) == 0 || kind == "trigger");
     let parsed: Vec<NodeEnum> = creates.filter_map(|o| pg_query::parse(&o.sql, 0).ok()).filter_map(|r| r.protobuf.stmts.first().and_then(|s| s.stmt.clone()).and_then(|n| n.node)).collect();
@@ -1207,7 +1207,8 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         }
         // A part of a table the target does not have (its rename was not chosen) would create a
         // partial table.
-        let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. });
+        // A trigger is one too, when its table is modelled.
+        let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. }) || matches!(&c.key.part, Part::Object { object } if object == "trigger" && p.tables.contains_key(&c.key.name));
         if table_part && !target.tables.contains_key(&c.key.name) {
             excluded.push((c.id.clone(), crate::tr!("Scegli anche la creazione o il rename di {}", "Also choose the creation or the rename of {}", c.key.name)));
             continue;

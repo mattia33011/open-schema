@@ -178,10 +178,15 @@ fn flyway(pg: &Pg, name: &str, old: &str, new: &str) {
 /// change, or, when something has to wait, with `values` (the enum change) committed first.
 /// Returns the items the first Apply left out.
 fn apply_twice(pg: &Pg, name: &str, db: &str, values: &str, project: &str) -> Vec<String> {
+    apply_twice_with_data(pg, name, db, "", values, project)
+}
+
+/// As [`apply_twice`], with rows in the two databases.
+fn apply_twice_with_data(pg: &Pg, name: &str, db: &str, data: &str, values: &str, project: &str) -> Vec<String> {
     let migrated = format!("{name}_migrate");
     for d in [name, &migrated] {
         pg.psql("postgres", &format!("CREATE DATABASE {d}")).unwrap();
-        pg.psql(d, db).unwrap();
+        pg.psql(d, &format!("{db}\n{data}")).unwrap();
     }
     let first = apply_all(pg, name, project);
     let second = apply_all(pg, name, project);
@@ -288,4 +293,27 @@ fn owned_by_a_column_that_waits() {
     let second = apply_all(&pg, "postgres", new);
     assert!(second.excluded.is_empty(), "{:?}", second.excluded);
     assert_eq!(pg.value("postgres", "SELECT pg_get_serial_sequence('public.u', 'n')"), "public.s");
+}
+
+#[test]
+fn renamed_table_with_triggers() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin new.n := new.n + 1; return new; end';";
+    let trigger = |name: &str, table: &str, when: &str| format!("CREATE TRIGGER {name} {when} ON public.{table} FOR EACH ROW EXECUTE FUNCTION public.tg();");
+    let old = format!("{f} CREATE TABLE public.old_t (id int CONSTRAINT t_pk PRIMARY KEY, n int); {} {}", trigger("trg", "old_t", "BEFORE INSERT"), trigger("trg2", "old_t", "BEFORE DELETE"));
+    let new = |when: &str| format!("{f}\n-- @prior old_t\nCREATE TABLE public.new_t (id int CONSTRAINT t_pk PRIMARY KEY, n int); {} {}", trigger("trg", "new_t", when), trigger("trg2", "new_t", "BEFORE DELETE"));
+    // The trigger follows the table: unchanged, it is not a difference.
+    let unchanged = new("BEFORE INSERT");
+    let ds = pg.datasource("d1", "x");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let ids: Vec<String> = compare(&sch(&unchanged), &sch(&old), None, &o).changes.into_iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["table:public.new_t"]);
+    for (name, project) in [("same", unchanged), ("changed", new("BEFORE INSERT OR UPDATE"))] {
+        let left = apply_twice_with_data(&pg, name, &old, "INSERT INTO public.old_t VALUES (1, 1);", "", &project);
+        assert!(left.is_empty(), "{left:?}");
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            pg.psql(&db, "INSERT INTO public.new_t VALUES (2, 1);").unwrap();
+            assert_eq!(pg.value(&db, "SELECT string_agg(n::text, ',' ORDER BY id) FROM public.new_t"), "2,2", "{db}");
+        }
+    }
 }

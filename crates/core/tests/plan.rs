@@ -975,3 +975,16 @@ fn an_enum_nothing_uses_is_created_again_when_a_change_would_wait() {
     assert_eq!(steps_sql(&steps), ["ALTER TYPE public.m ADD VALUE 'c';"]);
     assert_eq!(ex.len(), 1, "{ex:?}");
 }
+
+#[test]
+fn a_trigger_of_a_table_whose_rename_is_not_chosen_is_left_out() {
+    let t = |name: &str, when: &str| format!("CREATE TRIGGER trg {when} ON public.{name} FOR EACH ROW EXECUTE FUNCTION public.f();");
+    let db = sch(&format!("CREATE TABLE public.old_t (id int); {}", t("old_t", "BEFORE INSERT")));
+    let project = sch(&format!("-- @prior old_t\nCREATE TABLE public.new_t (id int); {}", t("new_t", "BEFORE UPDATE")));
+    let ds = ds("");
+    let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&project, &db, None, &co);
+    let out = plan(&project, &db, &cmp, &["trigger:public.new_t".to_string()], &PlanOptions::default(), &co);
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+}

@@ -11,11 +11,11 @@
 //! dependency-correct. A view's rank changes only when a view it reads
 //! changed, and the plan then rebuilds it (dropped in the V file, created from the new file).
 
-use crate::compare::{compare, object_name, CompareOptions};
+use crate::compare::{compare, object_name, CompareOptions, Part};
 use crate::datasource::Datasources;
 use crate::ddl::{full_script, functions_used_by_tables, view_deps};
 use crate::model::*;
-use crate::plan::{plan, PlanOptions};
+use crate::plan::{drop_object, plan, PlanOptions};
 use crate::project::layout::stmt_rank;
 use crate::sql::write::terminate;
 use std::collections::{BTreeMap, BTreeSet};
@@ -303,6 +303,15 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             sql = format!("-- {}{}\n{sql}", if s.destructive { "DESTRUCTIVE: " } else { "" }, flat(n));
         }
         if s.transactional { tx.push(sql) } else { outside.push(sql) }
+    }
+    // Triggers follow a renamed table, but their file is named after it: it is written under the new
+    // name, after they are dropped here, so that it can create them.
+    for c in cmp.changes.iter().filter(|c| c.key.part == Part::Table && c.rename.as_ref().is_some_and(|r| !r.proposed)) {
+        let q = &c.key.name;
+        let stmts: Vec<&Opaque> = current.opaque.iter().filter(|o| o.kind == "trigger" && o.name.as_ref() == Some(q)).collect();
+        if !stmts.is_empty() && changed.insert(("trigger".to_string(), object_name(q))) {
+            tx.extend(drop_object("trigger", q, &stmts).into_iter().flatten().map(|(sql, _)| if_exists(&terminate(&sql))));
+        }
     }
     // The outside file runs after the transaction one: nothing in it may be needed by that.
     if let Some(e) = outside_conflict(&tx, &outside) {
