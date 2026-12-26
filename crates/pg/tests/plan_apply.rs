@@ -450,3 +450,32 @@ fn a_self_reference_to_a_unique_index_creates_on_an_empty_database() {
         assert!(changes.is_empty(), "{name}: {:?}", changes.iter().map(|c| &c.id).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn rename_retype_and_generated_column_together() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE viewer;").unwrap();
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let schema = |table: &str, a: &str, b: &str| {
+        format!(
+            "CREATE TABLE public.{table} (id int CONSTRAINT k PRIMARY KEY, a {a}, b int {b}, code text, parent text);
+             CREATE INDEX x_b ON public.{table} (b, a);
+             CREATE UNIQUE INDEX x_code ON public.{table} (code);
+             ALTER TABLE public.{table} ADD CONSTRAINT x_parent FOREIGN KEY (parent) REFERENCES public.{table} (code);
+             CREATE TRIGGER trg BEFORE INSERT ON public.{table} FOR EACH ROW EXECUTE FUNCTION public.tg();
+             CREATE VIEW public.v AS SELECT a, b FROM public.{table};
+             GRANT SELECT ON TABLE public.v TO viewer;"
+        )
+    };
+    let db = format!("{f} {}", schema("old_t", "int", ""));
+    let new = format!("{f}\n-- @prior old_t\n{}", schema("new_t", "bigint", "GENERATED ALWAYS AS (a * 2) STORED"));
+    let data = "INSERT INTO public.old_t VALUES (1, 1, 7, 'x', NULL), (2, 2, 9, 'y', 'x');";
+    let left = apply_twice_with_data(&pg, "mixed", &db, data, "", &new);
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["mixed", "mixed_migrate"] {
+        assert_eq!(pg.value(db, "SELECT string_agg(a || ':' || b, ',' ORDER BY a) FROM public.v"), "1:2,2:4", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_indexes WHERE indexname IN ('x_b', 'x_code')"), "2", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg' AND tgrelid = 'public.new_t'::regclass"), "1", "{db}");
+        assert_eq!(pg.value(db, "SELECT has_table_privilege('viewer', 'public.v', 'SELECT')"), "t", "{db}");
+    }
+}
