@@ -4,6 +4,7 @@
 
 use crate::guide::GUIDE;
 use serde_json::{json, Map, Value};
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -433,6 +434,23 @@ Add this to the agent's instructions file (`AGENTS.md` is read by most agents):
 
 {GUIDE}"
     )
+}
+
+/// Whether `exe` is inside the mounted folder of an AppImage. The variables alone do not tell it: a
+/// process started by another AppImage (an editor, say) inherits them.
+fn in_appimage(exe: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> bool {
+    env("APPDIR").is_some_and(|d| exe.starts_with(fs::canonicalize(&d).unwrap_or_else(|_| d.into())))
+}
+
+/// What the installed command points to. In an AppImage, `exe` is in a folder that is mounted while
+/// the app runs: the file that stays is the AppImage itself.
+pub fn command_target(exe: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> PathBuf {
+    env("APPIMAGE").filter(|_| in_appimage(exe, env)).map_or_else(|| exe.to_path_buf(), PathBuf::from)
+}
+
+/// The folder a command was typed in, when an AppImage started it: it runs in its mounted folder.
+pub fn started_in(exe: &Path, env: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    env("OWD").filter(|_| in_appimage(exe, env)).map(PathBuf::from)
 }
 
 /// Makes `open-schema` runnable from a terminal: a link in `~/.local/bin` (Linux, macOS) or a

@@ -171,6 +171,10 @@ fn only_postgres(d: Dialect) -> Result<Dialect, String> {
 /// `main` of the binary: real streams and current folder.
 pub fn main_with(args: Vec<String>) -> i32 {
     open_schema_core::lang::set(open_schema_core::lang::load(&|k| std::env::var(k).ok()));
+    // An AppImage runs in its mounted folder: relative paths are of the folder the command was typed in.
+    if let Some(dir) = std::env::current_exe().ok().and_then(|exe| setup::started_in(&exe, &|k| std::env::var_os(k))) {
+        let _ = std::env::set_current_dir(dir);
+    }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     run(&args, &cwd, &mut std::io::stdout(), &mut std::io::stderr())
 }
