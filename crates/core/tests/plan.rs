@@ -143,6 +143,13 @@ fn dropped_tables_are_destructive_with_impact() {
     assert_eq!(v, ["ALTER TABLE s.b DROP CONSTRAINT f;", "DROP TABLE s.a;"], "kept FK to a dropped table goes first");
 }
 
+#[test]
+fn foreign_key_moved_away_from_a_dropped_table_is_dropped_once() {
+    let c = |r: &str| format!("CREATE TABLE s.y (id int PRIMARY KEY);\nCREATE TABLE s.c (r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES s.{r} (id));");
+    let v = mig(&format!("CREATE TABLE s.x (id int PRIMARY KEY);\n{}", c("x")), &c("y"));
+    assert_eq!(v, ["ALTER TABLE s.c DROP CONSTRAINT f;", "ALTER TABLE s.c ADD CONSTRAINT f\n  FOREIGN KEY (r) REFERENCES s.y (id);", "DROP TABLE s.x;"]);
+}
+
 fn col_stmts(a: &str, b: &str) -> (Vec<Step>, Vec<String>) {
     let (s, _) = mig_full(&format!("CREATE TABLE public.t ({a});"), &format!("CREATE TABLE public.t ({b});"), &Renames::default(), &PlanOptions::default());
     let v = steps_sql(&s);

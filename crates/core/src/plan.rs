@@ -416,8 +416,9 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         // Foreign keys of other tables towards it go first.
         for (fq, ft) in &cur.tables {
             for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && fq != q && to.tables.contains_key(fq)) {
-                if !to.tables[fq].foreign_keys.iter().any(|x| x.name == f.name) {
-                    continue; // dropped above with its own table's changes
+                // Removed, changed and rebuilt ones are dropped above with their own table's changes.
+                if !to.tables[fq].foreign_keys.contains(f) || rebuild.contains(&(fq.clone(), f.name.clone())) {
+                    continue;
                 }
                 ph.drop_fks.push(Step { item: None, ..st(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(fq), quote_ident(&f.name)), &key(fq, Part::ForeignKey { name: f.name.clone() })) });
             }

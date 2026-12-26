@@ -472,3 +472,24 @@ fn incremental_from_ref_sees_changed_views() {
     assert!(f.iter().any(|n| n.starts_with("R__") && p.read(&format!("migrations/{n}")).contains("SELECT id, a")), "{f:?}");
     assert!(f.iter().any(|n| n.starts_with('V') && p.read(&format!("migrations/{n}")).contains("DROP VIEW IF EXISTS public.v")), "{f:?}");
 }
+
+/// Commits `after` over a baseline of `before` and returns the text of the migration written.
+fn migration(before: &str, after: &str, args: &[&str]) -> (P, String) {
+    let p = P::new(before);
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(after);
+    p.commit();
+    let (c, o, e) = p.mig(args);
+    assert_eq!(c, 0, "{o}{e}");
+    let v = v_files(&p);
+    let text = p.read(&format!("migrations/{}", v[v.len() - 1]));
+    (p, text)
+}
+
+#[test]
+fn foreign_key_moved_away_from_a_dropped_table_is_dropped_once() {
+    let c = |r: &str| format!("CREATE TABLE public.y (id int PRIMARY KEY);\nCREATE TABLE public.c (r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES public.{r} (id));\n");
+    let (_, v) = migration(&format!("CREATE TABLE public.x (id int PRIMARY KEY);\n{}", c("x")), &c("y"), &["--allow-destructive"]);
+    assert_eq!(v.matches("DROP CONSTRAINT f;").count(), 1, "{v}");
+}
