@@ -5,7 +5,8 @@ mod common;
 
 use common::Pg;
 use open_schema_core::compare::{compare, CompareOptions};
-use open_schema_core::flyway::incremental;
+use open_schema_core::ddl::full_script;
+use open_schema_core::flyway::{baseline, incremental};
 use open_schema_core::model::Schema;
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::sql::{assemble, parse_file};
@@ -429,4 +430,24 @@ fn stored_to_virtual_keeps_the_checks_and_a_waiting_column_keeps_its_index() {
     let left = apply_twice(&pg, "waits", &schema("'a'", ""), &schema("'a', 'c'", ""), &new);
     assert_eq!(left, ["column:public.t.b"]);
     assert_eq!(pg.value("waits", "SELECT count(*) FROM pg_indexes WHERE indexname = 't_b'"), "1");
+}
+
+#[test]
+fn a_self_reference_to_a_unique_index_creates_on_an_empty_database() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.t (id int PRIMARY KEY, code text, parent text);
+               CREATE UNIQUE INDEX t_code ON public.t (code);
+               ALTER TABLE public.t ADD CONSTRAINT t_p FOREIGN KEY (parent) REFERENCES public.t (code);
+               CREATE TABLE public.c (id int PRIMARY KEY, code text, CONSTRAINT c_t FOREIGN KEY (code) REFERENCES public.t (code));";
+    let schema = sch(sql);
+    let files = baseline(&schema, "202601010000", "x");
+    let migrated: Vec<String> = files.into_iter().map(|f| f.sql).collect();
+    for (name, script) in [("script", full_script(&schema).join("\n")), ("baseline", format!("BEGIN;\n{}\nCOMMIT;", migrated.join("\n")))] {
+        pg.psql("postgres", &format!("CREATE DATABASE {name}")).unwrap();
+        pg.psql(name, &script).unwrap_or_else(|e| panic!("{name}: {e}\n{script}"));
+        let ds = pg.datasource("d1", name);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let changes = compare(&schema, &read(&pg, name), None, &o).changes;
+        assert!(changes.is_empty(), "{name}: {:?}", changes.iter().map(|c| &c.id).collect::<Vec<_>>());
+    }
 }

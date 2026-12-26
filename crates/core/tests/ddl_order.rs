@@ -59,3 +59,18 @@ fn objects_come_in_dependency_order() {
     order(&["CREATE TABLE public.c1", "CREATE TABLE public.c2", "fk_c2_c1", "ADD PRIMARY KEY (id)", "fk_c1_c2"]);
     order(&["fk_opaque", "CREATE SEQUENCE a.s2", "CREATE VIEW", "CREATE TRIGGER", "GRANT"]);
 }
+
+#[test]
+fn a_self_reference_comes_after_the_unique_index_it_needs() {
+    let sql = "CREATE TABLE public.t (id int PRIMARY KEY, code text, parent text, boss int);
+               CREATE UNIQUE INDEX t_code ON public.t (code);
+               ALTER TABLE public.t ADD CONSTRAINT t_p FOREIGN KEY (parent) REFERENCES public.t (code);
+               CREATE TABLE public.u (id int PRIMARY KEY, boss int REFERENCES public.u (id));
+               CREATE INDEX u_boss ON public.u (boss);";
+    let (stmts, _) = parse_file(sql).unwrap();
+    let s = full_script(&assemble(vec![("t.sql".into(), stmts)]).0);
+    let at = |needle: &str| s.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} not in {s:#?}"));
+    assert!(at("CREATE UNIQUE INDEX t_code") < at("CONSTRAINT t_p\n"), "{s:#?}");
+    // A self-reference to the primary key needs no index: it stays right after its table.
+    assert!(at("u_boss_fkey") < at("CREATE INDEX u_boss"), "{s:#?}");
+}

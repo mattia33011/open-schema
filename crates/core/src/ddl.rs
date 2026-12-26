@@ -99,6 +99,14 @@ fn without_annotations(t: &Table) -> Table {
     t
 }
 
+/// Whether the primary key or a UNIQUE constraint of `t` is on exactly these columns; none stand for
+/// the primary key.
+fn has_key(t: &Table, columns: &[String]) -> bool {
+    let wanted: BTreeSet<&String> = columns.iter().collect();
+    wanted.is_empty()
+        || t.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if columns.iter().collect::<BTreeSet<_>>() == wanted))
+}
+
 /// The whole schema as an ordered list of statements, each ending with `;`.
 pub fn full_script(schema: &Schema) -> Vec<String> {
     let mut out = vec!["SET check_function_bodies = false;".to_string()];
@@ -147,13 +155,22 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
             continue;
         };
         out.push(create_statement(&without_annotations(t)));
+        let indexes = t.indexes.iter().map(|i| stmt(&i.definition));
+        // A self-reference to columns no primary key or UNIQUE covers needs a unique index of the
+        // table: then the indexes go before the foreign keys.
+        let first = t.foreign_keys.iter().any(|f| &f.ref_table == q && !has_key(t, &f.ref_columns));
+        if first {
+            out.extend(indexes.clone());
+        }
         for fk in &t.foreign_keys {
             let target_opaque = opaque_tables.contains_key(&fk.ref_table);
             let ready = &fk.ref_table == q || (!target_opaque && (created.contains(&fk.ref_table) || !schema.tables.contains_key(&fk.ref_table)));
             let s = stmt(&fk_statement(q, fk));
             if ready { out.push(s) } else { deferred.push(s) }
         }
-        out.extend(t.indexes.iter().map(|i| stmt(&i.definition)));
+        if !first {
+            out.extend(indexes);
+        }
     }
     out.extend(of_kind("table-part").map(|o| stmt(&o.sql)));
     out.extend(deferred);
