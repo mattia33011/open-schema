@@ -512,3 +512,11 @@ fn enum_values_and_sequences_are_altered() {
     assert!(v.contains("ALTER TYPE public.mood ADD VALUE 'b';") && v.contains("ALTER SEQUENCE public.s INCREMENT BY 2;"), "{v}");
     assert!(!v.contains("DROP "), "{v}");
 }
+
+#[test]
+fn old_default_is_dropped_before_the_type_changes() {
+    let t = |c: &str| format!("CREATE TABLE public.t (n {c});\n");
+    let (_, v) = migration(&t("text DEFAULT '1'"), &t("int DEFAULT 1"), &["--allow-destructive"]);
+    let at = |x: &str| v.find(x).unwrap_or_else(|| panic!("{x}: {v}"));
+    assert!(at("DROP DEFAULT") < at("TYPE integer") && at("TYPE integer") < at("SET DEFAULT 1"), "{v}");
+}

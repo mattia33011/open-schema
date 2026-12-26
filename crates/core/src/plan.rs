@@ -885,6 +885,11 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
     if a.generated.is_some() && b.generated.is_none() {
         out.push(st(format!("{pre} DROP EXPRESSION"), k));
     }
+    // The old default may not cast to the new type: it goes first, and the new one is set after.
+    let redefault = a.default.is_some() && a.generated.is_none() && !widening(&a.data_type, &b.data_type);
+    if redefault {
+        out.push(st(format!("{pre} DROP DEFAULT"), k));
+    }
     if a.data_type != b.data_type || a.collation != b.collation {
         let coll = b.collation.as_ref().map(|c| format!(" COLLATE {c}")).unwrap_or_default();
         let using = if b.generated.is_some() { String::new() } else { format!(" USING {qc}::{}", b.data_type) };
@@ -897,11 +902,12 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
             out.push(destructive(s, &crate::tr!("{} → {}: possibile perdita di dati o errore di conversione", "{} → {}: possible data loss or conversion error", a.data_type, b.data_type), impact));
         }
     }
-    if a.default != b.default && b.identity.is_none() && b.generated.is_none() {
-        out.push(st(match &b.default {
-            Some(d) => format!("{pre} SET DEFAULT {d}"),
-            None => format!("{pre} DROP DEFAULT"),
-        }, k));
+    if (redefault || a.default != b.default) && b.identity.is_none() && b.generated.is_none() {
+        match &b.default {
+            Some(d) => out.push(st(format!("{pre} SET DEFAULT {d}"), k)),
+            None if !redefault => out.push(st(format!("{pre} DROP DEFAULT"), k)),
+            None => {}
+        }
     }
     if nn(b) && !nn(a) {
         let mut s = st(format!("{pre} SET NOT NULL"), k);
@@ -911,7 +917,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
     match (a.identity, b.identity) {
         (None, Some(i)) => {
             // Postgres refuses an identity on a column that has a default.
-            if a.default.is_some() {
+            if a.default.is_some() && !redefault {
                 out.push(st(format!("{pre} DROP DEFAULT"), k));
             }
             out.push(st(format!("{pre} ADD GENERATED {} AS IDENTITY", identity_word(i)), k));

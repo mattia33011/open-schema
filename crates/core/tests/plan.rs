@@ -190,6 +190,21 @@ fn column_changes() {
 }
 
 #[test]
+fn a_type_change_drops_the_old_default_first() {
+    let pre = "ALTER TABLE public.t ALTER COLUMN a";
+    let typed = format!("{pre} TYPE integer USING a::integer;");
+    let drop = format!("{pre} DROP DEFAULT;");
+    let v = |a: &str, b: &str| col_stmts(a, b).1;
+    assert_eq!(v("a text DEFAULT '1'", "a int DEFAULT 2"), [drop.clone(), typed.clone(), format!("{pre} SET DEFAULT 2;")]);
+    // The same text on both sides is set again.
+    assert_eq!(v("a text DEFAULT '1'", "a int DEFAULT '1'"), [drop.clone(), typed.clone(), format!("{pre} SET DEFAULT '1';")]);
+    assert_eq!(v("a text DEFAULT '1'", "a int"), [drop.clone(), typed.clone()]);
+    assert_eq!(v("a text NOT NULL DEFAULT '1'", "a int GENERATED ALWAYS AS IDENTITY"), [drop.clone(), typed.clone(), format!("{pre} ADD GENERATED ALWAYS AS IDENTITY;")]);
+    // A widening keeps the default where it is.
+    assert_eq!(v("a int DEFAULT 1", "a bigint DEFAULT 1"), [format!("{pre} TYPE bigint USING a::bigint;")]);
+}
+
+#[test]
 fn identity_and_generated_columns() {
     let (_, v) = col_stmts("a int NOT NULL", "a int GENERATED ALWAYS AS IDENTITY");
     assert_eq!(v, ["ALTER TABLE public.t ALTER COLUMN a ADD GENERATED ALWAYS AS IDENTITY;"]);

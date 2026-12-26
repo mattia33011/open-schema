@@ -96,3 +96,23 @@ fn enum_and_sequence_in_use() {
     let out = apply(&pg, "used", old, new);
     assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
 }
+
+#[test]
+fn column_type_changed_together_with_its_default() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = |c: &str| format!("CREATE TABLE public.t (id int PRIMARY KEY, n {c});");
+    let info = "SELECT format_type(a.atttypid, NULL) || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-') || ' ' || a.attidentity::text \
+                FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = 'public.t'::regclass AND a.attname = 'n'";
+    for (name, after, want) in [
+        ("changed", "int DEFAULT 1", "integer 1"),
+        ("same", "int DEFAULT '1'", "integer 1"),
+        ("removed", "int", "integer -"),
+        ("identity", "int GENERATED ALWAYS AS IDENTITY", "integer - a"),
+    ] {
+        let before = if name == "identity" { "text NOT NULL DEFAULT '1'" } else { "text DEFAULT '1'" };
+        apply(&pg, name, &t(before), &t(after));
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            assert_eq!(pg.value(&db, info).trim_end(), want.trim_end(), "{db}");
+        }
+    }
+}
