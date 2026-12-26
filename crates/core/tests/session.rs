@@ -508,3 +508,191 @@ fn rename_onto_a_file_created_outside() {
     assert_eq!(conflicts, ["schema/public/b.sql"]);
     assert!(s.project.schema.tables.contains_key(&q("public", "a")) && s.project.schema.tables.contains_key(&q("public", "b")));
 }
+
+#[test]
+fn a_dropped_table_does_not_come_back_after_a_conflict_on_another() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    let tables = dir.path().join("schema/public");
+    fs::create_dir_all(&tables).unwrap();
+    fs::write(tables.join("a.sql"), "CREATE TABLE public.a (precious text);").unwrap();
+    fs::write(tables.join("c.sql"), "CREATE TABLE public.c (y int);").unwrap();
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    s.apply(vec![m(ModelOp::RenameTable { table: q("public", "a"), new_name: q("public", "b") })], None).unwrap();
+    s.apply(vec![m(ModelOp::DropTable { table: q("public", "c") })], None).unwrap();
+    fs::write(tables.join("b.sql"), "CREATE TABLE public.b (other int);").unwrap();
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/b.sql"]);
+    s.reload_from_disk().unwrap();
+    assert!(s.project.schema.tables.contains_key(&q("public", "a")));
+    assert!(!s.project.schema.tables.contains_key(&q("public", "c")));
+}
+
+/// A Project with the given files under `schema/`.
+fn files(files: &[(&str, &str)]) -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    for (path, sql) in files {
+        let path = dir.path().join("schema").join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, sql).unwrap();
+    }
+    let s = Session::new(Project::open(dir.path()).unwrap());
+    (dir, s)
+}
+
+fn read(root: &Path, path: &str) -> String {
+    fs::read_to_string(root.join(path)).unwrap_or_default()
+}
+
+fn drop_table(name: &str) -> Op {
+    m(ModelOp::DropTable { table: q("public", name) })
+}
+
+fn rename_table(from: &str, to: &str) -> Op {
+    m(ModelOp::RenameTable { table: q("public", from), new_name: q("public", to) })
+}
+
+fn outside(root: &Path, path: &str, sql: &str) {
+    fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+    fs::write(root.join(path), sql).unwrap();
+}
+
+fn has(s: &Session, name: &str) -> bool {
+    s.project.schema.tables.contains_key(&q("public", name))
+}
+
+#[test]
+fn a_drop_from_a_file_with_several_tables_holds_while_another_of_them_is_in_conflict() {
+    let dump = "SET statement_timeout = 0;\n\n-- kept by hand\nCREATE TABLE public.a (precious text);\n\n-- @flag old\nCREATE TABLE public.c (y int PRIMARY KEY);\nCREATE INDEX c_y_idx ON public.c (y);\nCOMMENT ON TABLE public.c IS 'gone; all of it';\n\n-- @flag keep\nCREATE TABLE public.e (z int);\n";
+    let (dir, mut s) = files(&[("dump.sql", dump)]);
+    s.apply(vec![rename_table("a", "b"), drop_table("c")], None).unwrap();
+    outside(dir.path(), "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+    let r = s.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
+    let left = read(dir.path(), "schema/dump.sql");
+    assert!(left.contains("precious") && left.contains("-- kept by hand") && left.contains("public.e") && left.contains("SET statement_timeout"), "{left}");
+    assert!(!left.contains("public.c") && !left.contains("@flag old") && left.contains("@flag keep"), "{left}");
+    s.reload_from_disk().unwrap();
+    assert!(has(&s, "a") && has(&s, "b") && has(&s, "e") && !has(&s, "c"));
+}
+
+/// The cut would be wrong here (the statements are not in the file as they are read): the file is
+/// kept whole.
+#[test]
+fn a_held_file_that_cannot_be_cut_exactly_is_kept_whole() {
+    let dump = "create schema s create table a (precious text) create table c (y int);";
+    let (dir, mut s) = files(&[("dump.sql", dump)]);
+    let n = |t: &str| q("s", t);
+    s.apply(vec![m(ModelOp::RenameTable { table: n("a"), new_name: n("b") }), m(ModelOp::DropTable { table: n("c") })], None).unwrap();
+    outside(dir.path(), "schema/s/b.sql", "CREATE TABLE s.b (other int);");
+    assert_eq!(s.save().unwrap().conflicts, ["schema/s/b.sql"]);
+    assert_eq!(read(dir.path(), "schema/dump.sql"), dump);
+}
+
+#[test]
+fn a_drop_holds_when_a_table_of_the_same_file_is_split_into_a_conflict() {
+    let (dir, mut s) = files(&[("dump.sql", "CREATE TABLE public.a (precious text);\nCREATE TABLE public.c (y int);\n")]);
+    s.apply(vec![drop_table("c")], None).unwrap();
+    outside(dir.path(), "schema/public/a.sql", "CREATE TABLE public.a (other int);");
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/a.sql"]);
+    s.reload_from_disk().unwrap();
+    assert!(read(dir.path(), "schema/dump.sql").contains("precious"));
+    assert!(!has(&s, "c"));
+}
+
+#[test]
+fn a_table_that_moves_to_a_file_in_conflict_stays_while_a_dropped_one_goes() {
+    let (dir, mut s) = files(&[("public/a.sql", "CREATE TABLE public.a (precious text);"), ("public/c.sql", "CREATE TABLE public.c (y int);"), ("public/e.sql", "CREATE TABLE public.e (kept int);")]);
+    // `e` gets the name of `c`, which was dropped, and `a` one whose file appears outside.
+    s.apply(vec![drop_table("c"), rename_table("e", "c"), rename_table("a", "b")], None).unwrap();
+    outside(dir.path(), "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+    let r = s.save().unwrap();
+    assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
+    // The table renamed with success leaves its old file.
+    assert_eq!(r.deleted, ["schema/public/e.sql"], "{r:?}");
+    assert!(read(dir.path(), "schema/public/c.sql").contains("kept"));
+    assert!(read(dir.path(), "schema/public/a.sql").contains("precious"));
+}
+
+/// `a` goes to `b`, which cannot be written, and `c` takes its name: `a.sql` must not be rewritten.
+#[test]
+fn a_name_taken_over_does_not_overwrite_the_table_that_had_it() {
+    let (dir, mut s) = files(&[("public/a.sql", "CREATE TABLE public.a (precious text);"), ("public/c.sql", "CREATE TABLE public.c (y int);")]);
+    s.apply(vec![rename_table("a", "b"), rename_table("c", "a")], None).unwrap();
+    outside(dir.path(), "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/b.sql"]);
+    assert!(read(dir.path(), "schema/public/a.sql").contains("precious"));
+    assert!(read(dir.path(), "schema/public/c.sql").contains("y int"));
+
+    // Once the other file is gone, the same save goes through.
+    fs::remove_file(dir.path().join("schema/public/b.sql")).unwrap();
+    assert!(s.save().unwrap().conflicts.is_empty());
+    assert!(read(dir.path(), "schema/public/b.sql").contains("precious"));
+    assert!(read(dir.path(), "schema/public/a.sql").contains("y int"));
+    assert!(!dir.path().join("schema/public/c.sql").exists());
+}
+
+#[test]
+fn tables_that_swap_names_are_saved() {
+    let (dir, mut s) = files(&[("public/a.sql", "CREATE TABLE public.a (one int);"), ("public/c.sql", "CREATE TABLE public.c (two int);")]);
+    s.apply(vec![rename_table("a", "t"), rename_table("c", "a"), rename_table("t", "c")], None).unwrap();
+    s.save().unwrap();
+    assert!(read(dir.path(), "schema/public/a.sql").contains("two"));
+    assert!(read(dir.path(), "schema/public/c.sql").contains("one"));
+}
+
+#[test]
+fn an_undone_drop_is_no_longer_a_drop() {
+    let (dir, mut s) = files(&[("public/c.sql", "CREATE TABLE public.c (precious text);")]);
+    s.apply(vec![drop_table("c")], None).unwrap();
+    s.undo().unwrap();
+    s.apply(vec![rename_table("c", "d")], None).unwrap();
+    outside(dir.path(), "schema/public/d.sql", "CREATE TABLE public.d (other int);");
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/d.sql"]);
+    assert!(read(dir.path(), "schema/public/c.sql").contains("precious"));
+}
+
+/// Grants and views are kept as text: they stay, or move only once their new file is written.
+#[test]
+fn a_drop_with_views_and_grants_around_a_conflict() {
+    let (dir, mut s) = files(&[("dump.sql", "CREATE TABLE public.a (precious text);\nCREATE VIEW public.v AS SELECT 1;\nGRANT SELECT ON public.a TO reader;\n"), ("public/c.sql", "CREATE TABLE public.c (y int);\nGRANT SELECT ON public.c TO reader;\n")]);
+    s.apply(vec![drop_table("c")], None).unwrap();
+    outside(dir.path(), "schema/public/views/v.sql", "CREATE VIEW public.v AS SELECT 2;");
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/views/v.sql"]);
+    assert!(read(dir.path(), "schema/dump.sql").contains("SELECT 1"));
+    let c = read(dir.path(), "schema/public/c.sql");
+    assert!(!c.contains("CREATE TABLE") && c.contains("GRANT SELECT ON public.c"), "{c}");
+}
+
+#[test]
+fn a_deleted_diagram_does_not_come_back_after_a_conflict_on_another() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    for name in ["gone", "moved"] {
+        outside(dir.path(), &format!("diagrams/{name}.yaml"), &format!("diagram: {name}\n"));
+    }
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    let d = |op| Op::Diagram(op);
+    s.apply(vec![d(DiagramOp::DeleteDiagram { path: "diagrams/gone.yaml".into() }), d(DiagramOp::RenameDiagram { path: "diagrams/moved.yaml".into(), name: "moved".into(), new_path: Some("diagrams/new.yaml".into()) })], None).unwrap();
+    outside(dir.path(), "diagrams/new.yaml", "diagram: theirs\n");
+    assert_eq!(s.save().unwrap().conflicts, ["diagrams/new.yaml"]);
+    s.reload_from_disk().unwrap();
+    assert_eq!(s.project.diagrams.keys().collect::<Vec<_>>(), ["diagrams/moved.yaml", "diagrams/new.yaml"]);
+}
+
+/// A diagram goes to a file that cannot be written and another takes its path: the file is kept.
+#[test]
+fn a_diagram_path_taken_over_does_not_overwrite_the_diagram_that_had_it() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    for name in ["one", "two"] {
+        outside(dir.path(), &format!("diagrams/{name}.yaml"), &format!("diagram: {name}\n"));
+    }
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    let rename = |from: &str, to: &str, name: &str| Op::Diagram(DiagramOp::RenameDiagram { path: format!("diagrams/{from}.yaml"), name: name.into(), new_path: Some(format!("diagrams/{to}.yaml")) });
+    s.apply(vec![rename("one", "three", "one"), rename("two", "one", "two")], None).unwrap();
+    outside(dir.path(), "diagrams/three.yaml", "diagram: theirs\n");
+    assert_eq!(s.save().unwrap().conflicts, ["diagrams/three.yaml"]);
+    assert!(read(dir.path(), "diagrams/one.yaml").contains("one"));
+    assert!(read(dir.path(), "diagrams/two.yaml").contains("two"));
+}

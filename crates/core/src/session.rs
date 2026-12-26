@@ -4,6 +4,7 @@
 
 use crate::model::*;
 use crate::ops::{apply_diagram_op, apply_model_op, DiagramOp, ModelOp, State};
+use crate::project::moves::Moves;
 use crate::project::{Diagram, Project};
 use crate::review::{self, AiMark, ReviewItem, ReviewOp, Scope};
 use serde::{Deserialize, Serialize};
@@ -244,7 +245,9 @@ impl Session {
         let acc_before = self.accepted.clone().unwrap_or_default();
         let mut acc = acc_before.clone();
         let mut reviewed = false;
+        let mut moves = self.project.moves.clone();
         for op in ops {
+            record(&mut moves, &op);
             match op {
                 Op::Model(m) => apply_model_op(&mut next, m)?,
                 Op::Diagram(d) => apply_diagram_op(&mut next, d)?,
@@ -253,7 +256,11 @@ impl Session {
                         return Err(crate::lang::pick("Revisione non attiva per questo Progetto", "Review is not active for this Project").into());
                     }
                     reviewed = true;
+                    let before = next.clone();
                     review::apply(&mut next, &mut acc, r)?;
+                    // A Reject puts objects back or takes them away: what it moved is not known.
+                    diff(&before.tables, &next.tables).into_iter().filter(|(_, (a, b))| a.is_none() || b.is_none()).for_each(|(k, _)| moves.tables.forget(&k));
+                    diff(&before.diagrams, &next.diagrams).into_iter().filter(|(_, (a, b))| a.is_none() || b.is_none()).for_each(|(k, _)| moves.diagrams.forget(&k));
                 }
             }
         }
@@ -287,6 +294,7 @@ impl Session {
             return Err(crate::tr!("{p} non è valido: correggi il file prima di modificare il diagramma", "{p} is not valid: fix the file before changing the diagram"));
         }
         self.set_state(next);
+        self.project.moves = moves;
         if self.accepted.is_some() && !acc_delta.is_empty() {
             self.accepted = Some(acc);
             self.accepted_dirty = true;
@@ -477,6 +485,8 @@ impl Session {
         if let Some((a, b)) = &delta.opaque {
             self.project.schema.opaque = if backwards { a.clone() } else { b.clone() };
         }
+        delta.tables.keys().for_each(|k| self.project.moves.tables.forget(k));
+        delta.diagrams.keys().for_each(|k| self.project.moves.diagrams.forget(k));
         self.dirty = true;
         Ok(self.patch_of(delta))
     }
@@ -512,6 +522,19 @@ impl Session {
             self.forget_keys();
         }
         Ok((changed.then(|| self.patch_of(&delta)), conflicts))
+    }
+}
+
+/// Notes what a save cannot tell from names: which content was dropped and which was renamed.
+fn record(moves: &mut Moves, op: &Op) {
+    match op {
+        Op::Model(ModelOp::CreateTable { table }) => moves.tables.create(&table.name),
+        Op::Model(ModelOp::DropTable { table }) => moves.tables.drop_it(table),
+        Op::Model(ModelOp::RenameTable { table, new_name }) => moves.tables.rename(table, new_name),
+        Op::Diagram(DiagramOp::CreateDiagram { path, .. }) => moves.diagrams.create(path),
+        Op::Diagram(DiagramOp::DeleteDiagram { path }) => moves.diagrams.drop_it(path),
+        Op::Diagram(DiagramOp::RenameDiagram { path, new_path: Some(to), .. }) => moves.diagrams.rename(path, to),
+        _ => {}
     }
 }
 

@@ -3,11 +3,13 @@
 pub mod config;
 pub mod diagram;
 pub mod layout;
+pub(crate) mod moves;
 
 use crate::model::*;
 use crate::sql::{assemble, parse_file};
 pub use config::Config;
 pub use diagram::Diagram;
+use moves::{Leaving, Rendered};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,8 @@ pub struct Project {
     /// Files that held statements or diagrams: only these may be deleted when their content moves.
     /// Empty and comment-only files are never deleted.
     owned: BTreeSet<String>,
+    /// Drops and renames not all on disk yet, recorded by the [`crate::session::Session`].
+    pub(crate) moves: moves::Moves,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -148,7 +152,7 @@ impl Project {
             on_disk.insert(path, text);
         }
 
-        let mut project = Self { root, config, schema, diagrams, issues, invalid_files, config_text, on_disk, owned };
+        let mut project = Self { root, config, schema, diagrams, issues, invalid_files, config_text, on_disk, owned, moves: Default::default() };
         project.rebind_and_check_diagrams();
         Ok(project)
     }
@@ -206,13 +210,15 @@ impl Project {
     /// Invalid files are never written or deleted.
     ///
     /// Content is never removed before it is written elsewhere: files that give nothing up are
-    /// written first, then the others, then the old files are deleted. If an SQL file could not be
-    /// written, no SQL file is deleted and none loses a table or another object (the same for
-    /// diagram files); a later save does it.
+    /// written first, then the others, each after the files its content moves to, then the old files
+    /// are deleted. If an SQL file could not be written, a file keeps what was going there, and what
+    /// cannot be told to be dropped or written elsewhere (the same for diagram files); a later save
+    /// does the rest. A file kept this way still loses the statements of the tables that were dropped.
     pub fn save(&mut self) -> Result<SaveReport, String> {
         let files = self.render();
         let mut report = SaveReport::default();
         self.rename_case_only(&files, &mut report)?;
+        let rendered = Rendered::new(&files);
         let mut writes = vec![];
         for (path, content) in &files {
             if self.invalid_files.contains(path) {
@@ -231,30 +237,60 @@ impl Project {
                 report.conflicts.push(path.clone());
                 continue;
             }
-            let gives_up = path.ends_with(".sql") && disk.is_some_and(|old| loses_objects(&old, content));
-            writes.push((gives_up, path, content));
+            let leaving = disk.map(|old| rendered.leaving(&self.schema, &self.moves, path, &old)).unwrap_or_default();
+            writes.push((leaving, path, content));
         }
         // Every conflict is known by now, so nothing has to be undone.
-        let failed: BTreeSet<bool> = report.conflicts.iter().chain(&report.skipped).map(|p| p.ends_with(".sql")).collect();
-        writes.sort_by_key(|w| w.0);
-        for (gives_up, path, content) in writes {
-            if gives_up && failed.contains(&true) {
-                continue;
-            }
-            write_atomic(&self.root.join(path), content).map_err(|e| format!("{path}: {e}"))?;
-            self.on_disk.insert(path.clone(), content.clone());
-            self.owned.insert(path.clone());
-            report.written.push(path.clone());
+        let failed: BTreeSet<String> = report.conflicts.iter().chain(&report.skipped).cloned().collect();
+        let failed_kinds: BTreeSet<bool> = failed.iter().map(|p| p.ends_with(".sql")).collect();
+        let (mut pending, first): (Vec<_>, Vec<_>) = writes.into_iter().partition(|w| w.0.any);
+        for (_, path, content) in first {
+            self.write(path, content, &mut report)?;
         }
+        // Whether everything a file gives up is safe: dropped, or in files that are written by now.
+        let safe = |l: &Leaving, pending: &[(Leaving, &String, &String)]| !l.doubt && l.needs.iter().all(|n| !failed.contains(n) && !pending.iter().any(|w| w.1 == n));
+        while !pending.is_empty() {
+            let next = pending.iter().position(|w| safe(&w.0, &pending));
+            // Nothing safe is left: without failures of their kind, files that need each other (two
+            // tables that swap names) are written anyway, with failures they are kept.
+            let Some(i) = next.or_else(|| pending.iter().position(|w| !failed_kinds.contains(&w.1.ends_with(".sql")))) else { break };
+            let (_, path, content) = pending.remove(i);
+            self.write(path, content, &mut report)?;
+        }
+        let mut held: Vec<String> = pending.iter().map(|w| w.1.clone()).collect();
         for path in self.stale(&files) {
-            if !failed.contains(&path.ends_with(".sql")) {
+            let keep = failed_kinds.contains(&path.ends_with(".sql")) && !safe(&rendered.leaving(&self.schema, &self.moves, &path, &self.on_disk[&path]), &pending);
+            if keep {
+                held.push(path);
+            } else {
                 self.delete(&path, &mut report)?;
             }
+        }
+        // A file kept for some of its tables still loses the ones that were dropped.
+        for path in held.iter().filter(|p| p.ends_with(".sql")) {
+            let old = &self.on_disk[path];
+            if let Some(content) = moves::without_dropped(&self.schema, &self.moves, old)
+                && fs::read_to_string(self.root.join(path)).ok().as_ref() == Some(old)
+            {
+                self.write(path, &content, &mut report)?;
+            }
+        }
+        // The disk holds the whole Project: the edits no longer have to be remembered.
+        if held.is_empty() && report.conflicts.is_empty() && report.skipped.is_empty() {
+            self.moves = Default::default();
         }
         if let Some(c) = files.get(CONFIG_FILE).filter(|_| !report.conflicts.iter().any(|p| p == CONFIG_FILE)) {
             self.config_text = c.clone();
         }
         Ok(report)
+    }
+
+    fn write(&mut self, path: &str, content: &str, report: &mut SaveReport) -> Result<(), String> {
+        write_atomic(&self.root.join(path), content).map_err(|e| format!("{path}: {e}"))?;
+        self.on_disk.insert(path.to_string(), content.to_string());
+        self.owned.insert(path.to_string());
+        report.written.push(path.to_string());
+        Ok(())
     }
 
     /// Files whose content is now rendered elsewhere.
@@ -352,23 +388,6 @@ pub(crate) fn rename_file(root: &Path, old: &str, new: &str) -> Result<(), Strin
     to.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::rename(root.join(old), &to)).map_err(|e| format!("{old}: {e}"))?;
     remove_empty_dirs(root, root.join(old).parent());
     Ok(())
-}
-
-/// Whether rewriting an SQL file from `old` to `new` takes a table or another object out of it.
-fn loses_objects(old: &str, new: &str) -> bool {
-    fn objects(sql: &str) -> Option<BTreeSet<String>> {
-        let (schema, _) = assemble(vec![(String::new(), parse_file(sql).ok()?.0)]);
-        // Views, functions and types are known by name, so that editing one does not count.
-        let opaque = schema.opaque.iter().map(|o| match &o.name {
-            Some(n) if matches!(o.kind.as_str(), "view" | "function" | "type") => format!("{} {n}", o.kind),
-            _ => o.sql.clone(),
-        });
-        Some(schema.tables.keys().map(|q| format!("table {q}")).chain(opaque).collect())
-    }
-    match (objects(old), objects(new)) {
-        (Some(old), Some(new)) => !old.is_subset(&new),
-        _ => true,
-    }
 }
 
 fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
