@@ -740,11 +740,11 @@ test('tables an agent is reading are outlined for a while', async ({ page }) => 
 test('the version is in the status bar; asked by hand, the check says there is nothing new or why it failed', async ({ page }) => {
   await boot(page);
   const badge = page.locator('.statusbar .ver');
-  await expect(badge).toHaveText('v0.1.3'); // before any Project is open
+  await expect(badge).toHaveText('v0.1.4'); // before any Project is open
   await expect(page.locator('.upd-toast')).toHaveCount(0);
   await openProject(page);
   await badge.click();
-  await expect(page.getByRole('dialog')).toContainText("Hai l'ultima versione: 0.1.3.");
+  await expect(page.getByRole('dialog')).toContainText("Hai l'ultima versione: 0.1.4.");
   await page.keyboard.press('Escape');
   await page.evaluate(() => { (window as unknown as { __OPEN_SCHEMA_E2E__: { updateError: string } }).__OPEN_SCHEMA_E2E__.updateError = 'Impossibile controllare: rete assente'; });
   await viaMore(page, 'Controlla aggiornamenti');
@@ -776,7 +776,7 @@ test('a new version is announced at start, can wait, and installs with its progr
 test('an update that cannot be looked for at start says nothing', async ({ page }) => {
   await boot(page, { updateError: 'rete assente' });
   await openProject(page);
-  await expect(page.locator('.statusbar .ver')).toHaveText('v0.1.3');
+  await expect(page.locator('.statusbar .ver')).toHaveText('v0.1.4');
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
