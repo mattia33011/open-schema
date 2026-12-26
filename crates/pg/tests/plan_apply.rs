@@ -317,3 +317,68 @@ fn renamed_table_with_triggers() {
         }
     }
 }
+
+#[test]
+fn type_of_a_column_read_by_views() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE keeper; CREATE ROLE reader;").unwrap();
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let schema = |a: &str| {
+        format!(
+            "{f}
+             CREATE TABLE public.t (id int PRIMARY KEY, a {a}, b int);
+             CREATE TABLE public.u (a {a});
+             CREATE VIEW public.v AS SELECT id, a FROM public.t;
+             COMMENT ON VIEW public.v IS 'the view';
+             COMMENT ON COLUMN public.v.a IS 'the column';
+             CREATE VIEW public.w AS SELECT id FROM public.v;
+             CREATE MATERIALIZED VIEW public.m AS SELECT a FROM public.t;
+             COMMENT ON MATERIALIZED VIEW public.m IS 'the copy';
+             CREATE INDEX m_a ON public.m (a);
+             CREATE VIEW public.j AS SELECT t.id FROM public.t JOIN public.u USING (a);
+             CREATE VIEW public.other AS SELECT b FROM public.t;
+             CREATE VIEW public.s AS SELECT id, a, b FROM public.t;
+             CREATE VIEW public.r AS SELECT t.*::public.t AS t FROM public.t;
+             CREATE TRIGGER v_tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.tg();
+             GRANT SELECT ON TABLE public.v TO reader;
+             GRANT SELECT ON TABLE public.w TO reader;"
+        )
+    };
+    let db = format!("{} ALTER VIEW public.v OWNER TO keeper; GRANT SELECT ON TABLE public.t TO keeper;", schema("int"));
+    // Widened, and changed to another type altogether.
+    for (name, to) in [("wide", "bigint"), ("text", "text")] {
+        let left = apply_twice_with_data(&pg, name, &db, "INSERT INTO public.t VALUES (1, 2, 3); INSERT INTO public.u VALUES (2); REFRESH MATERIALIZED VIEW public.m;", "", &schema(to));
+        assert!(left.is_empty(), "{left:?}");
+        // A view that reads none of the changed columns is left alone.
+        let plan = incremental(&sch(&schema(to)), &sch(&db), "202601010000", "change", "x", true).unwrap();
+        assert!(!plan[0].sql.contains("public.other"), "{}", plan[0].sql);
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM public.w, public.m, public.j"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT concat_ws(', ', obj_description('public.v'::regclass), col_description('public.v'::regclass, 2), obj_description('public.m'::regclass))"), "the view, the column, the copy", "{db}");
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_indexes WHERE indexname = 'm_a'"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_trigger WHERE tgname = 'v_tg'"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT has_table_privilege('reader', 'public.v', 'SELECT') AND has_table_privilege('reader', 'public.w', 'SELECT')"), "t", "{db}");
+        }
+        // `migrate` does not know the owner: the Project does not state one.
+        assert_eq!(pg.value(name, "SELECT viewowner FROM pg_views WHERE viewname = 'v'"), "keeper");
+    }
+}
+
+#[test]
+fn views_of_a_column_change_that_waits_are_left_alone() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schema = |values: &str, column: &str| {
+        format!(
+            "CREATE TYPE public.e AS ENUM ({values}); CREATE TABLE public.k (e public.e);
+             CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+             CREATE TABLE public.t (id int PRIMARY KEY, m {column});
+             CREATE VIEW public.v AS SELECT id, m FROM public.t;
+             COMMENT ON VIEW public.v IS 'kept';
+             CREATE TRIGGER v_tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.tg();
+             GRANT SELECT ON TABLE public.v TO PUBLIC;"
+        )
+    };
+    let (db, values) = (schema("'a'", "text"), schema("'a', 'c'", "text"));
+    let left = apply_twice(&pg, "held_view", &db, &values, &schema("'a', 'c'", "public.e DEFAULT 'c'::public.e"));
+    assert_eq!(left, ["column:public.t.m", "view:public.v"]);
+}

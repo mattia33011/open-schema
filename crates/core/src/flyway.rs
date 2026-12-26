@@ -287,12 +287,23 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     }
     let early = functions_used_by_tables(current);
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
+    // Views the versioned file drops, and what their own file gives back to them: privileges, and the
+    // comment, which the Project keeps apart from the view.
+    let mut dropped: BTreeSet<String> = BTreeSet::new();
+    let mut again: Vec<(String, String)> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || s.sql != "SET check_function_bodies = false;") {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
         let mut sql = s.sql.clone();
+        if dropped.contains(name) && (kind == "grants" || sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
+            again.push((name.to_string(), sql));
+            continue;
+        }
         if REPEATABLE.contains(&kind) {
             if sql.starts_with("DROP ") {
+                if kind == "view" {
+                    dropped.insert(name.to_string());
+                }
                 sql = if_exists(&sql);
             } else if kind != "function" || !early.contains(&name.rsplit('.').next().unwrap_or(name).to_lowercase()) {
                 changed.insert((kind.to_string(), name.to_string()));
@@ -303,6 +314,12 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             sql = format!("-- {}{}\n{sql}", if s.destructive { "DESTRUCTIVE: " } else { "" }, flat(n));
         }
         if s.transactional { tx.push(sql) } else { outside.push(sql) }
+    }
+    // Dropping a view drops its triggers: their file is run again.
+    for name in &dropped {
+        if current.opaque.iter().any(|o| o.kind == "trigger" && o.name.as_ref().is_some_and(|q| object_name(q) == *name)) {
+            changed.insert(("trigger".to_string(), name.clone()));
+        }
     }
     // Triggers follow a renamed table, but their file is named after it: it is written under the new
     // name, after they are dropped here, so that it can create them.
@@ -332,7 +349,21 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     if !collisions.is_empty() {
         return Err(collisions);
     }
-    out.extend(repeatables(current, from, &pick).0);
+    // Flyway runs a repeatable file again only when it changed: one whose object is dropped here
+    // while its text stays the same says so.
+    let before = repeatables(old, from, &pick).0;
+    for mut f in repeatables(current, from, &pick).0 {
+        if before.contains(&f) {
+            f.sql.push_str(&format!("\n-- open-schema: again {ts}\n"));
+        }
+        for (name, statement) in &again {
+            let view = |o: &&Opaque| o.kind == "view" && o.name.as_ref().is_some_and(|q| object_name(q) == *name);
+            if repeatables(current, from, &|o| view(&o)).0.iter().any(|v| v.name == f.name) {
+                f.sql.push_str(&format!("\n{statement}\n"));
+            }
+        }
+        out.push(f);
+    }
     Ok(out)
 }
 

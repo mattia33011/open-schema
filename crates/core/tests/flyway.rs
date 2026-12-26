@@ -335,3 +335,21 @@ fn triggers_of_a_renamed_table_move_to_its_file() {
     let r = get(&out, "R__90_s.new_t.sql");
     assert!(r.contains("CREATE TRIGGER a ") && r.contains("CREATE TRIGGER b "), "{r}");
 }
+
+#[test]
+fn a_view_dropped_for_a_column_type_is_run_again_with_its_privileges_and_comment() {
+    let schema = |a: &str| {
+        format!(
+            "CREATE TABLE s.t (a {a});\nCREATE VIEW s.v AS SELECT a FROM s.t;\nCOMMENT ON VIEW s.v IS 'kept';\nGRANT SELECT ON TABLE s.v TO reader;\n\
+             CREATE TRIGGER tg INSTEAD OF INSERT ON s.v FOR EACH ROW EXECUTE FUNCTION s.f();"
+        )
+    };
+    let out = inc(&schema("bigint"), &schema("int"), true).unwrap();
+    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__10_s.v.sql", "R__90_s.v.sql"]);
+    let v = get(&out, "V202601020304__my_change.sql");
+    assert!(v.contains("DROP VIEW IF EXISTS s.v;") && !v.contains("GRANT") && !v.contains("COMMENT"), "{v}");
+    // The text of the view is the same as before: a line says it has to run again.
+    let r = get(&out, "R__10_s.v.sql");
+    assert!(r.contains("-- open-schema: again 202601020304") && r.contains("COMMENT ON VIEW s.v IS 'kept';") && r.contains("GRANT SELECT ON TABLE s.v TO reader;"), "{r}");
+    assert!(get(&out, "R__90_s.v.sql").contains("-- open-schema: again 202601020304"));
+}

@@ -14,7 +14,7 @@ use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
 use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
-use pg_query::protobuf::Node;
+use pg_query::protobuf::{Node, ObjectType};
 use pg_query::NodeEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -502,7 +502,7 @@ impl Refs {
                         r.whole.insert(QName::new(schema, name));
                     }
                     for (k, v) in m {
-                        if matches!(k.as_str(), "ColumnRef" | "keys" | "including" | "fk_attrs" | "pk_attrs" | "columns") {
+                        if matches!(k.as_str(), "ColumnRef" | "keys" | "including" | "fk_attrs" | "pk_attrs" | "columns" | "using_clause") {
                             let mut names = vec![];
                             strings(v, &mut names);
                             r.columns.extend(names.into_iter().map(String::from));
@@ -709,6 +709,57 @@ fn type_unused(s: &Schema, q: &QName) -> bool {
     let named = q.schema == "public"
         && s.opaque.iter().any(|o| o.kind != "grant" && !(o.kind == "type" && o.name.as_ref() == Some(q)) && mentions(&o.sql, &bare));
     !named && !type_in_use(s, q, &BTreeSet::new())
+}
+
+/// The columns of `from` that are altered in a way Postgres refuses while a view reads them: another
+/// type or collation, or created again. A view still names a renamed table or column as it was.
+fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames) -> Vec<Thing> {
+    let mut out = vec![];
+    for (q, a) in &from.tables {
+        let Some(b) = to.tables.get(q) else { continue };
+        for c in &a.columns {
+            if b.columns.iter().any(|x| x.name == c.name && (x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x))) {
+                let table = renames.tables.iter().find(|(_, new)| new == q).map(|(old, _)| old);
+                let column = renames.columns.iter().find(|(t, _, new)| t == q && *new == c.name).map(|(_, old, _)| old);
+                for t in std::iter::once(q).chain(table) {
+                    out.extend(std::iter::once(&c.name).chain(column).map(|c| Thing::Column(t.clone(), c.clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The views that have to be dropped and created again around those column changes: the ones that
+/// read such a column, and the ones that read them.
+fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaque>>) -> BTreeSet<(String, QName)> {
+    let refs: Vec<(&(String, QName), Refs)> = views.iter().filter(|((k, _), _)| k == "view").map(|(kq, v)| {
+        let mut r = Refs::default();
+        v.iter().filter(|o| stmt_rank(&o.sql) == 0).for_each(|o| r.add(&o.sql));
+        (kq, r)
+    }).collect();
+    let mut out: BTreeSet<(String, QName)> = refs.iter().filter(|(_, r)| columns.iter().any(|c| r.uses(c))).map(|(kq, _)| (*kq).clone()).collect();
+    loop {
+        let more: Vec<(String, QName)> = refs.iter().filter(|(kq, r)| !out.contains(*kq) && out.iter().any(|(_, q)| r.relations.contains(q))).map(|(kq, _)| (*kq).clone()).collect();
+        if more.is_empty() {
+            return out;
+        }
+        out.extend(more);
+    }
+}
+
+/// The view of a `COMMENT ON [MATERIALIZED] VIEW`: such a statement is kept without a name.
+fn commented_view(o: &Opaque) -> Option<QName> {
+    let NodeEnum::CommentStmt(c) = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
+    if !matches!(ObjectType::try_from(c.objtype), Ok(ObjectType::ObjectView | ObjectType::ObjectMatview)) {
+        return None;
+    }
+    let NodeEnum::List(l) = c.object?.node? else { return None };
+    match l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?.as_slice() {
+        [name] => Some(QName::new("public", *name)),
+        [schema, name] => Some(QName::new(*schema, *name)),
+        _ => None,
+    }
 }
 
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
@@ -926,9 +977,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
 
     // GRANTs, only for objects whose GRANTs the target states.
     let (ga, gb) = (groups(&cur), groups(to));
+    let rebuilt = views_reading(&retyped_columns(&cur, to, renames), &ga);
     for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
         let want = grants::privileges(stmts);
-        let have = grants::privileges(ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
+        // A view created again for a column has none of its privileges yet.
+        let had = ga.get(&(kind.clone(), q.clone())).filter(|_| !rebuilt.contains(&("view".to_string(), q.clone())));
+        let have = grants::privileges(had.map(Vec::as_slice).unwrap_or(&[]));
         let k = key(q, Part::Grants);
         let qq = quote_qname(q);
         let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
@@ -953,6 +1007,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         order.iter().filter_map(|n| g.keys().find(|(k, q)| k == "view" && q.to_string() == *n).map(|(_, q)| q.clone())).collect()
     };
     let mut stale: BTreeSet<(String, QName)> = ga.keys().chain(gb.keys()).filter(|kq| ga.get(*kq).map(|v| norm_set(v)) != gb.get(*kq).map(|v| norm_set(v))).cloned().collect();
+    stale.extend(rebuilt.iter().cloned());
     // A view cannot be dropped while another one reads from it: the readers are rebuilt too.
     loop {
         let more: Vec<(String, QName)> = ga.iter().chain(gb.iter()).filter(|((k, _), _)| k == "view").filter(|(kq, v)| !stale.contains(*kq) && v.iter().flat_map(|o| view_deps(&o.sql)).any(|d| stale.iter().any(|(k, q)| k == "view" && q.to_string() == d))).map(|(kq, _)| kq.clone()).collect();
@@ -1036,7 +1091,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
     }
     let vcreate = views_order(&gb);
-    let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq))).collect();
+    // The triggers of a view go with it: those that do not change are created again too.
+    let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && rebuilt.contains(&("view".to_string(), q.clone())) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
+    let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
     let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
     creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
     for ((kind, q), stmts) in creates {
@@ -1047,7 +1104,18 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
     }
 
+    for o in to.opaque.iter().filter(|o| o.name.is_none()) {
+        if let Some(q) = commented_view(o).filter(|q| rebuilt.contains(&("view".to_string(), q.clone()))) {
+            ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
+        }
+    }
+
     let waited = wait_for_values(&mut ph, &cur, to, &added, &mut excluded);
+    // A view that waits is not dropped, so it still has its triggers.
+    for q in restored.iter().filter(|q| excluded.iter().any(|(i, _)| *i == key(q, Part::Object { object: "view".into() }).id())) {
+        let item = Some(key(q, Part::Object { object: "trigger".into() }).id());
+        ph.late_objects.retain(|s| s.item != item);
+    }
 
     let mut steps = vec![];
     let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;
@@ -1075,17 +1143,21 @@ fn comments(out: &mut Vec<Step>, a: Option<&Table>, b: &Table, k: &ItemKey) {
     }
 }
 
+/// A generated column added to an existing one, or STORED ↔ VIRTUAL: Postgres cannot alter it, the
+/// column is dropped and added again.
+fn regenerates(a: &Column, b: &Column) -> bool {
+    match (&a.generated, &b.generated) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => x.stored != y.stored,
+        _ => false,
+    }
+}
+
 fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &ItemKey) {
     let pre = format!("ALTER TABLE {} ALTER COLUMN {}", quote_qname(q), quote_ident(&b.name));
     let qq = quote_qname(q);
     let qc = quote_ident(&b.name);
-    // A generated column added to an existing one, or STORED ↔ VIRTUAL: Postgres cannot alter it.
-    let regenerate = match (&a.generated, &b.generated) {
-        (None, Some(_)) => true,
-        (Some(x), Some(y)) => x.stored != y.stored,
-        _ => false,
-    };
-    if regenerate {
+    if regenerates(a, b) {
         out.push(destructive(st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k), crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None));
         out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
         return;
