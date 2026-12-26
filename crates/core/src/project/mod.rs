@@ -34,7 +34,7 @@ pub struct Project {
     /// Files that held statements or diagrams: only these may be deleted when their content moves.
     /// Empty and comment-only files are never deleted.
     owned: BTreeSet<String>,
-    /// Drops and renames not all on disk yet, recorded by the [`crate::session::Session`].
+    /// Which table or diagram each name and file holds, kept up to date by the [`crate::session::Session`].
     pub(crate) moves: moves::Moves,
 }
 
@@ -210,11 +210,18 @@ impl Project {
     /// does the rest. A file kept this way still loses the statements of the tables that were dropped.
     pub fn save(&mut self) -> Result<SaveReport, String> {
         let files = self.render();
-        let mut report = SaveReport::default();
-        self.rename_case_only(&files, &mut report)?;
         let rendered = Rendered::new(&files);
+        let saved = self.save_files(&files, &rendered);
+        rendered.note_unwritten(&mut self.moves, &self.on_disk);
+        saved
+    }
+
+    /// The writes and deletions of a save.
+    fn save_files(&mut self, files: &BTreeMap<String, String>, rendered: &Rendered) -> Result<SaveReport, String> {
+        let mut report = SaveReport::default();
+        self.rename_case_only(files, &mut report)?;
         let mut writes = vec![];
-        for (path, content) in &files {
+        for (path, content) in files {
             if self.invalid_files.contains(path) {
                 report.skipped.push(path.clone());
                 continue;
@@ -252,7 +259,7 @@ impl Project {
             self.write(path, content, &mut report)?;
         }
         let mut held: Vec<String> = pending.iter().map(|w| w.1.clone()).collect();
-        for path in self.stale(&files) {
+        for path in self.stale(files) {
             let keep = failed_kinds.contains(&path.ends_with(".sql")) && !safe(&rendered.leaving(&self.schema, &self.moves, &path, &self.on_disk[&path]), &pending);
             if keep {
                 held.push(path);
@@ -263,15 +270,11 @@ impl Project {
         // A file kept for some of its tables still loses the ones that were dropped.
         for path in held.iter().filter(|p| p.ends_with(".sql")) {
             let old = &self.on_disk[path];
-            if let Some(content) = moves::without_dropped(&self.schema, &self.moves, old)
+            if let Some(content) = moves::without_dropped(&self.schema, &self.moves, path, old)
                 && fs::read_to_string(self.root.join(path)).ok().as_ref() == Some(old)
             {
-                self.write(path, &content, &mut report)?;
+                self.write_text(path, &content, &mut report)?;
             }
-        }
-        // The disk holds the whole Project: the edits no longer have to be remembered.
-        if held.is_empty() && report.conflicts.is_empty() && report.skipped.is_empty() {
-            self.moves = Default::default();
         }
         if let Some(c) = files.get(CONFIG_FILE).filter(|_| !report.conflicts.iter().any(|p| p == CONFIG_FILE)) {
             self.config_text = c.clone();
@@ -280,11 +283,25 @@ impl Project {
     }
 
     fn write(&mut self, path: &str, content: &str, report: &mut SaveReport) -> Result<(), String> {
+        self.write_text(path, content, report)?;
+        self.moves.written(path, content);
+        Ok(())
+    }
+
+    fn write_text(&mut self, path: &str, content: &str, report: &mut SaveReport) -> Result<(), String> {
         write_atomic(&self.root.join(path), content).map_err(|e| format!("{path}: {e}"))?;
         self.on_disk.insert(path.to_string(), content.to_string());
         self.owned.insert(path.to_string());
         report.written.push(path.to_string());
         Ok(())
+    }
+
+    /// Reads the folder again. The identities stay: undo still needs them.
+    pub(crate) fn reopen(&self) -> Result<Self, String> {
+        let mut fresh = Self::open(&self.root)?;
+        fresh.moves = self.moves.clone();
+        fresh.moves.reread(&fresh.schema, &fresh.diagrams.keys().cloned().collect(), &fresh.on_disk);
+        Ok(fresh)
     }
 
     /// Files whose content is now rendered elsewhere.
@@ -304,6 +321,7 @@ impl Project {
             if let Some(text) = self.on_disk.remove(&old) {
                 self.on_disk.insert(new.clone(), text);
             }
+            self.moves.file_renamed(&old, &new);
             self.owned.remove(&old);
             self.owned.insert(new);
             report.deleted.push(old);

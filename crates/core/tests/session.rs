@@ -3,6 +3,7 @@ use open_schema_core::ops::{ColumnUpdate, DiagramOp, Edit, ModelOp};
 use open_schema_core::project::diagram::Entity;
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
+use open_schema_core::sql::{assemble, parse_file};
 use std::fs;
 use std::path::Path;
 
@@ -695,4 +696,117 @@ fn a_diagram_path_taken_over_does_not_overwrite_the_diagram_that_had_it() {
     assert_eq!(s.save().unwrap().conflicts, ["diagrams/three.yaml"]);
     assert!(read(dir.path(), "diagrams/one.yaml").contains("one"));
     assert!(read(dir.path(), "diagrams/two.yaml").contains("two"));
+}
+
+fn create(name: &str, col: &str) -> Op {
+    let sql = format!("CREATE TABLE public.{name} ({col} int);");
+    let table = assemble(vec![(String::new(), parse_file(&sql).unwrap().0)]).0.tables.into_values().next().unwrap();
+    m(ModelOp::CreateTable { table })
+}
+
+/// A save that was only half done, then a new table with a name that save freed (`first` dropped it
+/// or gave it away): the new table is not the old one, and its file must not go.
+#[test]
+fn a_name_freed_by_a_half_done_save_can_be_used_again() {
+    for first in [drop_table("c"), rename_table("c", "e")] {
+        let (dir, mut s) = files(&[("public/a.sql", "CREATE TABLE public.a (x int);"), ("public/c.sql", "CREATE TABLE public.c (y int);")]);
+        s.apply(vec![rename_table("a", "b"), first], None).unwrap();
+        outside(dir.path(), "schema/public/b.sql", "CREATE TABLE public.b (other int);");
+        assert_eq!(s.save().unwrap().conflicts, ["schema/public/b.sql"]);
+        s.apply(vec![create("c", "precious")], None).unwrap();
+        assert_eq!(s.save().unwrap().written, ["schema/public/c.sql"]);
+        s.apply(vec![rename_table("c", "d")], None).unwrap();
+        outside(dir.path(), "schema/public/d.sql", "CREATE TABLE public.d (other int);");
+        assert_eq!(s.save().unwrap().conflicts, ["schema/public/b.sql", "schema/public/d.sql"]);
+        assert!(read(dir.path(), "schema/public/c.sql").contains("precious"));
+        // And once dropped it goes, although the other conflicts are still there.
+        s.apply(vec![drop_table("d")], None).unwrap();
+        s.save().unwrap();
+        assert!(!dir.path().join("schema/public/c.sql").exists());
+    }
+}
+
+#[test]
+fn a_diagram_path_freed_by_a_half_done_save_can_be_used_again() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    for name in ["a", "c"] {
+        outside(dir.path(), &format!("diagrams/{name}.yaml"), &format!("diagram: {name}\n"));
+    }
+    let path = |n: &str| format!("diagrams/{n}.yaml");
+    let rename = |from: &str, to: &str, name: &str| Op::Diagram(DiagramOp::RenameDiagram { path: path(from), name: name.into(), new_path: Some(path(to)) });
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    s.apply(vec![rename("a", "b", "a"), Op::Diagram(DiagramOp::DeleteDiagram { path: path("c") })], None).unwrap();
+    outside(dir.path(), "diagrams/b.yaml", "diagram: theirs\n");
+    s.save().unwrap();
+    s.apply(vec![Op::Diagram(DiagramOp::CreateDiagram { path: path("c"), name: "precious".into() })], None).unwrap();
+    s.save().unwrap();
+    s.apply(vec![rename("c", "d", "precious")], None).unwrap();
+    outside(dir.path(), "diagrams/d.yaml", "diagram: theirs\n");
+    s.save().unwrap();
+    assert!(read(dir.path(), "diagrams/c.yaml").contains("precious"));
+}
+
+/// Random edits, saves, reloads and files that appear or go outside. A table that is in the Project
+/// and was on disk before a save is on disk after it, and a table that was removed does not come
+/// back when the folder is read again (not checked while a table is defined twice: then a file is kept
+/// when in doubt). The first column of each table says which one it is.
+#[test]
+fn no_save_loses_a_table_or_brings_one_back() {
+    fn texts(dir: &Path) -> String {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path());
+        entries.map(|p| if p.is_dir() { texts(&p) } else { fs::read_to_string(p).unwrap() }).collect()
+    }
+    fn keys(s: &Session) -> Vec<String> {
+        s.project.schema.tables.values().map(|t| t.columns[0].name.clone()).collect()
+    }
+    let names = ["a", "b", "c", "d", "e"];
+    for seed in 1..=200u64 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut pick = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        let (dir, mut s) = files(&[("dump.sql", "CREATE TABLE public.a (k1_ int);\nCREATE TABLE public.b (k2_ int);\n"), ("public/c.sql", "CREATE TABLE public.c (k3_ int);")]);
+        let (mut next, mut log) = (3, vec![]);
+        for _ in 0..30 {
+            let mut op = || match pick(4) {
+                0 => {
+                    next += 1;
+                    create(names[pick(5)], &format!("k{next}_"))
+                }
+                1 => drop_table(names[pick(5)]),
+                _ => rename_table(names[pick(5)], names[pick(5)]),
+            };
+            let (one, two) = (op(), op());
+            let file = format!("schema/public/{}.sql", names[pick(5)]);
+            let theirs = read(dir.path(), &file).contains("theirs");
+            let action = pick(11);
+            let what = match action {
+                0..=3 => format!("{one:?} {}", s.apply(vec![one.clone()], None).is_ok()),
+                4 => format!("{one:?} {two:?} {}", s.apply(vec![one.clone(), two.clone()], None).is_ok()),
+                5 => format!("undo {}", s.undo().is_ok()),
+                6 => format!("redo {}", s.redo().is_ok()),
+                7 if theirs => format!("- {file} {:?}", fs::remove_file(dir.path().join(&file))),
+                7 if !dir.path().join(&file).exists() => {
+                    outside(dir.path(), &file, "CREATE TABLE public.theirs (o int);");
+                    format!("+ {file}")
+                }
+                _ => {
+                    let (before, held) = (texts(&dir.path().join("schema")), keys(&s));
+                    let twice = !s.project.schema.opaque.is_empty();
+                    let what = if action == 8 { format!("reload {:?}", s.reload_from_disk().unwrap().1) } else { format!("{:?}", s.save().unwrap()) };
+                    log.push(what);
+                    let after = texts(&dir.path().join("schema"));
+                    let lost = held.iter().find(|k| before.contains(*k) && !after.contains(*k));
+                    let back = keys(&s).into_iter().find(|k| k != "o" && !held.contains(k) && !twice);
+                    assert!(lost.is_none() && back.is_none(), "seed {seed}: lost {lost:?}, back {back:?}\n{}", log.join("\n"));
+                    continue;
+                }
+            };
+            log.push(format!("{what} -> {:?}", s.project.schema.tables.iter().map(|(n, t)| format!("{}={}", n.name, t.columns[0].name)).collect::<Vec<_>>()));
+        }
+    }
 }
