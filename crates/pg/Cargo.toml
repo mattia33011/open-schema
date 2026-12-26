@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-pg"
-version = "0.1.2"
+version = "0.1.3"
 description = "open-schema PostgreSQL datasources: connection, secrets, introspection, apply, statistics"
 edition.workspace = true
 rust-version.workspace = true

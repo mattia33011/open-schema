@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-core"
-version = "0.1.2"
+version = "0.1.3"
 description = "open-schema core: Schema SQL model, canonical I/O, diff"
 edition.workspace = true
 rust-version.workspace = true
