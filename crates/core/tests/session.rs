@@ -486,3 +486,25 @@ fn a_pull_with_local_edits_accepts_what_came_with_git_and_marks_only_the_local_e
     s.accept_range(&new, &new).unwrap();
     Session::new(Project::open(dir.path()).unwrap()).accept_range(&old, &new).unwrap();
 }
+
+#[test]
+fn rename_onto_a_file_created_outside() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    let tables = dir.path().join("schema/public");
+    fs::create_dir_all(&tables).unwrap();
+    fs::write(tables.join("a.sql"), "CREATE TABLE public.a (id int PRIMARY KEY, precious text);").unwrap();
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    s.save().unwrap();
+
+    // In the app: a → b. Before the save, someone else (git pull, editor, agent) creates b.sql.
+    s.apply(vec![m(ModelOp::RenameTable { table: q("public", "a"), new_name: q("public", "b") })], None).unwrap();
+    fs::write(tables.join("b.sql"), "CREATE TABLE public.b (other int PRIMARY KEY);").unwrap();
+    assert_eq!(s.save().unwrap().conflicts, ["schema/public/b.sql"]);
+    assert!(fs::read_to_string(tables.join("a.sql")).unwrap().contains("precious"));
+
+    // The conflict is reported again on reload, and both tables are there.
+    let (_, conflicts) = s.reload_from_disk().unwrap();
+    assert_eq!(conflicts, ["schema/public/b.sql"]);
+    assert!(s.project.schema.tables.contains_key(&q("public", "a")) && s.project.schema.tables.contains_key(&q("public", "b")));
+}
