@@ -61,7 +61,7 @@ fn incremental_rename_add_and_drop() {
     assert!(errs[0].ends_with("DROP TABLE s.gone;") && !errs[0].contains('\n'), "{errs:?}");
     let f = inc(cur, old, true).unwrap();
     assert_eq!(names(&f), ["V202601020304__my_change.sql"]);
-    assert_eq!(f[0].sql, format!("{HEAD}\nSET LOCAL check_function_bodies = false;\n\nALTER TABLE s.t RENAME COLUMN a TO b;\n\nALTER TABLE s.t ADD COLUMN c integer;\n\n-- DESTRUCTIVE: Elimina la tabella e tutti i suoi dati\nDROP TABLE s.gone;\n"));
+    assert_eq!(f[0].sql, format!("{HEAD}\nSET LOCAL check_function_bodies = false;\n\nALTER TABLE s.t RENAME COLUMN a TO b;\n\nALTER TABLE s.t ADD COLUMN c integer;\n\n-- DESTRUCTIVE: Drops the table and all its data\nDROP TABLE s.gone;\n"));
     assert_eq!(parse_from(&f[0].sql).as_deref(), Some("abc123"));
 }
 
@@ -79,7 +79,7 @@ fn incremental_blocking_changes_and_bad_timestamp() {
     // A table the model does not cover cannot be changed automatically.
     let errs = inc("CREATE TABLE s.p (id int) PARTITION BY LIST (id);", "CREATE TABLE s.p (id int) PARTITION BY RANGE (id);", true).unwrap_err();
     assert_eq!(errs.len(), 1);
-    assert!(errs[0].starts_with("table-text:s.p: ") && errs[0].contains("a mano"), "{errs:?}");
+    assert!(errs[0].starts_with("table-text:s.p: ") && errs[0].contains("by hand"), "{errs:?}");
     let e = incremental(&sch("CREATE TABLE s.t (id int);"), &sch(""), "2026", "d", "abc", true).unwrap_err();
     assert!(e[0].contains("invalid timestamp"));
 }
@@ -117,7 +117,7 @@ fn dependent_view_is_applied_again_when_its_base_changes() {
     // A removed view is dropped in the V file and has no R__ file.
     let f = inc("CREATE TABLE s.t (id int, a text);", "CREATE TABLE s.t (id int, a text);\nCREATE VIEW s.v1 AS SELECT id FROM s.t;", true).unwrap();
     assert_eq!(names(&f), ["V202601020304__my_change.sql"]);
-    assert!(f[0].sql.contains("-- DESTRUCTIVE: Elimina l'oggetto\nDROP VIEW IF EXISTS s.v1;"), "{}", f[0].sql);
+    assert!(f[0].sql.contains("-- DESTRUCTIVE: Drops the object\nDROP VIEW IF EXISTS s.v1;"), "{}", f[0].sql);
 }
 
 #[test]

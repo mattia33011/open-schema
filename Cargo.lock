@@ -3190,6 +3190,7 @@ dependencies = [
 name = "open-schema-core"
 version = "0.1.2"
 dependencies = [
+ "open-schema-tr",
  "pg_query",
  "proptest",
  "roxmltree",
@@ -3216,6 +3217,16 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "open-schema-tr"
+version = "0.1.2"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "serde_json",
+ "syn 2.0.119",
 ]
 
 [[package]]

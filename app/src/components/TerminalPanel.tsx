@@ -161,7 +161,7 @@ export function TerminalPanel({ visible, dock, onDock, onHide, onEmpty, onError,
                 {tabs.map((t) => (
                   <div key={t.key} role="tab" aria-selected={t.key === active} className={`term-tab${t.key === active ? ' on' : ''}`} onClick={() => setActive(t.key)}>
                     <span>{t.title}</span>
-                    <button className="icon-btn xs" aria-label={tr(`Chiudi ${t.title}`, `Close ${t.title}`)} onClick={(e) => { e.stopPropagation(); close(t.key); }}><X size={12} /></button>
+                    <button className="icon-btn xs" aria-label={tr('Chiudi {0}', 'Close {0}', t.title)} onClick={(e) => { e.stopPropagation(); close(t.key); }}><X size={12} /></button>
                   </div>
                 ))}
               </div>

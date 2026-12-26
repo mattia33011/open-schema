@@ -11,7 +11,7 @@ test('exported documentation: first diagram under 2 s with 500 tables', async ({
   if (!existsSync('dist-export/export.html')) execSync('npm run build:export', { stdio: 'inherit' });
   const { tables } = bigView();
   const doc: ExportDoc = {
-    name: 'big', tables, views: {},
+    name: 'big', lang: 'it', tables, views: {},
     diagrams: { 'diagrams/main.yaml': { diagram: 'Tutte', show: 'columns', areas: [], notes: [], entities: tables.map((t, i) => ({ ref: `public.${t.name.name}`, x: (i % 25) * 300, y: Math.floor(i / 25) * 400, color: null, columns: null, ai: null })) } },
   };
   const json = JSON.stringify(doc).replace(/[<>&\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);

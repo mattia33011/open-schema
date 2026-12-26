@@ -11,7 +11,7 @@ const orders: Table = {
   foreign_keys: [{ name: 'fk', columns: ['user_id'], ref_table: users.name, ref_columns: ['id'], on_delete: 'Cascade', on_update: 'NoAction', match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: [] }],
 };
 const DOC: ExportDoc = {
-  name: 'shop', tables: [users, orders], views: { 'public.users': ['public.v_users'] },
+  name: 'shop', lang: 'it', tables: [users, orders], views: { 'public.users': ['public.v_users'] },
   diagrams: { 'diagrams/main.yaml': { diagram: 'Principale', show: 'columns', areas: [], notes: [{ text: HOSTILE, x: 0, y: 300, color: null, attach: null, ai: null }], entities: [{ ref: 'public.users', x: 0, y: 0, color: null, columns: null, ai: null }, { ref: 'public.orders', x: 400, y: 0, color: null, columns: null, ai: null }] } },
 };
 
@@ -29,6 +29,15 @@ test('without a diagram file the export still offers "Tutte le tabelle"', async 
   await page.getByRole('link', { name: 'Diagrammi' }).click();
   await page.getByRole('link', { name: 'Tutte le tabelle' }).click();
   await expect(page.locator('.tnode')).toHaveCount(2);
+});
+
+test('the exported page speaks the language of who exported it', async ({ page }) => {
+  for (const [lang, diagrams] of [['de', 'Diagramme'], ['en', 'Diagrams'], ['nl', 'Diagrammen']]) {
+    await load(page, { ...DOC, lang });
+    await page.reload(); // the same address: only the file changed
+    await expect(page.getByRole('link', { name: diagrams, exact: true })).toBeVisible();
+    await expect(page.locator('html')).toHaveAttribute('lang', lang);
+  }
 });
 
 test('the exported page: read-only documentation and diagram, hostile text stays text', async ({ page }) => {

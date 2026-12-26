@@ -2,7 +2,7 @@
      `[[1]]` is the first code block of the English part. When the English changes, its part shows in English
      until it is translated again: then run `python3 docs.py --translated`. -->
 
-<!-- Overview @df1d311d7f -->
+<!-- Overview @c479c41ed8 -->
 ## Panoramica
 
 Un modellatore visuale di database che tiene lo schema in SQL semplice e revisionabile, in Git.
@@ -16,10 +16,10 @@ Un modellatore visuale di database che tiene lo schema in SQL semplice e revisio
 
 > **Stato:** sviluppo iniziale. Sono disponibili i datasource PostgreSQL (sincronizzazione, applicazione), i
 > coding agent (MCP), l'export HTML, Git e le migrazioni Flyway (`open-schema migrate`). L'output per
-> MySQL/MariaDB è previsto. L'interfaccia è in inglese e in italiano: segue il sistema e si cambia nell'app
-> ([i nomi nelle due lingue](#interface-names)).
+> MySQL/MariaDB è previsto. L'interfaccia è in inglese, italiano, spagnolo, francese, tedesco e olandese:
+> parte in inglese, e la lingua che scegli resta ([i nomi in italiano](#interface-names)).
 
-<!-- Install @c1d5374abb -->
+<!-- Install @579af5cd73 -->
 ## Installazione
 
 **macOS** (Apple Silicon e Intel) e **Linux** (x86_64), in un terminale:
@@ -33,10 +33,9 @@ Un modellatore visuale di database che tiene lo schema in SQL semplice e revisio
 Scaricano l'ultima versione, controllano che sia integra e la installano, senza diritti di amministratore;
 rieseguili per reinstallarla. Se vuoi, prima leggili: [install.sh](install.sh), [install.ps1](install.ps1).
 
-Gli installer per macOS, Windows e Linux sono nella
-[pagina delle versioni](https://github.com/mattia33011/open-schema/releases/latest). Non sono firmati con un
-certificato da sviluppatore a pagamento, quindi macOS (per il `.dmg`) e Windows avvisano al primo avvio: le
-note di versione spiegano come proseguire.
+I pacchetti che scaricano sono nella
+[pagina delle versioni](https://github.com/mattia33011/open-schema/releases/latest), creati da GitHub a partire
+da questo codice.
 
 La versione è nella barra di stato. All'avvio l'app chiede a GitHub se ne esiste una più nuova (non invia
 nulla su di te o sul tuo Progetto) e propone di installarla; *Controlla aggiornamenti* nel menu "…" fa lo
@@ -183,7 +182,7 @@ più vicina, risalendo, che contiene `open-schema.yaml`). Codici di uscita: 0 ok
 sbagliato, 3 errore di esecuzione o di connessione. `apply` rifiuta i datasource `read_only` e, senza
 `--allow-destructive`, ogni piano che elimina dati.
 
-<!-- Flyway migrations @0d8985650d -->
+<!-- Flyway migrations @5ff4c78689 -->
 ## Migrazioni Flyway
 
 `open-schema migrate` scrive i file di migrazione Flyway a partire dal Progetto. Scrive solo file, tranne che
@@ -210,7 +209,8 @@ sbagliato, 3 errore di esecuzione o di connessione. `apply` rifiuta i datasource
   Non eliminare a mano i file `R__` generati.
 - **Opzioni.** `--desc <testo>` dà il nome al file (predefinito `schema_changes`). `--json` stampa
   `{"written", "deleted", "from", "to"}`. Senza `--json` stampa ogni file scritto o eliminato, o dice che nulla è
-  cambiato (i messaggi seguono la lingua del sistema: italiano o inglese).
+  cambiato (i messaggi sono nella lingua scelta nell'app, o in `OPEN_SCHEMA_LANG`: `en`, `it`, `es`, `fr`,
+  `de`, `nl`).
 - **Codici di uscita.** 0 scritto o nulla da fare · 1 bloccato (Progetto senza commit, rinomina non dichiarata,
   modifica distruttiva, `--baseline` su migrazioni esistenti) · 2 uso sbagliato, nessun punto di partenza,
   riferimento sconosciuto o cartella non sicura · 3 errore di esecuzione o di connessione.

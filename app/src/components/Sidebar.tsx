@@ -80,7 +80,7 @@ function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMov
   const [ctx, setCtx] = useState<{ x: number; y: number; folder: string }>();
   return (
     <div className="tree" data-drop-folder="" style={{ minHeight: 40 }}>
-      {ctx && <ContextMenu x={ctx.x} y={ctx.y} label={tr(`Cartella ${ctx.folder}`, `Folder ${ctx.folder}`)} onClose={() => setCtx(undefined)} items={[
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} label={tr('Cartella {0}', 'Folder {0}', ctx.folder)} onClose={() => setCtx(undefined)} items={[
         { label: <><Plus size={13} />{tr('Nuovo diagramma qui', 'New diagram here')}</>, onClick: () => onNewDiagram(ctx.folder) },
         { label: <><Pencil size={13} />{tr('Rinomina cartella…', 'Rename folder…')}</>, onClick: () => onMoveFolder(ctx.folder, null) },
         { label: <><FolderOutput size={13} />{tr('Sposta nella radice', 'Move to the root')}</>, onClick: () => onMoveFolder(ctx.folder, '') },
@@ -91,7 +91,7 @@ function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMov
             <div className="faint grp-h" style={{ padding: '4px 8px 2px', fontSize: 11, display: 'flex', alignItems: 'center' }}
               onContextMenu={(e) => { e.preventDefault(); setCtx({ x: e.clientX, y: e.clientY, folder: g.folder }); }}>
               <span className="grow">{g.folder}/</span>
-              <button className="icon-btn hover-act" style={{ width: 16, height: 16 }} aria-label={tr(`Nuovo diagramma in ${g.folder}`, `New diagram in ${g.folder}`)} title={tr(`Nuovo diagramma in ${g.folder}/`, `New diagram in ${g.folder}/`)} onClick={() => onNewDiagram(g.folder)}><Plus size={11} /></button>
+              <button className="icon-btn hover-act" style={{ width: 16, height: 16 }} aria-label={tr('Nuovo diagramma in {0}', 'New diagram in {0}', g.folder)} title={tr('Nuovo diagramma in {0}/', 'New diagram in {0}/', g.folder)} onClick={() => onNewDiagram(g.folder)}><Plus size={11} /></button>
             </div>
           )}
           {g.items.map((d) => {
@@ -105,8 +105,8 @@ function Diagrams({ view, diagram, onDiagram, onNewDiagram, onMoveDiagram, onMov
                 </button>
                 {!main && (
                   <span className="row-actions" style={{ display: 'flex', gap: 2 }}>
-                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr(`Rinomina ${d.name}`, `Rename ${d.name}`)} onClick={() => onRenameDiagram(d.path)}><Pencil size={11} /></button>
-                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr(`Elimina ${d.name}`, `Delete ${d.name}`)} onClick={() => onDeleteDiagram(d.path)}><Trash2 size={11} /></button>
+                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr('Rinomina {0}', 'Rename {0}', d.name)} onClick={() => onRenameDiagram(d.path)}><Pencil size={11} /></button>
+                    <button className="icon-btn" style={{ width: 18, height: 18 }} aria-label={tr('Elimina {0}', 'Delete {0}', d.name)} onClick={() => onDeleteDiagram(d.path)}><Trash2 size={11} /></button>
                   </span>
                 )}
               </div>
@@ -149,7 +149,7 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
           const objects = view.objects.filter((o) => o.name?.schema === s && match(o.name.name));
           if (q && !tables.length && !objects.length) return null;
           return (
-            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={tr(`Nuova tabella in ${s}`, `New table in ${s}`)}>
+            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={tr('Nuova tabella in {0}', 'New table in {0}', s)}>
               {tables.map((t) => {
                 const k = tkey(t);
                 return (

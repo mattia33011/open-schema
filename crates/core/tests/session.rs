@@ -142,7 +142,7 @@ fn drop_column_removes_what_depends_on_it() {
     s.apply(vec![m(ModelOp::DropColumn { table: q("public", "customer"), column: "email".into() })], None).unwrap();
     assert!(s.project.schema.tables[&q("public", "customer")].indexes.is_empty(), "expression index on email goes too");
     let err = s.apply(vec![m(ModelOp::DropColumn { table: q("public", "customer"), column: "price".into() })], None).unwrap_err();
-    assert!(err.contains("generata"), "{err}");
+    assert!(err.contains("generated"), "{err}");
 }
 
 #[test]
@@ -178,7 +178,7 @@ fn undo_is_refused_after_an_external_change() {
     let patch = s.reload_from_disk().unwrap().0.expect("external change detected");
     assert_eq!(patch.tables[0].comment.as_deref(), Some("theirs"));
     let err = s.undo().unwrap_err();
-    assert!(err.contains("da fuori"), "{err}");
+    assert!(err.contains("from outside"), "{err}");
     assert_eq!(s.project.schema.tables[&t].comment.as_deref(), Some("theirs"), "their work is kept");
 }
 
@@ -244,7 +244,7 @@ fn edits_to_an_invalid_diagram_are_refused() {
     let err = s
         .apply(vec![Op::Diagram(DiagramOp::CreateDiagram { path: "diagrams/main.yaml".into(), name: "x".into() })], None)
         .unwrap_err();
-    assert!(err.contains("non è valido"), "{err}");
+    assert!(err.contains("is not valid"), "{err}");
 }
 
 #[test]
@@ -324,7 +324,7 @@ fn undo_and_redo_of_creations_and_diagrams() {
     // A redo whose object changed meanwhile is refused too.
     s.undo().unwrap();
     s.project.diagrams.get_mut("diagrams/main.yaml").unwrap().entities[0].x = 77;
-    assert!(s.redo().unwrap_err().contains("da fuori"));
+    assert!(s.redo().unwrap_err().contains("from outside"));
     assert!(s.can_redo(), "the step is kept");
 }
 

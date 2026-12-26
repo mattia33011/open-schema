@@ -35,7 +35,7 @@ export function ReviewList({ items, open, onOpen, onAccept, onReject }: {
           const on = g.key === open;
           return (
             <li key={g.key} className={`rev-g ${g.kind}${on ? ' on' : ''}`}>
-              <button className="rev-t" aria-expanded={on} aria-label={tr(`Differenze di ${g.label}`, `Differences in ${g.label}`)} onClick={() => onOpen(on ? undefined : g.key)}>
+              <button className="rev-t" aria-expanded={on} aria-label={tr('Differenze di {0}', 'Differences in {0}', g.label)} onClick={() => onOpen(on ? undefined : g.key)}>
                 <span className="rev-s" aria-hidden>{SIGN[g.kind]}</span><span className="mono rev-n">{g.label}</span><span className="muted">{g.note}</span>{on ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
               </button>
               {on && (
@@ -46,8 +46,8 @@ export function ReviewList({ items, open, onOpen, onAccept, onReject }: {
                         <div className="rev-i">
                           <span className="mono" title={`${timeLabel(i)} ${originLabel(i)}`}>{itemLabel(i.target)} <span className="faint">{CHANGE_LABEL()[i.change]}</span></span>
                           <span className="spacer" />
-                          <button className="link muted" aria-label={tr(`Rifiuta ${itemLabel(i.target)}`, `Reject ${itemLabel(i.target)}`)} onClick={() => onReject([i.target])}>{tr('Rifiuta', 'Reject')}</button>
-                          <button className="link" aria-label={tr(`Accetta ${itemLabel(i.target)}`, `Accept ${itemLabel(i.target)}`)} onClick={() => onAccept([i.target])}>{tr('Accetta', 'Accept')}</button>
+                          <button className="link muted" aria-label={tr('Rifiuta {0}', 'Reject {0}', itemLabel(i.target))} onClick={() => onReject([i.target])}>{tr('Rifiuta', 'Reject')}</button>
+                          <button className="link" aria-label={tr('Accetta {0}', 'Accept {0}', itemLabel(i.target))} onClick={() => onAccept([i.target])}>{tr('Accetta', 'Accept')}</button>
                         </div>
                       )}
                       <LineDiff before={i.before} after={i.after} />
@@ -75,7 +75,7 @@ export function ReviewBar({ groups, at, onGo, onAccept, onReject }: { groups: Re
   return (
     <div className="rev-bar" role="group" aria-label={tr('Revisione sul diagramma', 'Review on the diagram')}>
       {n > 1 && <button className="icon-btn sm" aria-label={tr('Modifica precedente', 'Previous change')} onClick={() => onGo(groups[(i + n - 1) % n])}><ChevronLeft size={15} /></button>}
-      <button className="rev-at" title={tr('Mostra nel diagramma', 'Show in the diagram')} onClick={() => onGo(g)}><span className="mono">{g.label}</span><span className="muted">{n > 1 ? tr(`${i + 1} di ${n}`, `${i + 1} of ${n}`) : g.note}</span></button>
+      <button className="rev-at" title={tr('Mostra nel diagramma', 'Show in the diagram')} onClick={() => onGo(g)}><span className="mono">{g.label}</span><span className="muted">{n > 1 ? tr('{0} di {1}', '{0} of {1}', i + 1, n) : g.note}</span></button>
       {/* The first press shows the table on screen, the next ones go on. */}
       {n > 1 && <button className="icon-btn sm" aria-label={tr('Modifica successiva', 'Next change')} onClick={() => onGo(groups[found < 0 ? 0 : (i + 1) % n])}><ChevronRight size={15} /></button>}
       <button className="btn sm" title={tr('Torna allo Stato accettato', 'Goes back to the accepted state')} onClick={() => onReject(g)}>{undoLabel(g)}</button>

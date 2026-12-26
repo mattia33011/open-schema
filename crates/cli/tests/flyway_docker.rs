@@ -198,7 +198,7 @@ fn flyway_fresh_upgrade_and_from_env() {
     assert!(o.contains("up to date"), "{o}");
     let before = files(root);
     let (c, o, _) = cli(root, home, &["migrate"]);
-    assert!(c == 0 && o.contains("Nessuna modifica."), "{o}");
+    assert!(c == 0 && o.contains("No changes."), "{o}");
     assert_eq!(files(root), before);
 
     // 4. A destructive change without the flag: exit 1, no file.

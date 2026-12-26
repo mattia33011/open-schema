@@ -2,6 +2,7 @@
 // or squeezed. Positions and real hit tests, not only "the element exists": Playwright scrolls hidden
 // containers by itself, a user cannot.
 import { expect, test, type Page } from '@playwright/test';
+import { NAMES, say, speak } from './languages';
 import { viaMore } from './menus';
 import type { ProjectView, Table } from '../src/api/bindings';
 
@@ -129,35 +130,62 @@ test('status bar at the smallest window: one line, the long Project path is shor
   expect(path.h).toBeLessThan(20);
 });
 
-// Issue #1: the legend ran out of the "Show in the tables" menu, over its border.
-for (const [locale, view, more, add] of [['it-IT', 'Vista', 'Altre azioni', 'Aggiungi'], ['en-US', 'View', 'More actions', 'Add']]) {
-  test.describe(`menus in ${locale}`, () => {
-    test.use({ locale });
-    test('every entry holds its text and stays inside its menu', async ({ page }) => {
-      await page.setViewportSize({ width: 1100, height: 700 });
-      await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: VIEW, calls: [], agents: AGENTS, ds: DS(), windowControls: true });
-      await page.goto('/');
-      await page.getByRole('button', { name: locale === 'it-IT' ? /Apri Progetto/ : /Open Project/ }).click();
-      await expect(page.locator('.tnode')).toHaveCount(2);
-      let seen = 0;
-      for (const name of [view, more, add]) {
-        const button = page.locator(`button[aria-haspopup=menu][aria-label="${name}"]`);
-        if (!(await button.count())) continue;
-        await button.first().click();
-        await expect(page.locator('.menu')).toBeVisible();
-        expect(await page.evaluate(() => [...document.querySelectorAll('.menu')].flatMap((menu) => {
-          const m = menu.getBoundingClientRect();
-          return [...menu.querySelectorAll('.menu-item, .menu-item > span, .menu-heading')].filter((e) => {
-            const r = e.getBoundingClientRect(), row = (e.closest('.menu-item') ?? e).getBoundingClientRect();
-            return r.bottom > m.bottom || r.right > m.right || r.top < row.top - 1 || r.bottom > row.bottom + 1;
-          }).map((e) => e.textContent);
-        })), name).toEqual([]);
-        if (name === view) await page.locator('.menu').screenshot({ path: `test-results/legend-${locale}.png` });
-        seen++;
-        await page.keyboard.press('Escape');
-        await expect(page.locator('.menu')).toHaveCount(0);
-      }
-      expect(seen).toBeGreaterThanOrEqual(2);
-    });
+// Texts have other lengths in each language. Issue #1: the legend ran out of the "Show in the tables"
+// menu, over its border.
+for (const lang of Object.keys(NAMES)) {
+  test(`in ${NAMES[lang]}: the start screen, the top bar and the menus hold their texts`, async ({ page }) => {
+    await speak(page, lang);
+    await page.setViewportSize({ width: 1100, height: 700 });
+    await page.addInitScript((s) => { (window as unknown as Record<string, unknown>).__OPEN_SCHEMA_E2E__ = s; }, { view: { ...VIEW, review }, calls: [], agents: AGENTS, ds: DS(), windowControls: true });
+    await page.goto('/');
+    const open = page.getByRole('button', { name: say(lang, 'Apri Progetto', 'Open Project') });
+    await expect(open).toBeVisible();
+    const menuFits = () => page.evaluate(() => [...document.querySelectorAll('.menu')].flatMap((menu) => {
+      const m = menu.getBoundingClientRect();
+      const out = m.left < 0 || m.right > innerWidth || m.bottom > innerHeight ? ['the menu itself'] : [];
+      return [...out, ...[...menu.querySelectorAll('.menu-item, .menu-item > span, .menu-heading')].filter((e) => {
+        const r = e.getBoundingClientRect(), row = (e.closest('.menu-item') ?? e).getBoundingClientRect();
+        return r.bottom > m.bottom || r.right > m.right || r.top < row.top - 1 || r.bottom > row.bottom + 1;
+      }).map((e) => e.textContent)];
+    }));
+    await page.getByRole('button', { name: `${say(lang, 'Lingua', 'Language')}: ${NAMES[lang]}` }).click();
+    await expect(page.getByRole('menuitemradio')).toHaveCount(6);
+    expect(await menuFits(), 'languages').toEqual([]);
+    await page.screenshot({ path: `test-results/start-${lang}.png` });
+    await page.keyboard.press('Escape');
+    for (const card of ['.start-card.primary', '.start-cards > :last-child', '.start-card.wide']) expect(await reachable(page, card)).toBeNull();
+
+    await open.click();
+    await expect(page.locator('.tnode')).toHaveCount(2);
+    for (const size of SIZES) {
+      await page.setViewportSize({ width: size[0], height: size[1] });
+      await page.waitForTimeout(60);
+      expect(await reachable(page, '.win-btn.close'), size.join('x')).toBeNull();
+      const cut = await page.evaluate(() => {
+        const bars = [...document.querySelectorAll<HTMLElement>('header.topbar, .statusbar')].filter((b) => b.scrollWidth > b.clientWidth).map((b) => b.className);
+        const labels = [...document.querySelectorAll<HTMLElement>('header.topbar button')].filter((b) => b.offsetParent && b.scrollWidth > b.clientWidth + 1).map((b) => b.innerText);
+        return [...bars, ...labels];
+      });
+      expect(cut, size.join('x')).toEqual([]);
+    }
+    for (const name of [say(lang, 'Rifiuta tutte', 'Reject all'), say(lang, 'Accetta tutte', 'Accept all')]) {
+      const box = (await page.getByRole('button', { name, exact: true }).boundingBox())!;
+      expect(box.x + box.width, name).toBeLessThanOrEqual(1100);
+    }
+    let seen = 0;
+    const view = say(lang, 'Vista', 'View');
+    for (const name of [view, say(lang, 'Altre azioni', 'More actions'), say(lang, 'Aggiungi', 'Add')]) {
+      const button = page.locator(`button[aria-haspopup=menu][aria-label="${name}"]`);
+      if (!(await button.count())) continue;
+      await button.first().click();
+      await expect(page.locator('.menu')).toBeVisible();
+      expect(await menuFits(), name).toEqual([]);
+      if (name === view) await page.locator('.menu').screenshot({ path: `test-results/legend-${lang}.png` });
+      seen++;
+      await page.keyboard.press('Escape');
+      await expect(page.locator('.menu')).toHaveCount(0);
+    }
+    expect(seen).toBeGreaterThanOrEqual(2);
+    await page.screenshot({ path: `test-results/project-${lang}.png` });
   });
 }

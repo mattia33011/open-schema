@@ -118,7 +118,7 @@ export function AgentsDialog({ onClose, onChanged, onLinked }: {
         <div className="muted">{step.files.length ? <>{tr('Aggiornati: ', 'Updated: ')}<span className="mono">{step.files.join(', ')}</span>.</> : tr('Nessun file modificato.', 'No file changed.')}</div>
         {!step.unlink && (
           <ol className="agent-steps">
-            {chosen.map((a) => <li key={a.id}><b>{a.name}</b>: {tr(a.steps, a.steps_en)}</li>)}
+            {chosen.map((a) => <li key={a.id}><b>{a.name}</b>: {a.steps}</li>)}
           </ol>
         )}
       </div>

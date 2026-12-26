@@ -260,7 +260,7 @@ fn ignore_globs_and_lint_blocks() {
     let mut o = opts(&d);
     o.lint_errors.insert(q("s", "t"));
     let c = compare(&sch(p), &sch(db), None, &o);
-    assert!(get(&c, "column:s.t.c").blocked.as_deref().unwrap().contains("lint"));
+    assert!(get(&c, "column:s.t.c").blocked.as_deref().unwrap().contains("Lint"));
     assert!(get(&c, "table:s.skip_me").blocked.is_none());
 }
 
@@ -485,7 +485,7 @@ fn sync_removes_objects_and_grants_replaced() {
 fn sync_errors() {
     // An item changed in the Project goes to the database with Applica.
     let e = sync("CREATE TABLE s.t (id bigint, a int);", "CREATE TABLE s.t (id bigint);", Some(("CREATE TABLE s.t (id bigint);", "CREATE TABLE s.t (id bigint);")), &choice(&["column:s.t.a"])).unwrap_err();
-    assert!(e.contains("column:s.t.a") && e.contains("Applica"), "{e}");
+    assert!(e.contains("column:s.t.a") && e.contains("with Apply"), "{e}");
     // A part of a table the Project does not have yet (its guessed rename is not imported).
     let e = sync("CREATE TABLE s.a (id bigint, x text);", "CREATE TABLE s.b (id bigint, x text);\nCREATE INDEX b_i ON s.b (x);", Some(("CREATE TABLE s.a (id bigint, x text);", "CREATE TABLE s.a (id bigint, x text);")), &choice(&["index:s.b:b_i"])).unwrap_err();
     assert!(e.contains("index:s.b:b_i") && e.contains("s.b"), "{e}");

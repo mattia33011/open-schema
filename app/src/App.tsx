@@ -162,7 +162,7 @@ export default function App() {
       const scan = await core.cloneScan(root);
       if (scan.project) {
         opened(await core.open(scan.project));
-        if (scan.projects.length > 1) setNotice(tr(`Il repository contiene ${scan.projects.length} Progetti: aperto ${basename(scan.project)}`, `The repository holds ${scan.projects.length} Projects: opened ${basename(scan.project)}`));
+        if (scan.projects.length > 1) setNotice(tr('Il repository contiene {0} Progetti: aperto {1}', 'The repository holds {0} Projects: opened {1}', scan.projects.length, basename(scan.project)));
       } else if (scan.dbs.length) setCloned({ root, files: scan.dbs });
       else setError(tr('Il repository non contiene né un Progetto open-schema né file .dbs', 'The repository holds neither an open-schema Project nor .dbs files'));
     } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
@@ -181,7 +181,7 @@ export default function App() {
     }
     try {
       if (first) { opened(await core.open(first.dir)); setImported(first.report); }
-      if (failed.length) setError(tr(`Non importati: ${failed.join(' · ')}`, `Not imported: ${failed.join(' · ')}`));
+      if (failed.length) setError(tr('Non importati: {0}', 'Not imported: {0}', failed.join(' · ')));
     } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
   };
   const createProject = async () => { const p = await pickFolder(tr('Cartella del nuovo Progetto', 'Folder for the new Project')); if (p) await tryOpen(() => core.create(p, basename(p)), tr('Creazione del Progetto…', 'Creating the Project…')); };
@@ -222,7 +222,7 @@ export default function App() {
   const review = useMemo(() => view?.review ?? [], [view]);
   const git = useGit({ root: view?.root, reviewCount: review.length, onError: setError, onNotice: setNotice, onOpen: (p) => void afterClone(p) });
   const exportDocs = async () => {
-    try { const p = await core.exportDocs(); if (p) setNotice(tr(`Documentazione esportata in ${p}`, `Documentation exported to ${p}`)); } catch (e) { setError(errorText(e)); }
+    try { const p = await core.exportDocs(); if (p) setNotice(tr('Documentazione esportata in {0}', 'Documentation exported to {0}', p)); } catch (e) { setError(errorText(e)); }
   };
   // The labels are part of the groups: a new language makes them again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -303,7 +303,7 @@ export default function App() {
     return new Promise((resolve) => {
       let answered = false;
       setConfirm({
-        title: tr(`Rinominare ${key} in ${dest}?`, `Rename ${key} to ${dest}?`), confirmLabel: tr('Rinomina', 'Rename'),
+        title: tr('Rinominare {0} in {1}?', 'Rename {0} to {1}?', key, dest), confirmLabel: tr('Rinomina', 'Rename'),
         body: <>{tr('Chiavi esterne, indici e diagrammi si aggiornano da soli; il nome precedente resta come ', 'Foreign keys, indexes and diagrams update by themselves; the previous name stays as ')}<span className="mono">@prior</span>.{handList(hand)}{tr(' Saranno segnalati come riferimenti da aggiornare.', ' They will be reported as references to update.')}</>,
         onConfirm: () => { answered = true; void go().then(resolve); },
         onCancel: () => { if (!answered) resolve(tr('Rinomina annullata', 'Rename cancelled')); },
@@ -314,7 +314,7 @@ export default function App() {
   const askDeleteTable = (key: string) => {
     const refs = tables.filter((t) => tkey(t) !== key && t.foreign_keys.some((f) => `${f.ref_table.schema}.${f.ref_table.name}` === key)).map(tkey);
     setConfirm({
-      title: tr(`Eliminare ${key}?`, `Delete ${key}?`), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
+      title: tr('Eliminare {0}?', 'Delete {0}?', key), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
       body: <>{tr('Il file della tabella viene rimosso dal Progetto', 'The table\'s file is removed from the Project')}{refs.length ? <>{tr(', insieme alle chiavi esterne di ', ', together with the foreign keys of ')}<span className="mono">{refs.join(', ')}</span></> : ''}{tr('. Puoi annullare con Ctrl+Z.', '. You can undo it with Ctrl+Z.')}{handList(byHand(key))}</>,
       onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key) }]))) setSelected(undefined); },
     });
@@ -369,7 +369,7 @@ export default function App() {
       check: (v) => (/[\\:*?"<>|]|\.\./.test(v) ? tr('Il nome contiene caratteri non validi.', 'The name contains characters that are not allowed.') : undefined), onConfirm: (name) => moveFolder(folder, name) })
     : void moveFolder(folder, to));
   const deleteDiagram = (path: string) => setConfirm({
-    title: tr(`Eliminare il diagramma ${view!.diagrams[path]?.diagram ?? path}?`, `Delete the diagram ${view!.diagrams[path]?.diagram ?? path}?`), confirmLabel: tr('Elimina diagramma', 'Delete diagram'), danger: true,
+    title: tr('Eliminare il diagramma {0}?', 'Delete the diagram {0}?', view!.diagrams[path]?.diagram ?? path), confirmLabel: tr('Elimina diagramma', 'Delete diagram'), danger: true,
     body: <>{tr('Le tabelle restano nello Schema SQL: si perde solo la loro disposizione in questo diagramma. Puoi annullare con Ctrl+Z.', 'The tables stay in the SQL Schema: only their layout in this diagram is lost. You can undo it with Ctrl+Z.')}</>,
     onConfirm: () => apply([{ kind: 'Diagram', op: 'DeleteDiagram', path }]),
   });
@@ -395,14 +395,14 @@ export default function App() {
   const exportDiagramHtml = async () => {
     try {
       const path = await core.exportDiagramHtml(diagramPath, diagramFileName);
-      if (path) setNotice(tr(`Esportato in ${path}`, `Exported to ${path}`));
+      if (path) setNotice(tr('Esportato in {0}', 'Exported to {0}', path));
     } catch (e) { setError(errorText(e)); }
   };
   const exportDiagram = async (image: { png: string } | { svg: string } | { pdf: string }) => {
     const name = diagramFileName;
     try {
       const path = await core.exportDiagram(name, image);
-      if (path) setNotice(tr(`Esportato in ${path}`, `Exported to ${path}`));
+      if (path) setNotice(tr('Esportato in {0}', 'Exported to {0}', path));
     } catch (e) { setError(errorText(e)); }
   };
   const goTo = (h: Hit) => {
@@ -438,7 +438,7 @@ export default function App() {
     const scope = table ? [table] : diagramPath === MAIN_DIAGRAM ? [] : shown.map(tkey);
     // An empty list means the whole Project: an empty diagram has nothing to analyze.
     if (!table && diagramPath !== MAIN_DIAGRAM && !scope.length) return setError(tr('Il diagramma è vuoto: aggiungi delle tabelle o analizza da "Tutte le tabelle".', 'The diagram is empty: add some tables, or analyze from "All tables".'));
-    startAgents([{ title: tr(`Analisi · ${a.name}`, `Analysis · ${a.name}`), launch: a.launch, analyze: scope }]);
+    startAgents([{ title: tr('Analisi · {0}', 'Analysis · {0}', a.name), launch: a.launch, analyze: scope }]);
   };
   const analysis = agents.some((a) => a.linked) ? { label: diagramPath === MAIN_DIAGRAM ? tr('Analizza il Progetto', 'Analyze the Project') : tr('Analizza il diagramma', 'Analyze the diagram'), agents: analyzers, last: analyzer?.id, onStart: (id: string) => analyze(undefined, id) } : undefined;
   const exporter = useRef<(kind: 'png' | 'svg' | 'pdf') => void>(null);
@@ -495,7 +495,7 @@ export default function App() {
       done(r.result);
       setPending(null);
       setError(undefined);
-      setNotice(r.skipped.length ? tr(`Già nel Progetto, non importati: ${r.skipped.join(', ')}`, `Already in the Project, not imported: ${r.skipped.join(', ')}`) : undefined);
+      setNotice(r.skipped.length ? tr('Già nel Progetto, non importati: {0}', 'Already in the Project, not imported: {0}', r.skipped.join(', ')) : undefined);
     } catch (e) { setError(errorText(e)); } finally { setImporting(false); }
   };
 

@@ -27,9 +27,9 @@ export function ChangeRow({ c, s, full, checked, onCheck, disabled, reason, chil
   return (
     <div className="item">
       <div className="sync-row">
-        {onCheck && <input type="checkbox" className="check" aria-label={tr(`Seleziona ${name}`, `Select ${name}`)} checked={!!checked} disabled={disabled} onChange={(e) => onCheck(e.target.checked)} />}
+        {onCheck && <input type="checkbox" className="check" aria-label={tr('Seleziona {0}', 'Select {0}', name)} checked={!!checked} disabled={disabled} onChange={(e) => onCheck(e.target.checked)} />}
         <span className={`sign ${SIGN_CLASS[g]}`} aria-hidden>{g}</span>
-        <button className="link" style={{ color: 'var(--text)' }} aria-expanded={open} aria-label={tr(`Dettaglio ${name}`, `Details of ${name}`)} onClick={() => setOpen(!open)}>
+        <button className="link" style={{ color: 'var(--text)' }} aria-expanded={open} aria-label={tr('Dettaglio {0}', 'Details of {0}', name)} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<span className="mono">{name}</span>
         </button>
         {reason && <span className="tag yellow">{reason}</span>}

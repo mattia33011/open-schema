@@ -7,6 +7,7 @@ import type { AgentRow, EnvView } from '../api/core';
 import { envDot } from '../lib/datasource';
 import { startable } from '../lib/agents';
 import { tr, type Lang } from '../lib/lang';
+import { langItems } from './langItems';
 
 interface Props {
   projectName?: string;
@@ -57,7 +58,7 @@ interface Props {
 
 export function TopBar(p: Props) {
   const runnable = p.agents.filter(startable), analysis = p.analysis;
-  const status = p.toReview ? tr(`${p.toReview} da rivedere`, `${p.toReview} to review`) : p.agentBusy ? tr('Al lavoro', 'Working') : undefined;
+  const status = p.toReview ? tr('{0} da rivedere', '{0} to review', p.toReview) : p.agentBusy ? tr('Al lavoro', 'Working') : undefined;
   return (
     <header className="topbar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region><Logo size={22} />{!p.projectName && <span className="brand-t">open-schema</span>}</div>
@@ -110,7 +111,7 @@ export function TopBar(p: Props) {
               ]} />
           </span>
           <Menu align="right" label={tr('Quale agente?', 'Which agent?')} trigger={(open) => p.agentPanel ? (
-            <button className={`btn agent-btn${p.agentPanel === 'shown' || status ? ' on' : ''}`} aria-label={status ? tr(`Agente: ${status}`, `Agent: ${status}`) : tr('Agente', 'Agent')} aria-pressed={p.agentPanel === 'shown'} title={p.agentPanel === 'shown' ? tr('Nascondi l\'agente (continua a lavorare)', 'Hide the agent (it keeps working)') : tr('Mostra l\'agente', 'Show the agent')} onClick={p.onAgentPanel}><Sparkles size={14} /><span className="agent-t">{status ?? tr('Agente', 'Agent')}</span></button>
+            <button className={`btn agent-btn${p.agentPanel === 'shown' || status ? ' on' : ''}`} aria-label={status ? tr('Agente: {0}', 'Agent: {0}', status) : tr('Agente', 'Agent')} aria-pressed={p.agentPanel === 'shown'} title={p.agentPanel === 'shown' ? tr('Nascondi l\'agente (continua a lavorare)', 'Hide the agent (it keeps working)') : tr('Mostra l\'agente', 'Show the agent')} onClick={p.onAgentPanel}><Sparkles size={14} /><span className="agent-t">{status ?? tr('Agente', 'Agent')}</span></button>
           ) : (
             <button className="btn agent-btn" aria-label={tr('Agente', 'Agent')} aria-haspopup="menu" title={tr('Avvia un agente AI sul Progetto', 'Start an AI agent on the Project')} onClick={() => { p.onAgentList(); open(); }}><Sparkles size={14} /><span className="agent-t">{tr('Agente', 'Agent')}</span></button>
           )} items={[
@@ -130,17 +131,14 @@ export function TopBar(p: Props) {
               ...(p.onImport ? [{ label: <><FileInput size={13} />{tr('Importa DDL…', 'Import DDL…')}</>, title: tr('DDL da MySQL, MariaDB, SQL Server o SQLite. Puoi anche incollarlo o trascinare un file .sql sul diagramma.', 'DDL from MySQL, MariaDB, SQL Server or SQLite. You can also paste it, or drop a .sql file on the diagram.'), onClick: p.onImport }] : []),
               ...(analysis ? [analysis.agents.length > 1
                 ? { sub: analysis.label, icon: <Sparkles size={13} />, items: [{ heading: tr('Con quale agente?', 'With which agent?') }, ...analysis.agents.map((a) => ({ label: a.name, checked: a.id === analysis.last, onClick: () => analysis.onStart(a.id) }))] }
-                : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? tr(`Chiedi a ${analysis.agents[0].name} come migliorare le prestazioni`, `Ask ${analysis.agents[0].name} how to improve performance`) : tr('Nessun agente collegato è installato o accetta un prompt iniziale', 'No connected agent is installed or accepts an initial prompt'), onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
+                : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? tr('Chiedi a {0} come migliorare le prestazioni', 'Ask {0} how to improve performance', analysis.agents[0].name) : tr('Nessun agente collegato è installato o accetta un prompt iniziale', 'No connected agent is installed or accepts an initial prompt'), onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
               'sep',
               ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
               ...(p.onAgents ? [{ label: <><Bot size={13} />{tr('Collega coding agent', 'Connect coding agent')}</>, onClick: p.onAgents }] : []),
               'sep',
               { label: tr('Tema scuro', 'Dark theme'), checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
               { label: tr('Tema chiaro', 'Light theme'), checked: p.theme === 'light', onClick: () => p.onTheme('light') },
-              { sub: tr('Lingua', 'Language'), icon: <Languages size={13} />, items: [
-                { label: 'English', checked: p.lang === 'en', onClick: () => p.onLang('en') },
-                { label: 'Italiano', checked: p.lang === 'it', onClick: () => p.onLang('it') },
-              ] },
+              { sub: tr('Lingua', 'Language'), icon: <Languages size={13} />, items: langItems(p.lang, p.onLang) },
               'sep',
               { label: <><ArrowUpCircle size={13} />{tr('Controlla aggiornamenti…', 'Check for updates…')}</>, onClick: p.onUpdates },
             ]} />

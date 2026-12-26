@@ -40,12 +40,12 @@ export function label(c: CompareChange, full = true): string {
   const prefix = full ? `${t} · ` : '';
   switch (p.kind) {
     case 'Table': return c.rename ? `${c.rename.from} → ${t}` : t;
-    case 'Column': return tr(`${prefix}colonna ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`, `${prefix}column ${c.rename ? `${c.rename.from} → ` : ''}${p.name}`);
-    case 'Constraint': return tr(`${prefix}vincolo ${p.name}`, `${prefix}constraint ${p.name}`);
-    case 'ForeignKey': return tr(`${prefix}chiave esterna ${p.name}`, `${prefix}foreign key ${p.name}`);
-    case 'Index': return tr(`${prefix}indice ${p.name}`, `${prefix}index ${p.name}`);
-    case 'Props': return tr(`${prefix}commento e proprietario`, `${prefix}comment and owner`);
-    case 'Grants': return tr(`${prefix}permessi`, `${prefix}permissions`);
+    case 'Column': return tr('{0}colonna {1}{2}', '{0}column {1}{2}', prefix, c.rename ? `${c.rename.from} → ` : '', p.name);
+    case 'Constraint': return tr('{0}vincolo {1}', '{0}constraint {1}', prefix, p.name);
+    case 'ForeignKey': return tr('{0}chiave esterna {1}', '{0}foreign key {1}', prefix, p.name);
+    case 'Index': return tr('{0}indice {1}', '{0}index {1}', prefix, p.name);
+    case 'Props': return tr('{0}commento e proprietario', '{0}comment and owner', prefix);
+    case 'Grants': return tr('{0}permessi', '{0}permissions', prefix);
     case 'Object': return `${p.object} ${qname(c)}`;
   }
 }
@@ -163,7 +163,7 @@ export function outcomeSummary(o: Outcome, singleTransaction: boolean): string {
   if (o.ok) {
     return [`${plural(count('Ok'), tr('istruzione eseguita', 'statement run'), tr('istruzioni eseguite', 'statements run'))} in ${duration(o.ms)}`, notices ? plural(notices, tr('avviso', 'warning'), tr('avvisi', 'warnings')) : '', singleTransaction ? tr('transazione confermata', 'transaction committed') : ''].filter(Boolean).join(' · ');
   }
-  return [tr(`Esecuzione interrotta: ${count('Ok')} eseguite, ${count('Failed')} fallita, ${count('Skipped')} non eseguite`, `Run stopped: ${count('Ok')} done, ${count('Failed')} failed, ${count('Skipped')} not run`), count('RolledBack') ? tr('modifiche annullate (rollback)', 'changes rolled back') : ''].filter(Boolean).join(' · ');
+  return [tr('Esecuzione interrotta: {0} eseguite, {1} fallita, {2} non eseguite', 'Run stopped: {0} done, {1} failed, {2} not run', count('Ok'), count('Failed'), count('Skipped')), count('RolledBack') ? tr('modifiche annullate (rollback)', 'changes rolled back') : ''].filter(Boolean).join(' · ');
 }
 
 export const ruleLines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -174,7 +174,7 @@ export function parseRoles(text: string): { map: Record<string, string> } | { er
   for (const l of ruleLines(text)) {
     const [k, ...rest] = l.split('=');
     const a = k.trim(), b = rest.join('=').trim();
-    if (!rest.length || !a || !b) return { error: tr(`Ruolo non valido: «${l}» (scrivi logico = reale)`, `Invalid role: “${l}” (write logical = actual)`) };
+    if (!rest.length || !a || !b) return { error: tr('Ruolo non valido: «{0}» (scrivi logico = reale)', 'Invalid role: “{0}” (write logical = actual)', l) };
     map[a] = b;
   }
   return { map };

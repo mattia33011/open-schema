@@ -142,7 +142,7 @@ function MenuItems({ items, close }: { items: MenuItem[]; close: () => void }) {
   useEffect(() => { if (sub) back.current?.focus(); }, [sub]);
   return (
     <>
-      {inside && <button ref={back} role="menuitem" className="menu-item menu-back" aria-label={tr(`Indietro da ${inside.sub}`, `Back from ${inside.sub}`)} onClick={() => setSub(undefined)}><ChevronLeft size={13} />{inside.sub}</button>}
+      {inside && <button ref={back} role="menuitem" className="menu-item menu-back" aria-label={tr('Indietro da {0}', 'Back from {0}', inside.sub)} onClick={() => setSub(undefined)}><ChevronLeft size={13} />{inside.sub}</button>}
       {(inside?.items ?? items).map((it, i) => it === 'sep' ? <div key={i} className="menu-sep" role="separator" /> : 'heading' in it ? <div key={i} className="menu-heading" role="presentation">{it.heading}</div>
         : 'sub' in it ? <button key={i} role="menuitem" aria-haspopup="menu" className="menu-item" onClick={() => setSub(it.sub)}>{it.icon}{it.sub}<ChevronRight size={13} className="faint" style={{ marginLeft: 'auto' }} /></button> : (
           <button key={i} role={it.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={it.checked} title={it.title}

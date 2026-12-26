@@ -54,7 +54,7 @@ export function useGit({ root, reviewCount, onError, onNotice, onOpen }: {
 
   const menu: ReactNode = info && (
     <Menu align="right" label="Git" trigger={(open) => (
-      <button className="btn" aria-haspopup="menu" onClick={open} title={info.configured ? tr(`Ramo ${info.branch ?? '—'}`, `Branch ${info.branch ?? '—'}`) : tr('Git non è configurato', 'Git is not configured')}>
+      <button className="btn" aria-haspopup="menu" onClick={open} title={info.configured ? tr('Ramo {0}', 'Branch {0}', info.branch ?? '—') : tr('Git non è configurato', 'Git is not configured')}>
         <GitBranch size={14} />{info.configured ? (info.branch ?? 'Git') : 'Git'}
       </button>
     )} items={gitMenuItems(info, { commit: () => setDlg('commit'), pull: () => void pull(false), compare: () => setDlg('compare'), init: () => setDlg('init'), apply: () => void run(async () => settle(await core.gitStashApply())), conflicts: () => setDlg('conflicts') })} />

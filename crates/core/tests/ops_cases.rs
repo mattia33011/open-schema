@@ -63,7 +63,7 @@ fn tables_create_drop_rename() {
     t.columns[0].generated = Some(Generated { expr: "1  +  1".into(), stored: true });
     ok(&mut s, ModelOp::CreateTable { table: t.clone() });
     assert_eq!(s.tables[&q("c")].columns[0].generated.as_ref().unwrap().expr, "1 + 1");
-    assert!(err(&mut s, ModelOp::CreateTable { table: t }).contains("esiste già"));
+    assert!(err(&mut s, ModelOp::CreateTable { table: t }).contains("already exists"));
     let mut bad = Table::new(q("d"));
     let mut c = col("i", "int");
     c.identity = Some(Identity::Always);
@@ -75,13 +75,13 @@ fn tables_create_drop_rename() {
     let bb = &s.tables[&QName::new("store", "bb")];
     assert_eq!(bb.foreign_keys[1].ref_table, QName::new("store", "bb"), "self reference follows");
     assert!(bb.annotations.is_empty(), "no @prior across schemas");
-    assert!(err(&mut s, ModelOp::RenameTable { table: q("nope"), new_name: q("z") }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::RenameTable { table: q("nope"), new_name: q("z") }).contains("does not exist"));
 
     ok(&mut s, ModelOp::DropTable { table: q("a") });
     assert!(s.tables[&QName::new("store", "bb")].foreign_keys.iter().all(|f| f.ref_table != q("a")));
     let d = &s.diagrams["diagrams/d.yaml"];
     assert!(d.entities.iter().all(|e| e.table != "public.a") && d.areas[0].tables.is_empty());
-    assert!(err(&mut s, ModelOp::DropTable { table: q("a") }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::DropTable { table: q("a") }).contains("does not exist"));
 }
 
 #[test]
@@ -112,18 +112,18 @@ fn columns() {
     assert_eq!((x.data_type.as_str(), x.not_null, x.default.as_deref(), x.comment.as_deref()), ("varchar(10)", true, Some("'a'"), Some("c")));
     ok(&mut s, ModelOp::AlterColumn { table: t.clone(), column: "x".into(), update: ColumnUpdate { data_type: None, not_null: None, default: Some(Edit::Clear), identity: Some(Edit::Set(Identity::ByDefault)), comment: Some(Edit::Clear) } });
     assert!(s.tables[&t].columns[1].identity.is_some() && s.tables[&t].columns[1].comment.is_none());
-    assert!(err(&mut s, ModelOp::AlterColumn { table: t.clone(), column: "nope".into(), update: ColumnUpdate::default() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::AlterColumn { table: t.clone(), column: "nope".into(), update: ColumnUpdate::default() }).contains("does not exist"));
 
     ok(&mut s, ModelOp::MoveColumn { table: t.clone(), column: "x".into(), position: 0 });
     assert_eq!(s.tables[&t].columns[0].name, "x");
     ok(&mut s, ModelOp::MoveColumn { table: t.clone(), column: "x".into(), position: 99 });
     assert_eq!(s.tables[&t].columns[1].name, "x");
-    assert!(err(&mut s, ModelOp::RenameColumn { table: t.clone(), column: "x".into(), new_name: "id".into() }).contains("esiste già"));
+    assert!(err(&mut s, ModelOp::RenameColumn { table: t.clone(), column: "x".into(), new_name: "id".into() }).contains("already exists"));
     ok(&mut s, ModelOp::RenameColumn { table: q("b"), column: "id".into(), new_name: "bid".into() });
     assert_eq!(s.tables[&q("b")].foreign_keys[1].ref_columns, ["bid"], "self FK target follows");
     ok(&mut s, ModelOp::AddColumn { table: t.clone(), column: col("y", "int"), position: Some(0) });
     assert_eq!(s.tables[&t].columns[0].name, "y");
-    assert!(err(&mut s, ModelOp::DropColumn { table: t.clone(), column: "nope".into() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::DropColumn { table: t.clone(), column: "nope".into() }).contains("does not exist"));
 }
 
 #[test]
@@ -131,28 +131,28 @@ fn constraints_fks_indexes() {
     let mut s = state();
     let t = q("a");
     let pk = |n: &str, cols: &[&str]| Constraint { name: n.into(), kind: ConstraintKind::PrimaryKey { columns: cols.iter().map(|c| c.to_string()).collect() }, annotations: vec![] };
-    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("p2", &["x"]) }).contains("chiave primaria"));
-    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("a_pkey", &["x"]) }).contains("già usato"));
+    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("p2", &["x"]) }).contains("primary key"));
+    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("a_pkey", &["x"]) }).contains("already used"));
     ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "u".into(), kind: ConstraintKind::Unique { columns: vec!["x".into()], nulls_not_distinct: true }, annotations: vec![] } });
-    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "u2".into(), kind: ConstraintKind::Unique { columns: vec![], nulls_not_distinct: false }, annotations: vec![] } }).contains("almeno una"));
+    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "u2".into(), kind: ConstraintKind::Unique { columns: vec![], nulls_not_distinct: false }, annotations: vec![] } }).contains("At least one"));
     ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "ck".into(), kind: ConstraintKind::Check { expr: "ID  >  0".into() }, annotations: vec![] } });
     assert!(s.tables[&t].constraints.iter().any(|c| c.kind == ConstraintKind::Check { expr: "id > 0".into() }));
     ok(&mut s, ModelOp::DropConstraint { table: t.clone(), name: "a_pkey".into() });
     ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("a_pkey", &["id"]) });
-    assert!(err(&mut s, ModelOp::DropConstraint { table: t.clone(), name: "nope".into() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::DropConstraint { table: t.clone(), name: "nope".into() }).contains("does not exist"));
 
-    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("f", &["a_id"], "nope", &["id"]) }).contains("inesistente"));
-    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("f", &["a_id", "id"], "a", &["id"]) }).contains("numero diverso"));
-    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("b_a", &["a_id"], "a", &[]) }).contains("già usato"));
+    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("f", &["a_id"], "nope", &["id"]) }).contains("does not exist"));
+    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("f", &["a_id", "id"], "a", &["id"]) }).contains("differ in number"));
+    assert!(err(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("b_a", &["a_id"], "a", &[]) }).contains("already used"));
     ok(&mut s, ModelOp::AddForeignKey { table: q("b"), foreign_key: fk("f", &["a_id"], "a", &[]) });
     ok(&mut s, ModelOp::DropForeignKey { table: q("b"), name: "f".into() });
-    assert!(err(&mut s, ModelOp::DropForeignKey { table: q("b"), name: "f".into() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::DropForeignKey { table: q("b"), name: "f".into() }).contains("does not exist"));
 
     ok(&mut s, ModelOp::AddIndex { table: t.clone(), name: "ix".into(), columns: vec!["x".into()], unique: true });
     assert!(s.tables[&t].indexes[0].unique);
-    assert!(err(&mut s, ModelOp::AddIndex { table: t.clone(), name: "ix".into(), columns: vec!["x".into()], unique: false }).contains("già usato"));
+    assert!(err(&mut s, ModelOp::AddIndex { table: t.clone(), name: "ix".into(), columns: vec!["x".into()], unique: false }).contains("already used"));
     ok(&mut s, ModelOp::DropIndex { table: t.clone(), name: "ix".into() });
-    assert!(err(&mut s, ModelOp::DropIndex { table: t.clone(), name: "ix".into() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::DropIndex { table: t.clone(), name: "ix".into() }).contains("does not exist"));
 }
 
 #[test]
@@ -163,9 +163,9 @@ fn comments_annotations_and_sql_text() {
     ok(&mut s, ModelOp::SetComment { table: t.clone(), column: None, comment: Some(String::new()) });
     assert!(s.tables[&t].comment.is_none(), "empty means none");
     ok(&mut s, ModelOp::SetAnnotations { table: t.clone(), column: Some("x".into()), annotations: vec![Annotation::new("@flag red")] });
-    assert!(err(&mut s, ModelOp::SetAnnotations { table: t.clone(), column: None, annotations: vec![Annotation::new("@note a\nb")] }).contains("una riga"));
-    assert!(err(&mut s, ModelOp::SetTableSql { table: q("nope"), sql: "CREATE TABLE nope (a int)".into() }).contains("inesistente"));
-    assert!(err(&mut s, ModelOp::SetTableSql { table: t.clone(), sql: "CREATE INDEX i ON missing (a)".into() }).contains("inesistente"));
+    assert!(err(&mut s, ModelOp::SetAnnotations { table: t.clone(), column: None, annotations: vec![Annotation::new("@note a\nb")] }).contains("single line"));
+    assert!(err(&mut s, ModelOp::SetTableSql { table: q("nope"), sql: "CREATE TABLE nope (a int)".into() }).contains("does not exist"));
+    assert!(err(&mut s, ModelOp::SetTableSql { table: t.clone(), sql: "CREATE INDEX i ON missing (a)".into() }).contains("does not exist"));
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn diagram_operations() {
     let mut s = state();
     let p = "diagrams/d.yaml".to_string();
     let e = |t: &str| Entity { ai: None, table: t.into(), x: 1, y: 2, color: None, columns: None };
-    assert!(apply_diagram_op(&mut s, DiagramOp::AddEntities { path: p.clone(), entities: vec![e("public.a")] }).unwrap_err().contains("già"));
+    assert!(apply_diagram_op(&mut s, DiagramOp::AddEntities { path: p.clone(), entities: vec![e("public.a")] }).unwrap_err().contains("already"));
     apply_diagram_op(&mut s, DiagramOp::MoveEntities { path: p.clone(), moves: vec![("public.a".into(), 5, 6)] }).unwrap();
     assert!(apply_diagram_op(&mut s, DiagramOp::MoveEntities { path: p.clone(), moves: vec![("public.z".into(), 5, 6)] }).is_err());
     apply_diagram_op(&mut s, DiagramOp::SetEntityColor { path: p.clone(), table: "public.a".into(), color: Some(Color("#ffffff".into())) }).unwrap();
@@ -191,7 +191,7 @@ fn names_are_one_to_63_bytes_without_nul() {
     let mut s = state();
     let rename = |to: &str| ModelOp::RenameColumn { table: q("a"), column: "x".into(), new_name: to.into() };
     for bad in ["", "a\0", &"n".repeat(64)] {
-        assert!(err(&mut s, rename(bad)).contains("Nome non valido"), "{bad:?}");
+        assert!(err(&mut s, rename(bad)).contains("Invalid name"), "{bad:?}");
     }
     ok(&mut s, rename(&"n".repeat(63)));
 }
@@ -259,7 +259,7 @@ fn a_removed_entity_can_be_added_back_once() {
     let add = || DiagramOp::AddEntities { path: p.clone(), entities: vec![Entity { ai: None, table: "public.b".into(), x: 1, y: 1, color: None, columns: None }] };
     apply_diagram_op(&mut s, DiagramOp::RemoveEntities { path: p.clone(), tables: vec!["public.b".into()] }).unwrap();
     apply_diagram_op(&mut s, add()).unwrap();
-    assert!(apply_diagram_op(&mut s, add()).unwrap_err().contains("già nel diagramma"));
+    assert!(apply_diagram_op(&mut s, add()).unwrap_err().contains("already in the diagram"));
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn diagram_management() {
     let op = |s: &mut State, o: DiagramOp| apply_diagram_op(s, o);
     // Rename and move to a folder; refused onto a taken path or with an empty name.
     op(&mut s, DiagramOp::CreateDiagram { path: "diagrams/x.yaml".into(), name: "X".into() }).unwrap();
-    assert!(op(&mut s, DiagramOp::RenameDiagram { path: p.clone(), name: "N".into(), new_path: Some("diagrams/X.yaml".into()) }).unwrap_err().contains("esiste già"));
+    assert!(op(&mut s, DiagramOp::RenameDiagram { path: p.clone(), name: "N".into(), new_path: Some("diagrams/X.yaml".into()) }).unwrap_err().contains("already exists"));
     assert!(s.diagrams.contains_key(&p), "a refused move keeps the diagram");
     assert!(op(&mut s, DiagramOp::RenameDiagram { path: p.clone(), name: " ".into(), new_path: None }).is_err());
     assert!(op(&mut s, DiagramOp::RenameDiagram { path: p.clone(), name: "N".into(), new_path: Some("elsewhere/a.yaml".into()) }).is_err());
@@ -292,7 +292,7 @@ fn diagram_management() {
     op(&mut s, DiagramOp::AddArea { path: moved.clone(), area: area("Ordini") }).unwrap();
     assert!(op(&mut s, DiagramOp::AddArea { path: moved.clone(), area: area("Ordini") }).is_err());
     assert!(op(&mut s, DiagramOp::AddArea { path: moved.clone(), area: area(" ") }).is_err());
-    assert!(op(&mut s, DiagramOp::UpdateArea { path: moved.clone(), name: "Ordini".into(), area: area("Z") }).unwrap_err().contains("esiste già"));
+    assert!(op(&mut s, DiagramOp::UpdateArea { path: moved.clone(), name: "Ordini".into(), area: area("Z") }).unwrap_err().contains("already exists"));
     op(&mut s, DiagramOp::UpdateArea { path: moved.clone(), name: "Ordini".into(), area: area("Vendite") }).unwrap();
     assert!(op(&mut s, DiagramOp::UpdateArea { path: moved.clone(), name: "Nope".into(), area: area("Q") }).is_err());
     assert!(op(&mut s, DiagramOp::UpdateArea { path: moved.clone(), name: "Vendite".into(), area: area("") }).is_err());
@@ -318,7 +318,7 @@ fn areas_hold_only_tables_on_the_diagram() {
     let mut s = state();
     let p = "diagrams/d.yaml".to_string();
     let area = |tables: &[&str]| Area { ai: None, name: "A".into(), color: None, tables: tables.iter().map(|t| t.to_string()).collect() };
-    assert!(apply_diagram_op(&mut s, DiagramOp::AddArea { path: p.clone(), area: area(&["public.zz"]) }).unwrap_err().contains("non è nel diagramma"));
+    assert!(apply_diagram_op(&mut s, DiagramOp::AddArea { path: p.clone(), area: area(&["public.zz"]) }).unwrap_err().contains("is not in the diagram"));
     apply_diagram_op(&mut s, DiagramOp::AddArea { path: p.clone(), area: area(&["public.a", "public.b"]) }).unwrap();
     assert!(apply_diagram_op(&mut s, DiagramOp::UpdateArea { path: p.clone(), name: "A".into(), area: area(&["public.zz"]) }).is_err());
     apply_diagram_op(&mut s, DiagramOp::RemoveEntities { path: p.clone(), tables: vec!["public.b".into()] }).unwrap();

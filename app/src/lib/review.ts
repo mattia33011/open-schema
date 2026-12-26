@@ -10,14 +10,14 @@ export function targetLabel(t: Target): string {
   switch (t.kind) {
     case 'Table': return q(t.table);
     case 'Object': return `${t.object} ${q(t.name)}`;
-    case 'Diagram': return tr(`diagramma ${diagramName(t.path)}`, `diagram ${diagramName(t.path)}`);
+    case 'Diagram': return tr('diagramma {0}', 'diagram {0}', diagramName(t.path));
     case 'Column': return `${q(t.table)}.${t.name}`;
-    case 'Constraint': return tr(`${q(t.table)} vincolo ${t.name}`, `${q(t.table)} constraint ${t.name}`);
+    case 'Constraint': return tr('{0} vincolo {1}', '{0} constraint {1}', q(t.table), t.name);
     case 'ForeignKey': return `${q(t.table)} FK ${t.name}`;
-    case 'Index': return tr(`${q(t.table)} indice ${t.name}`, `${q(t.table)} index ${t.name}`);
+    case 'Index': return tr('{0} indice {1}', '{0} index {1}', q(t.table), t.name);
     case 'Entity': return `${diagramName(t.path)}: ${t.table}`;
     case 'Area': return `${diagramName(t.path)}: area ${t.name}`;
-    case 'Note': return tr(`${diagramName(t.path)}: nota «${t.text}»`, `${diagramName(t.path)}: note “${t.text}”`);
+    case 'Note': return tr('{0}: nota «{1}»', '{0}: note “{1}”', diagramName(t.path), t.text);
   }
 }
 
@@ -53,7 +53,7 @@ export function reviewGroups(items: ReviewItem[]): ReviewGroup[] {
   for (const i of byTime(items)) {
     const t = i.target;
     const table = 'table' in t && typeof t.table === 'object' ? q(t.table) : undefined;
-    const label = table ?? ('path' in t ? tr(`diagramma ${diagramName(t.path)}`, `diagram ${diagramName(t.path)}`) : targetLabel(t));
+    const label = table ?? ('path' in t ? tr('diagramma {0}', 'diagram {0}', diagramName(t.path)) : targetLabel(t));
     const key = `${table ? 'table' : 'other'}:${label}`;
     const g = out.get(key) ?? { key, label, table, kind: 'changed', note: '', items: [] };
     g.items.push(i);
@@ -68,13 +68,13 @@ export function reviewGroups(items: ReviewItem[]): ReviewGroup[] {
 /** What a change is about, inside its group: the table or diagram is already named. */
 export function itemLabel(t: Target): string {
   switch (t.kind) {
-    case 'Column': return tr(`colonna ${t.name}`, `column ${t.name}`);
-    case 'Constraint': return tr(`vincolo ${t.name}`, `constraint ${t.name}`);
-    case 'ForeignKey': return tr(`relazione ${t.name}`, `relationship ${t.name}`);
-    case 'Index': return tr(`indice ${t.name}`, `index ${t.name}`);
-    case 'Entity': return tr(`tabella ${t.table}`, `table ${t.table}`);
+    case 'Column': return tr('colonna {0}', 'column {0}', t.name);
+    case 'Constraint': return tr('vincolo {0}', 'constraint {0}', t.name);
+    case 'ForeignKey': return tr('relazione {0}', 'relationship {0}', t.name);
+    case 'Index': return tr('indice {0}', 'index {0}', t.name);
+    case 'Entity': return tr('tabella {0}', 'table {0}', t.table);
     case 'Area': return `area ${t.name}`;
-    case 'Note': return tr(`nota «${t.text}»`, `note “${t.text}”`);
+    case 'Note': return tr('nota «{0}»', 'note “{0}”', t.text);
     default: return targetLabel(t);
   }
 }

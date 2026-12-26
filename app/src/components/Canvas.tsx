@@ -92,7 +92,7 @@ export const TableNode = memo(({ id, data }: NodeProps<Node<TableData>>) => {
           {sk.count && <span className="sk-count">{n} {n === 1 ? tr('colonna', 'column') : tr('colonne', 'columns')}</span>}
         </div>
       )}
-      {far && data.mark && <span className="sk-ai" title={tr(`Da rivedere: ${data.mark.label}`, `To review: ${data.mark.label}`)} />}
+      {far && data.mark && <span className="sk-ai" title={tr('Da rivedere: {0}', 'To review: {0}', data.mark.label)} />}
     </div>
   </>);
 });
@@ -496,9 +496,9 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const opt = (kind: LinkKind, what: string): MenuItem => ({ label: <><b className="mono">{kind}</b><span className="faint">{what}</span></>, onClick: () => onLink(from, fromCol, to, toCol, kind) });
     setCtx({
       x: p.clientX, y: p.clientY, label: tr('Tipo di relazione', 'Relationship type'), items: [
-        opt('N:1', tr(`chiave esterna su ${name(from)}`, `foreign key on ${name(from)}`)),
-        opt('1:1', tr(`chiave esterna + UNIQUE su ${name(from)}`, `foreign key + UNIQUE on ${name(from)}`)),
-        ...(from === to ? [] : [opt('1:N', tr(`chiave esterna su ${name(to)}`, `foreign key on ${name(to)}`))]),
+        opt('N:1', tr('chiave esterna su {0}', 'foreign key on {0}', name(from))),
+        opt('1:1', tr('chiave esterna + UNIQUE su {0}', 'foreign key + UNIQUE on {0}', name(from))),
+        ...(from === to ? [] : [opt('1:N', tr('chiave esterna su {0}', 'foreign key on {0}', name(to)))]),
       ],
     });
   };
@@ -516,7 +516,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
         return { label, checked: entity?.columns ? now.join() === want.join() : m === show, onClick: () => onDiagramOps([d({ op: 'SetEntityColumns', table: k, columns: m === show ? null : want })]) };
       };
       setCtx({
-        ...at, label: tr(`Tabella ${k}`, `Table ${k}`), items: [
+        ...at, label: tr('Tabella {0}', 'Table {0}', k), items: [
           { label: tr('Apri nell\'Inspector', 'Open in the Inspector'), onClick: () => onSelect(k) },
           ...(onReadData ? [{ label: tr('Leggi dati…', 'Read data…'), onClick: () => onReadData(k) }] : []),
           ...(onAnalyze ? [{ label: <><Sparkles size={13} />{tr('Analizza questa tabella', 'Analyze this table')}</>, onClick: () => onAnalyze(k) }] : []),
@@ -545,7 +545,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const t = tables.find((x) => tkey(x) === from)!;
     const card = cardinality(t, fk), lock = cardinalityLock(t, fk);
     setCtx({
-      x: e.clientX, y: e.clientY, label: tr(`Chiave esterna ${fk.name}`, `Foreign key ${fk.name}`), items: [
+      x: e.clientX, y: e.clientY, label: tr('Chiave esterna {0}', 'Foreign key {0}', fk.name), items: [
         { label: tr('1:1 · uno a uno', '1:1 · one to one'), checked: card === '1:1', onClick: () => onCardinality(from, fk.name, '1:1') },
         { label: tr('N:1 · molti a uno', 'N:1 · many to one'), checked: card === 'N:1', disabled: !!lock, title: lock, onClick: () => onCardinality(from, fk.name, 'N:1') },
         'sep', { label: tr('Elimina chiave esterna', 'Delete foreign key'), danger: true, onClick: () => onDropFk(from, fk.name) },
@@ -560,7 +560,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       x: e.clientX, y: e.clientY, label: tr('Diagramma', 'Diagram'), items: [
         { label: tr('Nuova tabella qui', 'New table here'), onClick: () => onAddTable(at) },
         { label: tr('Nuova nota', 'New note'), onClick: () => void newNote(at) },
-        { label: picked.length ? tr(`Nuova area (${picked.length} tabelle)`, `New area (${picked.length} tables)`) : tr('Nuova area', 'New area'), disabled: !picked.length, title: picked.length ? undefined : tr('Seleziona prima le tabelle con Maiusc+clic', 'First select the tables with Shift+click'), onClick: newArea },
+        { label: picked.length ? tr('Nuova area ({0} tabelle)', 'New area ({0} tables)', picked.length) : tr('Nuova area', 'New area'), disabled: !picked.length, title: picked.length ? undefined : tr('Seleziona prima le tabelle con Maiusc+clic', 'First select the tables with Shift+click'), onClick: newArea },
         'sep',
         { label: tr('Disponi', 'Arrange'), onClick: onAutoLayout },
         { label: tr('Adatta alla vista', 'Fit to view'), onClick: () => void rf.fitView({ padding: 0.08, maxZoom: 1, duration: 200 }) },
@@ -597,7 +597,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
           const r = document.querySelector('.canvas')!.getBoundingClientRect();
           void newNote(flowAt(r.left + r.width / 2, r.top + r.height / 4));
         }}><StickyNote size={17} /></button>
-        {picked.length > 0 && <button className="tool" aria-label={tr(`Crea area (${picked.length})`, `Create area (${picked.length})`)} title={tr(`Raggruppa le ${picked.length} tabelle selezionate in un'area`, `Group the ${picked.length} selected tables in an area`)} onClick={newArea}><Group size={17} /></button>}
+        {picked.length > 0 && <button className="tool" aria-label={tr('Crea area ({0})', 'Create area ({0})', picked.length)} title={tr('Raggruppa le {0} tabelle selezionate in un\'area', 'Group the {0} selected tables in an area', picked.length)} onClick={newArea}><Group size={17} /></button>}
         <span className="tool-sep" />
         <button className="tool" aria-label={tr('Disponi', 'Arrange')} title={tr('Disponi le tabelle automaticamente (si annulla con Ctrl+Z)', 'Arrange the tables automatically (undo with Ctrl+Z)')} onClick={onAutoLayout}><LayoutTemplate size={17} /></button>
         <Menu label={tr('Vista', 'View')} trigger={(open) => <button className="tool" aria-label={tr('Vista', 'View')} title={tr('Cosa mostrare nelle tabelle', 'What to show in the tables')} aria-haspopup="menu" onClick={open}><Eye size={17} /></button>}

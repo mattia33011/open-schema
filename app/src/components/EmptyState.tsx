@@ -1,6 +1,8 @@
-import { ArrowRight, FileInput, FilePlus2, FolderOpen, GitBranch, History, Languages, Network, X } from 'lucide-react';
+import { ArrowRight, ChevronDown, FileInput, FilePlus2, FolderOpen, GitBranch, History, Languages, Network, X } from 'lucide-react';
 import { schemaColor } from '../lib/model';
-import { tr, type Lang } from '../lib/lang';
+import { LANGS, tr, type Lang } from '../lib/lang';
+import { langItems } from './langItems';
+import { Menu } from './ui';
 
 interface Props {
   lang: Lang;
@@ -21,14 +23,17 @@ export function EmptyState({ lang, onLang, onCreate, onOpen, onImportDbs, onClon
       <div className="empty">
         <div className="start">
           <section className="start-intro">
-            <div className="start-kicker">{tr('Benvenuto', 'Welcome')}</div>
+            <div className="start-top">
+              <div className="start-kicker">{tr('Benvenuto', 'Welcome')}</div>
+              <Menu align="right" label={tr('Lingua', 'Language')} items={langItems(lang, onLang)}
+                trigger={(open) => <button className="link" aria-label={`${tr('Lingua', 'Language')}: ${LANGS[lang]}`} aria-haspopup="menu" onClick={open}><Languages size={15} />{LANGS[lang]}<ChevronDown size={13} /></button>} />
+            </div>
             <h1>{tr('Modella il tuo database.', 'Model your database.')}<br />{tr('Tienilo allineato.', 'Keep it aligned.')}</h1>
             <p>{tr('Un Progetto è una cartella con lo Schema SQL e i Diagrammi, pronta per Git. Disegni il modello, poi lo confronti e lo sincronizzi con il database.', 'A Project is a folder with the SQL Schema and the Diagrams, ready for Git. You draw the model, then compare it and synchronize it with the database.')}</p>
             <ol className="start-steps">
               {[tr('Crea o apri un Progetto', 'Create or open a Project'), tr('Disegna le tabelle in un diagramma', 'Draw the tables in a diagram'), tr('Collega un database e sincronizza', 'Connect a database and synchronize')].map((s, i) => <li key={s} style={{ animationDelay: `${120 + i * 70}ms` }}><span>{i + 1}</span>{s}</li>)}
             </ol>
             {onClone && <button className="link" onClick={onClone}><GitBranch size={15} />{tr('Clona da Git…', 'Clone from Git…')}</button>}
-            <button className="link" lang={lang === 'it' ? 'en' : 'it'} onClick={() => onLang(lang === 'it' ? 'en' : 'it')}><Languages size={15} />{lang === 'it' ? 'English' : 'Italiano'}</button>
           </section>
           <section className="start-main">
             {error && <div className="field-err" role="alert">{error}</div>}
@@ -54,11 +59,11 @@ export function EmptyState({ lang, onLang, onCreate, onOpen, onImportDbs, onClon
                 <div className="group-h"><History size={13} />{tr(' Progetti recenti', ' Recent Projects')}</div>
                 {recent.map((r, i) => (
                   <div key={r.path} role="listitem" className="start-rec" style={{ animationDelay: `${300 + i * 60}ms` }}>
-                    <button className="start-rec-open" onClick={() => onReopen(r.path)} title={r.path} aria-label={tr(`Apri ${r.name}`, `Open ${r.name}`)}>
+                    <button className="start-rec-open" onClick={() => onReopen(r.path)} title={r.path} aria-label={tr('Apri {0}', 'Open {0}', r.name)}>
                       <span className="start-rec-ico" style={{ color: schemaColor(r.name) }}><Network size={16} /></span>
                       <span className="start-rec-txt"><b>{r.name}</b><span className="mono">{r.path}</span></span>
                     </button>
-                    {onForget && <button className="icon-btn start-rec-x" aria-label={tr(`Togli ${r.name} dall'elenco`, `Remove ${r.name} from the list`)} title={tr('Togli dall\'elenco (non cancella nulla)', 'Remove from the list (deletes nothing)')} onClick={() => onForget(r.path)}><X size={14} /></button>}
+                    {onForget && <button className="icon-btn start-rec-x" aria-label={tr('Togli {0} dall\'elenco', 'Remove {0} from the list', r.name)} title={tr('Togli dall\'elenco (non cancella nulla)', 'Remove from the list (deletes nothing)')} onClick={() => onForget(r.path)}><X size={14} /></button>}
                   </div>
                 ))}
               </div>

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/pg", "crates/cli", "app/src-tauri"]
+members = ["crates/tr", "crates/core", "crates/pg", "crates/cli", "app/src-tauri"]
 # Built with cargo-fuzz on nightly (see .github/workflows/nightly.yml).
 exclude = ["fuzz"]
 

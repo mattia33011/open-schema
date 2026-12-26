@@ -331,7 +331,11 @@ export type Plan = { steps: Array<Step>,
  */
 excluded: Array<[string, string]>, };
 
-export type ExportDoc = { name: string, tables: Array<Table>, diagrams: { [key in string]: Diagram }, 
+export type ExportDoc = { name: string, 
+/**
+ * The language of the page: the one chosen by who exports it.
+ */
+lang: string, tables: Array<Table>, diagrams: { [key in string]: Diagram }, 
 /**
  * Views that use a table (`schema.table` → view names), for the page's "Relazioni".
  */

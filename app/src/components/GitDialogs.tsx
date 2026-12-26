@@ -41,7 +41,7 @@ export function CommitDialog({ info, reviewCount, onClose, onNotice, onConflicts
   });
   const trailer = draft?.assisted_by.length ? `AI-Assisted: ${draft.assisted_by.join(', ')}` : undefined;
   return (
-    <Dialog width={560} title="Commit" sub={info.branch ? tr(`Ramo ${info.branch}`, `Branch ${info.branch}`) : undefined} onClose={onClose}
+    <Dialog width={560} title="Commit" sub={info.branch ? tr('Ramo {0}', 'Branch {0}', info.branch) : undefined} onClose={onClose}
       footer={<><span className="spacer" /><button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button>
         <button className="btn" disabled={busy || !message.trim()} onClick={() => void commit(false)}>Commit</button>
         <button className="btn primary" disabled={busy || !canPush || (!message.trim() && info.changed.length > 0)} title={canPush ? undefined : tr('Nessun remoto: usa Git ▸ Inizializza', 'No remote: use Git ▸ Initialize')} onClick={() => void commit(true)}>{tr('Commit e push', 'Commit and push')}</button></>}>
@@ -81,9 +81,9 @@ export function ConflictsDialog({ info, busy, onClose, onAbort, onResolve, onToo
         {info.conflicts.map((c) => (
           <li key={c.path} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <div style={{ flex: 1, minWidth: 0 }}><div className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{c.path}</div><div className="faint" style={{ fontSize: 11.5 }}>{CODES()[c.code] ?? c.code}</div></div>
-            <button className="btn sm" disabled={busy} aria-label={tr(`Mia ${c.path}`, `Mine ${c.path}`)} onClick={() => onResolve(c.path, 'Mine')}>{tr('Mia', 'Mine')}</button>
-            <button className="btn sm" disabled={busy} aria-label={tr(`Loro ${c.path}`, `Theirs ${c.path}`)} onClick={() => onResolve(c.path, 'Theirs')}>{tr('Loro', 'Theirs')}</button>
-            {['UU', 'AA'].includes(c.code) && <button className="btn sm" disabled={busy} aria-label={tr(`Strumento ${c.path}`, `Tool ${c.path}`)} onClick={() => onTool(c.path)}>{tr('Strumento esterno', 'External tool')}</button>}
+            <button className="btn sm" disabled={busy} aria-label={tr('Mia {0}', 'Mine {0}', c.path)} onClick={() => onResolve(c.path, 'Mine')}>{tr('Mia', 'Mine')}</button>
+            <button className="btn sm" disabled={busy} aria-label={tr('Loro {0}', 'Theirs {0}', c.path)} onClick={() => onResolve(c.path, 'Theirs')}>{tr('Loro', 'Theirs')}</button>
+            {['UU', 'AA'].includes(c.code) && <button className="btn sm" disabled={busy} aria-label={tr('Strumento {0}', 'Tool {0}', c.path)} onClick={() => onTool(c.path)}>{tr('Strumento esterno', 'External tool')}</button>}
           </li>
         ))}
       </ul>
@@ -110,7 +110,7 @@ export function CompareDialog({ onClose }: { onClose: () => void }) {
           {refs.map((r) => <option key={`${r.kind}:${r.name}`} value={r.name}>{r.kind === 'commit' ? `${r.name} · ${r.detail}` : `${r.kind === 'remote' ? tr('remoto', 'remote') : tr('ramo', 'branch')} ${r.name}`}</option>)}
         </select>
         {error && <div role="alert" className="field-err">{error}</div>}
-        {items && (items.length ? <div style={{ maxHeight: 420, overflow: 'auto' }}><ReviewFeed items={items} title={tr(`Differenze con ${rev}`, `Differences with ${rev}`)} /></div> : <p className="faint">{tr('Nessuna differenza nel modello.', 'No differences in the model.')}</p>)}
+        {items && (items.length ? <div style={{ maxHeight: 420, overflow: 'auto' }}><ReviewFeed items={items} title={tr('Differenze con {0}', 'Differences with {0}', rev)} /></div> : <p className="faint">{tr('Nessuna differenza nel modello.', 'No differences in the model.')}</p>)}
       </div>
     </Dialog>
   );
@@ -118,8 +118,8 @@ export function CompareDialog({ onClose }: { onClose: () => void }) {
 
 const scanText = (r: RemoteScan): { ok: boolean; text: string } => {
   if (r.project) return { ok: true, text: tr('Contiene open-schema.yaml: si apre come Progetto.', 'It contains open-schema.yaml: it opens as a Project.') };
-  if (r.projects.length) return { ok: true, text: tr(`Nessun Progetto nella radice, ma ne contiene ${r.projects.length}: ${r.projects.slice(0, 3).join(', ')}${r.projects.length > 3 ? '…' : ''}.`, `No Project at the root, but it holds ${r.projects.length}: ${r.projects.slice(0, 3).join(', ')}${r.projects.length > 3 ? '…' : ''}.`) };
-  if (r.dbs) return { ok: true, text: tr(`Contiene ${r.dbs} ${r.dbs === 1 ? tr('modello', 'model') : tr('modelli', 'models')} DbSchema (.dbs): potrai importarli.`, `It holds ${r.dbs} DbSchema ${r.dbs === 1 ? tr('modello', 'model') : tr('modelli', 'models')} (.dbs): you can import them.`) };
+  if (r.projects.length) return { ok: true, text: tr('Nessun Progetto nella radice, ma ne contiene {0}: {1}{2}.', 'No Project at the root, but it holds {0}: {1}{2}.', r.projects.length, r.projects.slice(0, 3).join(', '), r.projects.length > 3 ? '…' : '') };
+  if (r.dbs) return { ok: true, text: tr('Contiene {0} {1} DbSchema (.dbs): potrai importarli.', 'It holds {0} DbSchema {1} (.dbs): you can import them.', r.dbs, r.dbs === 1 ? tr('modello', 'model') : tr('modelli', 'models')) };
   return { ok: false, text: tr('Non contiene open-schema.yaml né modelli .dbs: si clona lo stesso, ma non si aprirà come Progetto.', 'It contains neither open-schema.yaml nor .dbs models: it can be cloned, but it will not open as a Project.') };
 };
 

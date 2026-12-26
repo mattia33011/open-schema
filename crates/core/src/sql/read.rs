@@ -522,7 +522,7 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
     if a.objtype != ObjectType::ObjectTable as i32 || a.cmds.len() != 1 || a.missing_ok {
         return unsupported(crate::lang::pick("ALTER TABLE con più comandi o su oggetti diversi da tabelle", "ALTER TABLE with more than one command, or on objects other than tables"));
     }
-    let table = qname(a.relation.as_ref().ok_or("ALTER TABLE senza nome")?);
+    let table = qname(a.relation.as_ref().ok_or(crate::lang::pick("ALTER TABLE senza nome", "ALTER TABLE without a name"))?);
     let Some(NodeEnum::AlterTableCmd(cmd)) = &a.cmds[0].node else { return unsupported(crate::lang::pick("comando ALTER non riconosciuto", "ALTER command not recognized")) };
     match AlterTableType::try_from(cmd.subtype) {
         Ok(AlterTableType::AtChangeOwner) => {
@@ -547,8 +547,8 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
         Ok(AlterTableType::AtSetNotNull) => Ok(Item::Column { table, change: ColumnChange::SetNotNull(cmd.name.clone(), true) }),
         Ok(AlterTableType::AtDropNotNull) => Ok(Item::Column { table, change: ColumnChange::SetNotNull(cmd.name.clone(), false) }),
         Ok(AlterTableType::AtAlterColumnType) => {
-            let Some(NodeEnum::ColumnDef(cd)) = cmd.def.as_deref().and_then(|d| d.node.as_ref()) else { return unsupported("ALTER TYPE senza tipo") };
-            let tn = cd.type_name.as_ref().ok_or("ALTER TYPE senza tipo")?;
+            let Some(NodeEnum::ColumnDef(cd)) = cmd.def.as_deref().and_then(|d| d.node.as_ref()) else { return unsupported(crate::lang::pick("ALTER TYPE senza tipo", "ALTER TYPE without a type")) };
+            let tn = cd.type_name.as_ref().ok_or(crate::lang::pick("ALTER TYPE senza tipo", "ALTER TYPE without a type"))?;
             if cd.coll_clause.is_some() {
                 return unsupported(crate::lang::pick("ALTER TYPE con COLLATE", "ALTER TYPE with COLLATE"));
             }
@@ -559,7 +559,7 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             let mut names = Names::default();
             if c.contype == ConstrType::ConstrForeign as i32 {
                 if c.conname.is_empty() {
-                    return unsupported("FK senza nome in ALTER TABLE");
+                    return unsupported(crate::lang::pick("FK senza nome in ALTER TABLE", "FK without a name in ALTER TABLE"));
                 }
                 return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, table });
             }

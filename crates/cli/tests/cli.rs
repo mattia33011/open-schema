@@ -34,7 +34,7 @@ fn wrong_usage_is_exit_2() {
     let here = Path::new(".");
     assert_eq!(cli(&[], here).0, 2);
     let (code, _, err) = cli(&["frobnicate"], here);
-    assert!(code == 2 && err.contains("comando sconosciuto"), "{err}");
+    assert!(code == 2 && err.contains("unknown command"), "{err}");
     assert_eq!(cli(&["lint", "--bogus"], here).0, 2);
     assert_eq!(cli(&["--project"], here).0, 2);
     assert_eq!(cli(&["ddl", "--dialect"], here).0, 2);
@@ -50,7 +50,7 @@ fn lint_exit_codes() {
     let p = warn.path().to_str().unwrap();
     let (code, out, _) = cli(&["--project", p, "lint"], Path::new("/"));
     assert_eq!(code, 0, "warnings only: {out}");
-    assert!(out.contains("avviso") && out.contains("[no-primary-key]"), "{out}");
+    assert!(out.contains("warning") && out.contains("[no-primary-key]"), "{out}");
     assert_eq!(cli(&["--project", p, "lint", "--strict"], Path::new("/")).0, 1);
     let (_, json, _) = cli(&["--project", p, "--json", "lint"], Path::new("/"));
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -58,14 +58,14 @@ fn lint_exit_codes() {
     let broken = project("CREATE TABLE (");
     let (code, out, _) = cli(&["--project", broken.path().to_str().unwrap(), "lint"], Path::new("/"));
     assert_eq!(code, 1);
-    assert!(out.contains("errore schema/public/a.sql") && out.contains("[invalid-file]"), "{out}");
+    assert!(out.contains("error schema/public/a.sql") && out.contains("[invalid-file]"), "{out}");
 }
 
 #[test]
 fn missing_project_is_exit_3() {
     let empty = tempfile::tempdir().unwrap();
     let (code, _, err) = cli(&["lint"], empty.path());
-    assert!(code == 3 && err.contains("Nessun Progetto"), "{err}");
+    assert!(code == 3 && err.contains("No open-schema Project"), "{err}");
     assert_eq!(cli(&["--project", empty.path().to_str().unwrap(), "ddl"], Path::new("/")).0, 3);
     assert!(find_project(Some(empty.path()), Path::new("/")).is_err());
 }
@@ -119,7 +119,7 @@ fn docs_needs_an_output_file_and_the_built_template() {
     let (code, out, err) = cli(&["--project", p, "docs", "--out", to.to_str().unwrap()], Path::new("/"));
     if open_schema_cli::docs::TEMPLATE_BUILT {
         assert_eq!(code, 0, "{err}");
-        assert!(out.contains("1 tabelle") && fs::read_to_string(&to).unwrap().contains("os-data"), "{out}");
+        assert!(out.contains("1 tables") && fs::read_to_string(&to).unwrap().contains("os-data"), "{out}");
         let (_, json, _) = cli(&["--project", p, "--json", "docs", "--out", to.to_str().unwrap()], Path::new("/"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&json).unwrap()["tables"], 1);
         assert_eq!(cli(&["--project", p, "docs", "--out", "/nonexistent/dir/x.html"], Path::new("/")).0, 3);

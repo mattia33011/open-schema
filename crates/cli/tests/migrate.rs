@@ -119,10 +119,10 @@ fn baseline_refused_with_migrations_and_forced_with_newer_timestamp() {
 fn incremental_from_header_after_commit_and_no_change() {
     let p = base();
     let (c, o, _) = p.mig(&[]);
-    assert!(c == 0 && o.contains("Nessuna modifica."), "{o}");
+    assert!(c == 0 && o.contains("No changes."), "{o}");
     p.sql(&format!("{T2}CREATE VIEW public.v AS SELECT id FROM public.t;\n"));
     let (c, _, e) = p.mig(&[]);
-    assert!(c == 1 && e.contains("Committa le modifiche"), "{e}");
+    assert!(c == 1 && e.contains("Commit the Project's changes"), "{e}");
     assert_eq!(v_files(&p).len(), 1);
     let head = p.commit();
     let (c, o, e) = p.mig(&["--desc", "Add B!"]);
@@ -133,7 +133,7 @@ fn incremental_from_header_after_commit_and_no_change() {
     let text = p.read(&format!("migrations/{}", v[1]));
     assert!(text.contains("ADD COLUMN b") && text.starts_with(&format!("-- open-schema: from {head}\n")), "{text}");
     p.commit();
-    assert!(p.mig(&[]).1.contains("Nessuna modifica."));
+    assert!(p.mig(&[]).1.contains("No changes."));
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn concurrent_index_goes_to_conf_file_and_stale_repeatable_is_deleted() {
     p.commit();
     let (c, o, e) = p.mig(&["--allow-destructive"]);
     assert_eq!(c, 0, "{e}");
-    assert!(o.contains("eliminato migrations/R__"), "{o}");
+    assert!(o.contains("deleted migrations/R__"), "{o}");
     assert!(!p.files("migrations").iter().any(|n| n.starts_with("R__")));
     let conf = p.files("migrations").into_iter().find(|n| n.ends_with(".conf")).unwrap();
     assert_eq!(p.read(&format!("migrations/{conf}")), "executeInTransaction=false\n");
@@ -268,7 +268,7 @@ fn outside_git_baseline_has_empty_from_and_says_so() {
     let (mut out, mut err) = (vec![], vec![]);
     assert_eq!(run_with(&args, dir.path(), &|_| None, &mut out, &mut err), 0);
     let out = String::from_utf8(out).unwrap();
-    assert!(out.contains("nessun commit Git"), "{out}");
+    assert!(out.contains("no Git commit"), "{out}");
     let n = fs::read_dir(dir.path().join("migrations")).unwrap().flatten().next().unwrap().path();
     assert!(fs::read_to_string(n).unwrap().starts_with("-- open-schema: from \n"));
 }

@@ -34,7 +34,7 @@ export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: 
     </button>
   );
   const rename = (c: (typeof list)[number]) => c.rename?.proposed && (
-    <span className="seg" role="group" aria-label={tr(`È un rename? ${label(c)}`, `Is it a rename? ${label(c)}`)}>
+    <span className="seg" role="group" aria-label={tr('È un rename? {0}', 'Is it a rename? {0}', label(c))}>
       <button className={split.has(c.id) ? '' : 'on'} aria-pressed={!split.has(c.id)} onClick={() => setSplit(toggle(split, c.id, false))}>{tr('Rename da ', 'Renamed from ')}{c.rename!.from}</button>
       <button className={split.has(c.id) ? 'on' : ''} aria-pressed={split.has(c.id)} onClick={() => setSplit(toggle(split, c.id, true))}>{tr('No, sono due oggetti', 'No, they are two objects')}</button>
     </span>
@@ -100,7 +100,7 @@ export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: 
                 {clashes.map((c) => (
                   <div key={c.id} className="item">
                     <ChangeRow c={c} s="db" reason={ignored.has(c.id) ? tr('ignorato', 'ignored') : null}>{ignore(c)}</ChangeRow>
-                    <div className="seg" role="group" aria-label={tr(`Scelta per ${label(c)}`, `Choice for ${label(c)}`)} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
+                    <div className="seg" role="group" aria-label={tr('Scelta per {0}', 'Choice for {0}', label(c))} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
                       {PICKS().map(([p, text]) => {
                         const on = (picks[c.id] ?? 'skip') === p;
                         return <button key={p} className={on ? 'on' : ''} aria-pressed={on} onClick={() => setPicks({ ...picks, [c.id]: p })}>{text}</button>;

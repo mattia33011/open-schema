@@ -15,8 +15,8 @@ A visual database modeller that keeps your schema as plain, reviewable SQL in Gi
 
 > **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
 > export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
-> planned. The interface is in English and Italian, chosen from the system and changed in the app
-> ([names in both languages](#interface-names)).
+> planned. The interface is in English, Italian, Spanish, French, German and Dutch: it starts in
+> English, and the language you choose stays ([names in Italian](#interface-names)).
 
 ## Install
 
@@ -36,10 +36,8 @@ They download the latest release, check that it is intact and install it for you
 rights; run them again to reinstall. Read them first if you like: [install.sh](install.sh),
 [install.ps1](install.ps1).
 
-Installers for macOS, Windows and Linux are on the
-[Releases page](https://github.com/mattia33011/open-schema/releases/latest). They are not signed with a paid
-developer certificate, so macOS (for the `.dmg`) and Windows warn at the first start: the release notes say
-how to go on.
+The packages they download are on the
+[Releases page](https://github.com/mattia33011/open-schema/releases/latest), built from this code by GitHub.
 
 The version is in the status bar. At start the app asks GitHub whether a newer release exists (nothing
 about you or your Project is sent) and offers to install it; *Check for updates* in the "…" menu
@@ -222,8 +220,8 @@ that `--from-env` reads the database of that environment.
   Do not delete generated `R__` files by hand.
 - **Options.** `--desc <text>` names the file (default `schema_changes`). `--json` prints
   `{"written", "deleted", "from", "to"}`. Without `--json`, it prints each file it
-  wrote or deleted, or says that nothing changed (messages follow the locale:
-  Italian or English).
+  wrote or deleted, or says that nothing changed (messages are in the
+  language chosen in the app, or in `OPEN_SCHEMA_LANG`: `en`, `it`, `es`, `fr`, `de`, `nl`).
 - **Exit codes.** 0 written or nothing to do · 1 blocked (uncommitted Project, undeclared rename,
   destructive change, `--baseline` over existing migrations) · 2 wrong usage, no starting point, unknown
   ref or unsafe folder · 3 runtime or connection error.

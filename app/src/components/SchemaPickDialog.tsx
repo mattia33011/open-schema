@@ -27,7 +27,7 @@ export function SchemaPickDialog({ id, title, onPick, onClose }: { id: string; t
           {list.length > 0 && <div className="sync-row"><button className="link" onClick={() => setPicked(all ? new Set() : new Set(list.map((s) => s.name)))}>{all ? tr('Deseleziona tutti', 'Deselect all') : tr('Seleziona tutti', 'Select all')}</button></div>}
           {list.map((s) => (
             <label key={s.name} className="schema-h" style={{ cursor: 'pointer' }}>
-              <input type="checkbox" className="check schema-check" aria-label={tr(`Leggi lo schema ${s.name}`, `Read schema ${s.name}`)} checked={picked.has(s.name)} onChange={(e) => toggle(s.name, e.target.checked)} />
+              <input type="checkbox" className="check schema-check" aria-label={tr('Leggi lo schema {0}', 'Read schema {0}', s.name)} checked={picked.has(s.name)} onChange={(e) => toggle(s.name, e.target.checked)} />
               <span className="mono schema-name">{s.name}</span>
               <span className="meta">{s.db_tables}{tr(' tabelle nel database · ', ' tables in the database · ')}{s.project_tables}{tr(' nel Progetto', ' in the Project')}</span>
               {s.db_tables === 0 && s.project_tables > 0 && <span className="tag yellow">{tr('solo nel Progetto', 'only in the Project')}</span>}

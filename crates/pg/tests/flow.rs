@@ -184,7 +184,7 @@ async fn guards_refuse_before_any_statement() {
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     assert!(!p.steps.is_empty());
     let err = run_apply(&mut conn, &project, &c, &p, &o, Some("test")).await.unwrap_err();
-    assert!(err.contains("sola lettura"), "{err}");
+    assert!(err.contains("read-only"), "{err}");
     untouched("test");
 
     let (mut conn, c) = compare(&s, "prod").await;
@@ -192,7 +192,7 @@ async fn guards_refuse_before_any_statement() {
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     for confirm in [None, Some("dev"), Some("PROD"), Some("")] {
         let err = run_apply(&mut conn, &project, &c, &p, &o, confirm).await.unwrap_err();
-        assert!(err.contains("Ambiente protetto"), "{confirm:?}: {err}");
+        assert!(err.contains("Protected environment"), "{confirm:?}: {err}");
     }
     untouched("prod");
 
@@ -200,7 +200,7 @@ async fn guards_refuse_before_any_statement() {
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     pg.psql("dev", "CREATE TABLE public.sneaky (id int)").unwrap();
     let err = run_apply(&mut conn, &project, &c, &p, &o, Some("dev")).await.unwrap_err();
-    assert!(err.contains("ricalcola il piano"), "{err}");
+    assert!(err.contains("build the plan again"), "{err}");
     assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
 }
 
@@ -221,8 +221,8 @@ async fn destructive_steps_carry_impact_notes() {
     let (mut conn, c) = compare(&s, "dev").await;
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     let note = |needle: &str| p.steps.iter().find(|x| x.sql.contains(needle)).unwrap_or_else(|| panic!("{needle}: {p:?}")).note.clone().unwrap_or_default();
-    assert!(note("DROP COLUMN").contains("Elimina i dati di 3 righe"), "{}", note("DROP COLUMN"));
-    assert!(note("varchar(50)").contains("2 valori più lunghi di 50"), "{}", note("varchar(50)"));
+    assert!(note("DROP COLUMN").contains("Deletes the data of 3 rows"), "{}", note("DROP COLUMN"));
+    assert!(note("varchar(50)").contains("2 values longer than 50"), "{}", note("varchar(50)"));
     assert!(p.steps.iter().filter(|x| x.destructive).all(|x| x.note.is_some()));
     // Planning only reads.
     assert_eq!(pg.value("dev", "SELECT count(*) FROM information_schema.columns WHERE table_name = 'user' AND column_name = 'tags'"), "1");

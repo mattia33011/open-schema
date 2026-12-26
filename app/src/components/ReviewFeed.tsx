@@ -35,7 +35,7 @@ export function ReviewFeed({ items, title }: { items: ReviewItem[]; title: strin
           return (
             <li key={key} className={`feed-item ${i.change.toLowerCase()}`}>
               <div className="feed-row">
-                <button className="icon-btn sm" aria-expanded={shown} aria-label={tr(`Differenze di ${label}`, `Differences in ${label}`)} onClick={() => setOpen(shown ? undefined : key)}>
+                <button className="icon-btn sm" aria-expanded={shown} aria-label={tr('Differenze di {0}', 'Differences in {0}', label)} onClick={() => setOpen(shown ? undefined : key)}>
                   {shown ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 </button>
                 <div className="feed-main">

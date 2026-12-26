@@ -148,11 +148,11 @@ fn defaults_and_functions() {
 #[test]
 fn identities_and_generated_columns() {
     let (pg, notes) = one("CREATE TABLE t (a varchar(5) AUTO_INCREMENT, b int AS (a + 1) VIRTUAL, c int GENERATED ALWAYS AS (abs(a)) STORED)", SourceDialect::Mysql);
-    assert!(notes.iter().any(|n| n.contains("IDENTITY su varchar(5)")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("IDENTITY on varchar(5)")), "{notes:?}");
     assert!(pg.contains("b integer GENERATED ALWAYS AS (a + 1) VIRTUAL"), "{pg}");
     assert!(pg.contains("c integer GENERATED ALWAYS AS (abs(a)) STORED"), "{pg}");
     let (_, notes) = one("CREATE TABLE t (a text, b text GENERATED ALWAYS AS (upper(concat(a, a))) STORED)", SourceDialect::Mysql);
-    assert!(notes.iter().any(|n| n.contains("va riscritta")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("must be rewritten")), "{notes:?}");
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn alter_table_and_indexes() {
     assert!(pg[2].contains("ADD COLUMN z text NOT NULL;") && pg[2].contains("ADD CONSTRAINT a_z_check CHECK (z IN ('p', 'q'))"), "{}", pg[2]);
     assert!(pg[3].contains("CREATE INDEX i ON app.a USING hash (x);"), "{}", pg[3]);
     assert!(pg[4].contains("CREATE INDEX a_i ON app.a ((x + y));"), "{}", pg[4]);
-    assert!(c.statements[4].notes.iter().any(|n| n.message.contains("già usato")));
+    assert!(c.statements[4].notes.iter().any(|n| n.message.contains("already used")));
     assert!(pg[5].contains("WHERE x > 0"), "{}", pg[5]);
 }
 
@@ -200,12 +200,12 @@ fn what_cannot_be_converted_is_said() {
     for (sql, d, msg) in [
         ("CREATE TABLE t AS SELECT 1", Mysql, "AS/LIKE"),
         ("CREATE TABLE t (a int, SPATIAL KEY s (a))", Mysql, "SPATIAL"),
-        ("CREATE TABLE t (a int, PRIMARY KEY ((a + 1)))", Mysql, "espressioni"),
-        ("CREATE TABLE t (a int REFERENCES u)", Sqlite, "senza colonne"),
+        ("CREATE TABLE t (a int, PRIMARY KEY ((a + 1)))", Mysql, "expressions"),
+        ("CREATE TABLE t (a int REFERENCES u)", Sqlite, "without referenced columns"),
         ("CREATE TABLE t (a int CHECK (a >>>> 1))", Mysql, ""),
-        ("CREATE VIEW v AS SELECT TOP 5 * FROM t", Mssql, "vista"),
-        ("GRANT SELECT ON t TO u", Mysql, "non convertibile"),
-        ("CREATE TABLE (", Mysql, "non riconosciuta"),
+        ("CREATE VIEW v AS SELECT TOP 5 * FROM t", Mssql, "view"),
+        ("GRANT SELECT ON t TO u", Mysql, "cannot be converted"),
+        ("CREATE TABLE (", Mysql, "not recognized"),
         ("CREATE DATABASE shop", Mysql, "database"),
         ("CREATE INDEX i ON t (a) WHERE a >>>> 1", Sqlite, ""),
     ] {
@@ -234,7 +234,7 @@ fn names_become_lowercase_everywhere() {
     let c = convert("CREATE VIEW `Big` AS SELECT `Id` FROM `Orders`", SourceDialect::Mysql, "public");
     assert!(c.statements[0].postgres.contains("CREATE VIEW big AS SELECT id FROM orders"), "{}", c.statements[0].postgres);
     let (pg, notes) = one("CREATE TABLE t (a int, A int)", SourceDialect::Mysql);
-    assert!(pg.is_empty() && notes.iter().any(|n| n.contains("due colonne diventano a")), "{pg} {notes:?}");
+    assert!(pg.is_empty() && notes.iter().any(|n| n.contains("two columns become a")), "{pg} {notes:?}");
 }
 
 #[test]
@@ -258,13 +258,13 @@ fn name_style_is_configurable() {
     let sql = "CREATE TABLE [SalesOrder] ([OrderId] INT PRIMARY KEY, [CustomerName] NVARCHAR(20) CHECK (LEN(CustomerName) > 0))";
     let keep = convert_with(sql, SourceDialect::Mssql, "public", NameStyle { lowercase: false, snake_case: false });
     assert!(keep.statements[0].postgres.contains("CREATE TABLE public.\"SalesOrder\" (") && keep.statements[0].postgres.contains("\"CustomerName\" varchar(20)"), "{}", keep.statements[0].postgres);
-    assert!(keep.statements[0].notes.iter().all(|n| !n.message.contains("nomi convertiti")));
+    assert!(keep.statements[0].notes.iter().all(|n| !n.message.contains("names converted")));
     let snake = convert_with(sql, SourceDialect::Mssql, "public", NameStyle::default());
     let pg = &snake.statements[0].postgres;
     assert!(pg.contains("CREATE TABLE public.sales_order (") && pg.contains("customer_name varchar(20)") && pg.contains("length(customer_name) > 0"), "{pg}");
     assert!(snake.statements[0].notes.iter().any(|n| n.message.contains("SalesOrder → sales_order")));
     let dup = convert_with("CREATE TABLE t (OrderId int, order_id int)", SourceDialect::Mysql, "public", NameStyle::default());
-    assert!(dup.statements[0].notes.iter().any(|n| n.message.contains("due colonne diventano order_id")));
+    assert!(dup.statements[0].notes.iter().any(|n| n.message.contains("two columns become order_id")));
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn review_findings_in_the_converter() {
     assert_eq!(col_type("datetime(6) DEFAULT CURRENT_TIMESTAMP(6)", SourceDialect::Mysql), "timestamp(6) DEFAULT current_timestamp(6)");
     assert_eq!(col_type("datetime DEFAULT NOW(3)", SourceDialect::Mysql), "timestamp DEFAULT current_timestamp(3)");
     let (pg, notes) = one("CREATE TABLE t (d datetime NOT NULL DEFAULT '0000-00-00 00:00:00')", SourceDialect::Mysql);
-    assert!(pg.contains("d timestamp NOT NULL") && notes.iter().any(|n| n.contains("data zero")), "{pg} {notes:?}");
+    assert!(pg.contains("d timestamp NOT NULL") && notes.iter().any(|n| n.contains("zero date")), "{pg} {notes:?}");
     assert_eq!(col_type("set('x','y') DEFAULT 'x,y'", SourceDialect::Mysql), "text[] DEFAULT ARRAY['x', 'y']::text[]");
     // Keyword-looking column names follow the name style inside expressions.
     let (pg, _) = one("CREATE TABLE t (TimeZone varchar(10), DayOfWeek int, CHECK (TimeZone <> ''), CHECK (DayOfWeek BETWEEN 1 AND 7))", SourceDialect::Mssql);
@@ -308,7 +308,7 @@ fn detection_signals_one_by_one() {
 fn output_postgres_cannot_read_is_dropped_with_a_reason() {
     let c = convert("CREATE TABLE t (a [My Type](10))", SourceDialect::Mssql, "public");
     assert!(c.statements[0].postgres.is_empty(), "{}", c.statements[0].postgres);
-    assert!(c.statements[0].notes.iter().any(|n| n.message.contains("non valido per Postgres")));
+    assert!(c.statements[0].notes.iter().any(|n| n.message.contains("not valid for Postgres")));
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn naming_corner_cases() {
 #[test]
 fn index_option_notes_and_expressions() {
     let (_, notes) = one("CREATE INDEX i ON t (a) COMMENT 'c'", SourceDialect::Mysql);
-    assert!(notes.iter().any(|n| n.contains("opzioni dell'indice")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("index options")), "{notes:?}");
     let (_, notes) = one("CREATE INDEX i ON t (a) USING HASH", SourceDialect::Mysql);
     assert!(notes.is_empty(), "{notes:?}");
     let (pg, _) = one("CREATE INDEX i ON t ((abs(a)))", SourceDialect::Mysql);
@@ -360,7 +360,7 @@ fn user_types_and_char_zero() {
     assert_eq!(col_type("[Sales].[Code]", Mssql), "sales.code");
     assert_eq!(col_type("inet6", Mysql), "inet6");
     let (_, notes) = one("CREATE TABLE t (a [My Type])", Mssql);
-    assert!(notes.iter().any(|n| n.contains("deve esistere in Postgres")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("must exist in Postgres")), "{notes:?}");
     assert_eq!(col_type("char(0)", Mysql), "char(1)");
     let (_, notes) = one("CREATE TABLE t (a char(0))", Mysql);
     assert!(notes.iter().any(|n| n.contains("CHAR(0)")), "{notes:?}");

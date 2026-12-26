@@ -9,8 +9,8 @@ export default defineConfig({
     ...(process.env.CI ? {} : { channel: 'chrome' }),
     // A full-size desktop window: the whole top bar shows (below 1780 px its less used buttons move to "Altre azioni"; e2e/layout.spec.ts covers the smaller sizes).
     viewport: { width: 1920, height: 1080 },
-    // The tests read the Italian interface; e2e/lang.spec.ts covers the English one.
-    locale: 'it-IT',
+    // The tests read the interface in Italian, chosen as in the app; e2e/lang.spec.ts and layout.spec.ts cover the other languages.
+    storageState: { cookies: [], origins: ['http://localhost:5181', 'http://localhost:5182'].map((origin) => ({ origin, localStorage: [{ name: 'lang', value: 'it' }] })) },
     // Motion only adds timing noise to the tests ("element is not stable"); the app turns it off for this setting.
     reducedMotion: 'reduce',
   },

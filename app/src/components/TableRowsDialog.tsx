@@ -29,7 +29,7 @@ export function TableRowsDialog({ id, schema, name, onClose }: { id: string; sch
   return (
     <Dialog width={960} title={<>{tr('Dati di ', 'Data of ')}<span className="mono">{schema}.{name}</span></>} sub={tr('Lettura dal database dell\'ambiente, in sola lettura: niente viene modificato.', 'Read from the environment\'s database, in read-only mode: nothing is changed.')} onClose={onClose}
       footer={<>
-        <span className="muted" role="status">{busy ? tr('Lettura…', 'Reading…') : data ? tr(`${data.rows.length} righe${data.rows.length === n ? tr(` (limite ${n})`, ` (limit ${n})`) : ''}`, `${data.rows.length} rows${data.rows.length === n ? tr(` (limite ${n})`, ` (limit ${n})`) : ''}`) : ''}</span>
+        <span className="muted" role="status">{busy ? tr('Lettura…', 'Reading…') : data ? tr('{0} righe{1}', '{0} rows{1}', data.rows.length, data.rows.length === n ? tr(' (limite {0})', ' (limit {0})', n) : '') : ''}</span>
         <span className="spacer" />
         {data && data.rows.length > 0 && <button className="btn" onClick={() => void navigator.clipboard.writeText(csv(data.columns, data.rows)).then(() => setCopiedFor(data), () => setError(tr('Copia non riuscita', 'Copy failed')))}>{copied ? tr('Copiato', 'Copied') : tr('Copia come CSV', 'Copy as CSV')}</button>}
         <button className="btn" onClick={onClose}>{tr('Chiudi', 'Close')}</button>

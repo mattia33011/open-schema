@@ -66,7 +66,7 @@ fn diff_plan_apply_on_an_unprotected_environment() {
 
     let r = cli.run(&["diff", "--env", "dev"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
-    assert!(r.out.contains("da allineare"), "{}", r.out);
+    assert!(r.out.contains("to align"), "{}", r.out);
     let r = cli.run(&["--json", "diff", "--env", "dev"]);
     assert_eq!(r.code, 1);
     let v: Value = serde_json::from_str(&r.out).unwrap();
@@ -87,7 +87,7 @@ fn diff_plan_apply_on_an_unprotected_environment() {
     let r = cli.run(&["diff", "--env", "dev"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     let r = cli.run(&["apply", "--env", "dev"]);
-    assert_eq!((r.code, r.out.trim()), (0, "Niente da applicare"));
+    assert_eq!((r.code, r.out.trim()), (0, "Nothing to apply"));
 
     // A change in the database shows up again.
     pg.psql("dev", "ALTER TABLE store.product ALTER COLUMN name SET DEFAULT 'n'").unwrap();
@@ -129,7 +129,7 @@ fn destructive_plans_and_read_only_datasources_are_refused() {
 
     let r = cli.run(&["apply", "--env", "test"]);
     assert_eq!(r.code, 2, "{}{}", r.out, r.err);
-    assert!(r.err.contains("sola lettura"), "{}", r.err);
+    assert!(r.err.contains("read-only"), "{}", r.err);
     assert_eq!(tables(&pg, "test"), "0");
     // Reading is still fine.
     assert_eq!(cli.run(&["plan", "--env", "test"]).code, 0);
@@ -146,7 +146,7 @@ fn sync_imports_and_reports_conflicts() {
     pg.psql("dev", "ALTER TABLE public.\"user\" ADD COLUMN nick text").unwrap();
     let r = cli.run(&["sync", "--env", "dev"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
-    assert!(r.out.contains("Importate 1 modifiche"), "{}", r.out);
+    assert!(r.out.contains("Imported 1 changes"), "{}", r.out);
     assert!(std::fs::read_to_string(s.root().join("schema/public/user.sql")).unwrap().contains("nick"));
     assert_eq!(cli.run(&["diff", "--env", "dev"]).code, 0);
 
@@ -155,7 +155,7 @@ fn sync_imports_and_reports_conflicts() {
     pg.psql("dev", "ALTER TABLE public.\"user\" ALTER COLUMN nick TYPE varchar(30)").unwrap();
     let r = cli.run(&["sync", "--env", "dev"]);
     assert_eq!(r.code, 1, "{}{}", r.out, r.err);
-    assert!(r.out.contains("conflitto non importato"), "{}", r.out);
+    assert!(r.out.contains("conflict not imported"), "{}", r.out);
     assert!(std::fs::read_to_string(s.root().join("schema/public/user.sql")).unwrap().contains("varchar(20)"));
 }
 
@@ -174,7 +174,7 @@ fn wrong_usage_and_unreachable_hosts() {
     // `test` is a Project environment (default) with no datasource linked.
     let r = cli.run(&["diff", "--env", "test"]);
     assert_eq!(r.code, 2, "{}", r.err);
-    assert!(r.err.contains("Nessun datasource"), "{}", r.err);
+    assert!(r.err.contains("No datasource"), "{}", r.err);
     let r = cli.run(&["diff", "--env", "down"]);
     assert_eq!(r.code, 2, "{}", r.err); // `down` is not a Project environment
     let mut targets = open_schema_core::datasource::Targets::load(s.root()).unwrap();

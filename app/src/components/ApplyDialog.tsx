@@ -7,7 +7,7 @@ import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
 import { Dialog, Sql, Steps } from './ui';
-import { tr } from '../lib/lang';
+import { count, tr } from '../lib/lang';
 
 const OPTIONS = (): [keyof PlanOptions, string][] => [['single_transaction', tr('Esegui in un’unica transazione', 'Run in a single transaction')], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', tr('Vincoli NOT VALID + VALIDATE', 'NOT VALID constraints + VALIDATE')]];
 
@@ -75,13 +75,13 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
     try { setResult(await core.applyRun(pv!.token, cv!.protected ? typed : null, danger.length > 0 && confirmedFor === dkey)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const save = async (name: string, text: string) => {
-    try { const p = await core.saveText(name, text); if (p) onNotice(tr(`Salvato in ${p}`, `Saved to ${p}`)); } catch (e) { setError(errorText(e)); }
+    try { const p = await core.saveText(name, text); if (p) onNotice(tr('Salvato in {0}', 'Saved to {0}', p)); } catch (e) { setError(errorText(e)); }
   };
 
   if (result && cv) {
     const o = result.outcome;
     return (
-      <Dialog width={780} title={o.ok ? tr(`Script applicato a ${cv.database}`, `Script applied to ${cv.database}`) : tr(`Esecuzione non riuscita su ${cv.database}`, `Run failed on ${cv.database}`)} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
+      <Dialog width={780} title={o.ok ? tr('Script applicato a {0}', 'Script applied to {0}', cv.database) : tr('Esecuzione non riuscita su {0}', 'Run failed on {0}', cv.database)} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
         footer={<><button className="btn" onClick={() => void save(`${cv.database}.log`, result.log)}>{tr('Scarica log', 'Download log')}</button><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Chiudi', 'Close')}</button></>}>
         <div className="dlg-body" style={{ padding: 0 }}>
           {o.steps.map((s, i) => (
@@ -89,7 +89,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
               <div className="sync-row">
                 <span className={`tag ${s.status === 'Ok' ? 'added' : s.status === 'Failed' ? 'removed' : 'yellow'}`}>{STATUS_LABEL()[s.status]}</span>
                 <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.sql.split('\n')[0]}</span>
-                <span className="meta mono">{s.rows !== null && tr(`${s.rows.toLocaleString('it-IT')} righe · `, `${s.rows.toLocaleString('en-US')} rows · `)}{duration(s.ms)}</span>
+                <span className="meta mono">{s.rows !== null && tr('{0} righe · ', '{0} rows · ', count(s.rows))}{duration(s.ms)}</span>
               </div>
               {s.notices.map((n) => <div key={n} className="muted mono">{n}</div>)}
               {s.error && <div className="field-err" role="alert">{s.error}</div>}
@@ -107,7 +107,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
       footer={<>
         {cv?.protected && <label className="row" style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
           <span>{tr('Ambiente protetto. Digita ', 'Protected environment. Type ')}<b className="mono">{cv.database}</b>{tr(' per confermare', ' to confirm')}</span>
-          <input className="input mono" style={{ width: 160 }} aria-label={tr(`Digita ${cv.database} per confermare`, `Type ${cv.database} to confirm`)} value={typed} onChange={(e) => setTyped(e.target.value)} />
+          <input className="input mono" style={{ width: 160 }} aria-label={tr('Digita {0} per confermare', 'Type {0} to confirm', cv.database)} value={typed} onChange={(e) => setTyped(e.target.value)} />
         </label>}
         <span className="spacer" />
         <button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button>
@@ -159,7 +159,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
                 {clashes.map((c) => (
                   <div key={c.id} className="item">
                     <ChangeRow c={c} s="project" reason={c.blocked} />
-                    <div className="seg" role="group" aria-label={tr(`Scelta per ${label(c)}`, `Choice for ${label(c)}`)} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
+                    <div className="seg" role="group" aria-label={tr('Scelta per {0}', 'Choice for {0}', label(c))} style={{ margin: '0 0 8px 28px', width: 'fit-content' }}>
                       <button disabled={busy} onClick={() => void take(c.id)}>{tr('Prendi il DB', 'Take the DB')}</button>
                       {([['project', tr('Tieni il Progetto', 'Keep the Project')], ['skip', tr('Ignora per ora', 'Ignore for now')]] as const).map(([p, text]) => {
                         const on = (picks[c.id] ?? 'skip') === p;

@@ -1,8 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
+import { NAMES, say, speak, untranslated } from './languages';
 import type { CompareChange, ProjectView, ReviewItem, Table } from '../src/api/bindings';
 
-// The interface in English: the language of the system decides, the choice in the app wins and stays.
-test.use({ locale: 'en-US' });
+// Nothing chosen yet, on an Italian system: the interface is in English all the same.
+test.use({ locale: 'it-IT', storageState: { cookies: [], origins: [] } });
 
 const col = (name: string, data_type: string, not_null = false) => ({ name, data_type, not_null, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] });
 const table = (name: string, columns: Table['columns']): Table => ({
@@ -28,7 +29,7 @@ const STATE = {
   compare: { id: 'dev', name: 'Shop dev', env: 'dev', protected: false, read_only: false, database: 'shop_dev', version: '17.2', ms: 600, first: true, synced_at: null, ignored: 0, unnamed: 0, warnings: [], uncommitted: [], changes: [change('a', 'coupons', 'Db', null, 'CREATE TABLE shop.coupons (id bigint);'), change('b', 'gift_cards', 'Project', 'CREATE TABLE shop.gift_cards (id bigint);', null)] },
   steps: [{ sql: 'CREATE TABLE shop.gift_cards (id bigint);', item: 'b', destructive: false, note: null, transactional: true, impact: null }],
   git: { info: { installed: true, repo: true, user_name: 'Ada', user_email: 'ada@example.com', configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, remotes: ['origin'], changed: ['schema/shop/orders.sql'], conflicts: [], merging: false, stash: false } },
-  agents: { agents: [{ id: 'claude', name: 'Claude Code', bin: 'claude', launch: 'claude', file: '.mcp.json', steps: 'Avvia il server.', steps_en: 'Start the server.', prompt_arg: '', found: true, linked: false }], command: null },
+  agents: { agents: [{ id: 'claude', name: 'Claude Code', bin: 'claude', launch: 'claude', file: '.mcp.json', steps: 'Start the server.', prompt_arg: '', found: true, linked: false }], command: null },
 };
 
 const ITALIAN = /[àèéìòù]|\b(il|lo|gli|di|del|della|dei|con|che|una|un|non|nessun\w*|sono|manca|senza|tabell[ae]|colonn[ae]|diagramm[ai]|progetto|ambient[ei]|cartell[ae]|chiudi|apri|salva|annulla|elimina|aggiungi|nuov[aoe]|righe|riga|nome|vincol[oi]|indic[ei]|esterna|accetta|rifiuta|cerca|errore|avviso|collega|importa|esporta|rinomina|altr[eio]|tutt[eio]|vuoto|lingua)\b/i;
@@ -42,7 +43,7 @@ async function italian(page: Page): Promise<string[]> {
     for (const e of document.querySelectorAll('[aria-label],[title],[placeholder]')) for (const a of ['aria-label', 'title', 'placeholder']) out.push(e.getAttribute(a) ?? '');
     return [...new Set(out)];
   });
-  return texts.filter((t) => t !== 'Italiano' && ITALIAN.test(t));
+  return texts.filter((t) => !Object.values(NAMES).includes(t) && ITALIAN.test(t));
 }
 
 async function boot(page: Page) {
@@ -90,17 +91,56 @@ test('no Italian text is left in the English table inspector and synchronization
 
 test('the language is chosen in the app, and remembered', async ({ page }) => {
   await boot(page);
+  let now = 'en';
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await page.getByRole('button', { name: 'Italiano' }).click();
-  await expect(page.getByRole('button', { name: /Apri Progetto/ })).toBeVisible();
-  await expect(page.locator('html')).toHaveAttribute('lang', 'it');
-  await page.reload();
-  await page.getByRole('button', { name: /Apri Progetto/ }).click();
+  // On the start screen, one after the other; every choice is there after a restart.
+  for (const next of ['it', 'es', 'fr', 'de', 'nl', 'en', 'de']) {
+    await page.getByRole('button', { name: `${say(now, 'Lingua', 'Language')}: ${NAMES[now]}` }).click();
+    await expect(page.getByRole('menuitemradio')).toHaveText(Object.values(NAMES));
+    await expect(page.getByRole('menuitemradio', { name: NAMES[now] })).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('menuitemradio', { name: NAMES[next] }).click();
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await expect(page.getByRole('button', { name: say(next, 'Apri Progetto', 'Open Project') })).toBeVisible();
+      await expect(page.locator('html')).toHaveAttribute('lang', next);
+    }
+    expect(await languages(page)).toEqual([next]); // told to the core at the start too
+    now = next;
+  }
+  // From the menu, with a Project open.
+  await page.getByRole('button', { name: say(now, 'Apri Progetto', 'Open Project') }).click();
   await expect(page.locator('.tnode')).toHaveCount(2);
-  await page.locator('.topbar').getByRole('button', { name: 'Altre azioni' }).click();
-  await page.getByRole('menuitem', { name: 'Lingua' }).click();
+  await page.locator('.topbar').getByRole('button', { name: say(now, 'Altre azioni', 'More actions') }).click();
+  await page.getByRole('menuitem', { name: say(now, 'Lingua', 'Language') }).click();
   await page.getByRole('menuitemradio', { name: 'English' }).click();
   await expect(page.getByRole('button', { name: 'Synchronize', exact: true })).toBeVisible();
   expect(await italian(page)).toEqual([]);
-  expect(await languages(page)).toEqual(['it', 'en']);
+  expect(await languages(page)).toEqual(['de', 'en']);
 });
+
+for (const lang of ['es', 'fr', 'de', 'nl']) {
+  test(`the main screens in ${NAMES[lang]}: no text left in English or Italian`, async ({ page }) => {
+    await speak(page, lang);
+    await boot(page);
+    /** Texts on screen that are the English or Italian form of one that reads differently in this language. */
+    const left = async () => {
+      const seen = await page.evaluate(() => {
+        const out: string[] = [];
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) if (!/^(SCRIPT|STYLE)$/.test(walk.currentNode.parentElement!.tagName)) out.push(walk.currentNode.textContent!.trim());
+        return out;
+      });
+      return seen.filter((t) => untranslated(lang, t) || /\b(della|Progetto|Chiudi|Sincronizza|tabella)\b/.test(t));
+    };
+    expect(await left(), 'start screen').toEqual([]);
+    await page.getByRole('button', { name: say(lang, 'Apri Progetto', 'Open Project') }).click();
+    await expect(page.locator('.tnode')).toHaveCount(2);
+    await page.locator('.tnode').filter({ hasText: 'paid_at' }).getByText('orders', { exact: true }).click();
+    await expect(page.locator('.inspector')).toBeVisible();
+    expect(await left(), 'diagram, review and inspector').toEqual([]);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: say(lang, 'Sincronizza', 'Synchronize'), exact: true }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    expect(await left(), 'synchronize').toEqual([]);
+  });
+}

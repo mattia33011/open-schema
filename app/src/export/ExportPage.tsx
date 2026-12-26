@@ -49,7 +49,7 @@ function SingleDiagram({ doc }: { doc: ExportDoc }) {
         {tables.map((t) => {
           const k = tkey(t);
           return (
-            <section key={k} id={`doc:${k}`} aria-label={tr(`Tabella ${k}`, `Table ${k}`)} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
+            <section key={k} id={`doc:${k}`} aria-label={tr('Tabella {0}', 'Table {0}', k)} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
               <TableDoc table={t} tables={doc.tables} usages={usagesOf(k)} onGo={goDoc} />
               <a className="btn" href="#diagram" onClick={(e) => { e.preventDefault(); scroller.current?.scrollTo({ top: 0, behavior: 'smooth' }); }}>{tr('↑ Torna al diagramma', '↑ Back to the diagram')}</a>
             </section>

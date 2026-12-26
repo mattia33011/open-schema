@@ -32,6 +32,7 @@ pub struct Agent {
     pub file: &'static str,
     /// What the user still has to do after the files are written.
     pub steps: &'static str,
+    #[serde(skip)]
     pub steps_en: &'static str,
     /// How `launch` takes an initial prompt: `Some("")` as the first argument, `Some(flag)` after a
     /// flag, `None` when it cannot (SPEC §7.2, "Analizza").

@@ -28,10 +28,10 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
       onCommit={(v) => onComment(t, column, v.trim())} />
   );
   return (
-    <article aria-label={tr(`Documentazione ${key}`, `Documentation ${key}`)} className={compact ? 'doc compact' : 'doc'}>
+    <article aria-label={tr('Documentazione {0}', 'Documentation {0}', key)} className={compact ? 'doc compact' : 'doc'}>
       {!compact && <div className="faint mono">{t.name.schema}</div>}
       {!compact && <h1 className="mono">{t.name.name}</h1>}
-      <div className="doc-comment">{comment(null, t.comment ?? '', tr(`Commento ${key}`, `Comment ${key}`))}</div>
+      <div className="doc-comment">{comment(null, t.comment ?? '', tr('Commento {0}', 'Comment {0}', key))}</div>
       {compact && linked(tables, key).length > 0 && (
         <div className="chips" aria-label={tr('Collegata a', 'Linked to')}><span className="faint">{tr('Collegata a', 'Linked to')}</span>{linked(tables, key).map((k) => <button key={k} className="chip-link mono" onClick={() => onGo(k)}>{k}</button>)}</div>
       )}
@@ -48,7 +48,7 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
                 {!compact && <td>{c.not_null ? 'no' : tr('sì', 'yes')}</td>}
                 {!compact && <td className="mono faint">{c.default ?? ''}</td>}
                 <td>
-                  {comment(c.name, c.comment ?? '', tr(`Descrizione ${c.name}`, `Description ${c.name}`))}
+                  {comment(c.name, c.comment ?? '', tr('Descrizione {0}', 'Description {0}', c.name))}
                   {out.map((r) => <div key={r.name} className="faint" style={{ fontSize: 11.5 }}>→ <Go k={r.table} onGo={onGo} /></div>)}
                 </td>
               </tr>

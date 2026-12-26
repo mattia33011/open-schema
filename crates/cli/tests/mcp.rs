@@ -206,10 +206,10 @@ fn edits_are_atomic_canonical_and_marked() {
     assert!(e.contains("nope"), "{e}");
     assert_eq!(fs::read_to_string(dir.path().join("schema/public/orders.sql")).unwrap(), before);
 
-    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.coupon (x int);" }] })).unwrap_err().contains("esiste già"));
-    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE VIEW public.big_orders AS SELECT 1;" }] })).unwrap_err().contains("già presenti"));
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE public.coupon (x int);" }] })).unwrap_err().contains("already exists"));
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE VIEW public.big_orders AS SELECT 1;" }] })).unwrap_err().contains("already in the Project"));
     assert!(a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE (" }] })).is_err());
-    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql" }] })).unwrap_err().contains("operazione 0"));
+    assert!(a.call("edit", json!({ "ops": [{ "op": "Sql" }] })).unwrap_err().contains("operation 0"));
     for refused in ["Review", "Accept", "Apply", "Commit"] {
         assert!(a.call("edit", json!({ "ops": [{ "op": refused, "targets": [] }] })).is_err(), "{refused}");
     }

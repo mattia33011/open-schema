@@ -100,12 +100,12 @@ fn renamed_names_stay_free() {
 fn only_whole_objects_can_be_added() {
     let (_dir, mut s) = session();
     let add = |sql: &str| vec![Op::Model(ModelOp::AddObjects { sql: sql.into() })];
-    assert!(s.apply(add("GRANT SELECT ON public.customer TO x;"), None).unwrap_err().contains("non ammessa"));
+    assert!(s.apply(add("GRANT SELECT ON public.customer TO x;"), None).unwrap_err().contains("not allowed"));
     assert!(s.apply(add("CREATE TABLE public.x (a int);"), None).is_err());
     assert!(s.apply(add("CREATE VIEW public.v AS SELECT 1;\nCREATE VIEW public.v AS SELECT 2;"), None).is_err());
     assert!(s.apply(add("CREATE VIEW public.v AS SELECT 1; garbage"), None).is_err());
     s.apply(add("CREATE VIEW public.v AS SELECT 1;"), None).unwrap();
-    assert!(s.apply(add("CREATE VIEW public.v AS SELECT 2;"), None).unwrap_err().contains("esiste già"));
+    assert!(s.apply(add("CREATE VIEW public.v AS SELECT 2;"), None).unwrap_err().contains("already exists"));
     s.apply(add("CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\nCREATE FUNCTION public.f(int) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"), None).unwrap();
     assert!(plan(&s.project.schema, "CREATE TABLE public.a (x int); CREATE TABLE public.a (y int);", &BTreeMap::new(), None).is_err());
     assert!(plan(&s.project.schema, "garbage", &BTreeMap::new(), None).is_err());
@@ -216,9 +216,9 @@ fn add_objects_tolerates_warnings_and_other_names() {
 fn add_objects_checks_kinds_and_names() {
     let (_dir, mut s) = session();
     let add = |sql: &str| vec![Op::Model(ModelOp::AddObjects { sql: sql.into() })];
-    assert!(s.apply(add("CREATE RULE r AS ON INSERT TO public.customer DO NOTHING;"), None).unwrap_err().contains("non ammessa"));
+    assert!(s.apply(add("CREATE RULE r AS ON INSERT TO public.customer DO NOTHING;"), None).unwrap_err().contains("not allowed"));
     s.apply(add("CREATE TYPE public.k AS ENUM ('a');"), None).unwrap();
-    assert!(s.apply(add("CREATE TYPE public.k AS ENUM ('b');"), None).unwrap_err().contains("esiste già"));
+    assert!(s.apply(add("CREATE TYPE public.k AS ENUM ('b');"), None).unwrap_err().contains("already exists"));
     s.apply(add("CREATE FUNCTION public.k() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"), None).unwrap();
 }
 
@@ -227,5 +227,5 @@ fn add_objects_refuses_tables_even_mixed_with_views() {
     let (_dir, mut s) = session();
     let add = |sql: &str| vec![Op::Model(ModelOp::AddObjects { sql: sql.into() })];
     assert!(s.apply(add("CREATE TABLE public.x (a int);\nCREATE VIEW public.vx AS SELECT 1;"), None).is_err());
-    assert!(s.apply(add("CREATE TABLE public.pp (id int) PARTITION BY RANGE (id);"), None).unwrap_err().contains("non ammessa"));
+    assert!(s.apply(add("CREATE TABLE public.pp (id int) PARTITION BY RANGE (id);"), None).unwrap_err().contains("not allowed"));
 }

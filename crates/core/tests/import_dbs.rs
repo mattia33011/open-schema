@@ -78,7 +78,7 @@ fn the_fixture_becomes_a_canonical_project() {
         "CREATE INDEX product_price_idx ON store.product (price DESC) INCLUDE (code);",
         "CREATE INDEX product_tags_idx ON store.product USING gin (tags);",
         "COMMENT ON COLUMN store.product.code IS 'Public code, it''s unique';",
-        "IS 'Free attributes\n\nCampi JSON: color string, fragile boolean';",
+        "IS 'Free attributes\n\nJSON fields: color string, fragile boolean';",
         "ALTER TABLE store.product OWNER TO shop_owner;",
         "CHECK ((weight > 0)) NOT VALID;",
         "CREATE TRIGGER product_touch BEFORE UPDATE ON store.product",
@@ -108,13 +108,13 @@ fn the_fixture_becomes_a_canonical_project() {
 
     for (level, object, msg) in [
         (Level::Lost, "store.product product_partition", "PARTITION"),
-        (Level::Info, "store.product product_code_lower_idx", "duplicato"),
-        (Level::Info, "store.order order_product_fkey", "duplicata"),
-        (Level::Info, "store.gtrgm", "senza script"),
+        (Level::Info, "store.product product_code_lower_idx", "duplicated"),
+        (Level::Info, "store.order order_product_fkey", "duplicated"),
+        (Level::Info, "store.gtrgm", "without a script"),
         (Level::Lost, "store.r", "rule"),
-        (Level::Info, "pg_catalog", "sistema"),
-        (Level::Info, "Overview: product", "callout senza testo"),
-        (Level::Lost, "Overview: ghost", "senza posizione"),
+        (Level::Info, "pg_catalog", "system"),
+        (Level::Info, "Overview: product", "callout without text"),
+        (Level::Lost, "Overview: ghost", "without a position"),
         (Level::Info, "", "Synthetic model"),
     ] {
         assert!(has(&r.report, level, object, msg), "{level:?} {object} {msg}: {:#?}", r.report);
@@ -136,11 +136,11 @@ fn import_needs_an_empty_folder() {
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join("schema")).unwrap();
     fs::write(dir.path().join("schema/legacy.sql"), "-- my notes\nCREATE TABLE public.foo (id int);").unwrap();
-    assert!(import_dbs(&fixture(), dir.path()).unwrap_err().contains("non è vuota"));
+    assert!(import_dbs(&fixture(), dir.path()).unwrap_err().contains("is not empty"));
     assert_eq!(read(dir.path(), "schema/legacy.sql"), "-- my notes\nCREATE TABLE public.foo (id int);");
     let dir = tempfile::tempdir().unwrap();
     Project::create(dir.path(), "x").unwrap();
-    assert!(import_dbs(&fixture(), dir.path()).unwrap_err().contains("non è vuota"));
+    assert!(import_dbs(&fixture(), dir.path()).unwrap_err().contains("is not empty"));
     // Hidden entries (a git repository) are fine.
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir_all(dir.path().join(".git")).unwrap();
@@ -209,8 +209,8 @@ select 2</pre_script></table>"#,
     }
     assert!(has(&m.report, Level::Lost, "s.t.a", "DEFERRABLE"));
     assert!(has(&m.report, Level::Lost, "s.t x", "FOREIGN"));
-    assert!(has(&m.report, Level::Lost, "s.u k", "già usato"));
-    assert!(has(&m.report, Level::Lost, "s.u", "più righe"));
+    assert!(has(&m.report, Level::Lost, "s.u k", "already used"));
+    assert!(has(&m.report, Level::Lost, "s.u", "multi-line"));
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn diagrams_get_unique_slugs_and_safe_script_names() {
     .unwrap();
     let keys: Vec<&str> = m.files.keys().map(String::as_str).collect();
     assert_eq!(keys, ["diagrams/diagramma.yaml", "diagrams/diagramma/a-b-2.yaml", "diagrams/diagramma/a-b.scripts/X-2.sql", "diagrams/diagramma/a-b.scripts/x.sql", "diagrams/diagramma/a-b.yaml"]);
-    assert!(has(&m.report, Level::Lost, ": t", "senza posizione"));
+    assert!(has(&m.report, Level::Lost, ": t", "without a position"));
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn public_schema_single_database_and_triggers_without_their_table() {
     let m = read_dbs(r#"<project name="t" database="PostgreSQL"><schema name="public" catalogname="db"><comment>c</comment>
         <trigger name="tr" table="elsewhere"><string>CREATE TRIGGER tr AFTER INSERT ON public.elsewhere FOR EACH ROW EXECUTE FUNCTION public.f()</string></trigger>
       </schema></project>"#).unwrap();
-    assert!(!m.report.iter().any(|i| i.message.contains("database nel modello")));
+    assert!(!m.report.iter().any(|i| i.message.contains("databases in the model")));
     assert!(!m.files.values().any(|f| f.contains("CREATE SCHEMA public")), "{:?}", m.files);
     assert!(m.files.contains_key("schema/public/objects/trigger/tr.sql"), "{:?}", m.files.keys());
 }

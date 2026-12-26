@@ -119,14 +119,14 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
               <div key={e.name} className="sync-row">
                 <span className="dot" style={{ background: envDot(e) }} aria-hidden /><span>{e.name}</span>{e.protected && <span className="tag red">{tr('protetto', 'protected')}</span>}
                 <span className="spacer" />
-                <Select label={tr(`Datasource per ${e.name}`, `Datasource for ${e.name}`)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.datasources.map((d) => ({ value: d.id, label: d.name || d.id }))]}
+                <Select label={tr('Datasource per {0}', 'Datasource for {0}', e.name)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.datasources.map((d) => ({ value: d.id, label: d.name || d.id }))]}
                   onChange={(v) => void run(async () => onChange(await core.targetSet(e.name, v || null)))} style={{ minWidth: 180 }} />
               </div>
             ))}
           </div>
         </div>
       </div>
-      {asking && <ConfirmDialog title={tr(`Eliminare il datasource ${sel}?`, `Delete the datasource ${sel}?`)} confirmLabel={tr('Elimina', 'Delete')} danger body={tr('Viene tolto anche dal portachiavi e dagli ambienti che lo usano. Il database non viene toccato.', 'It is also removed from the keychain and from the environments that use it. The database is not touched.')} onConfirm={() => void remove()} onClose={() => setAsking(false)} />}
+      {asking && <ConfirmDialog title={tr('Eliminare il datasource {0}?', 'Delete the datasource {0}?', sel ?? '')} confirmLabel={tr('Elimina', 'Delete')} danger body={tr('Viene tolto anche dal portachiavi e dagli ambienti che lo usano. Il database non viene toccato.', 'It is also removed from the keychain and from the environments that use it. The database is not touched.')} onConfirm={() => void remove()} onClose={() => setAsking(false)} />}
     </Dialog>
   );
 }

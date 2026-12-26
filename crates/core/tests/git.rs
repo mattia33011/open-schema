@@ -274,7 +274,7 @@ fn push_without_upstream_publishes_to_the_only_remote() {
     sh(&dir, &["remote", "add", "second", remote.to_str().unwrap()]);
     sh(&dir, &["checkout", "-q", "-b", "side"]);
     let e = git::push(&dir).unwrap_err();
-    assert!(e.contains("Più remoti"), "{e}");
+    assert!(e.contains("More than one remote"), "{e}");
 }
 
 #[test]
@@ -381,10 +381,10 @@ fn errors_say_what_is_wrong() {
     fs::create_dir(&dir).unwrap();
     git::init(&dir, None).unwrap();
     identify(&dir, "p");
-    assert!(git::pull(&dir, false).unwrap_err().contains("ramo remoto"));
+    assert!(git::pull(&dir, false).unwrap_err().contains("remote branch"));
     write(&dir, "open-schema.yaml", "name: p\n");
     git::commit(&dir, "first", &[]).unwrap();
-    assert!(git::push(&dir).unwrap_err().contains("Nessun remoto"));
+    assert!(git::push(&dir).unwrap_err().contains("No remote"));
     sh(&dir, &["remote", "add", "origin", tmp.path().join("missing.git").to_str().unwrap()]);
     assert!(git::push(&dir).unwrap_err().starts_with("git push"), "not a rejection");
     assert!(git::state_at(&dir, None).unwrap().tables.is_empty());
@@ -471,7 +471,7 @@ fn the_merge_tool_is_for_edits_on_both_sides_only() {
     git::commit(&w.bob, "bob edits t", &[]).unwrap();
     git::pull(&w.bob, false).unwrap();
     let e = git::resolve_with_tool(&w.bob, "schema/public/t.sql").unwrap_err();
-    assert!(e.contains("Mia o Loro"), "{e}");
+    assert!(e.contains("Mine or Theirs"), "{e}");
     assert_eq!(sh(&w.bob, &["status", "--porcelain"]).lines().filter(|l| l.starts_with("??")).count(), 0, "no leftovers");
 }
 
@@ -515,7 +515,7 @@ fn a_foreign_conflict_does_not_drop_a_waiting_stash() {
 fn hostile_arguments_are_refused_one_by_one() {
     let tmp = tempfile::tempdir().unwrap();
     for bad in ["", "-x", "a\nb", "a\u{7}b"] {
-        assert!(git::clone(bad, &tmp.path().join("c")).unwrap_err().contains("non valido"), "{bad:?}");
+        assert!(git::clone(bad, &tmp.path().join("c")).unwrap_err().contains("nvalid"), "{bad:?}");
     }
     assert!(git::clone("x", Path::new("/")).is_err(), "no folder name");
 }
@@ -529,7 +529,7 @@ fn no_pull_while_an_applied_stash_still_conflicts() {
     edit(&w.bob, &T.replace("a text", "a varchar(9)"));
     assert!(matches!(git::pull(&w.bob, true).unwrap(), PullOutcome::Conflicts { .. }));
     let e = git::pull(&w.bob, false).unwrap_err();
-    assert!(e.contains("unione in corso"), "{e}");
+    assert!(e.contains("merge is"), "{e}");
 }
 
 #[test]

@@ -60,7 +60,7 @@ Git, not a proprietary model file.
 
 - Name: **open-schema** (fixed).
 - Logo and colours: free to change.
-- Interface languages: **English and Italian** (chosen from the system, changed in the app; every new text needs both).
+- Interface languages: **English** (the default), **Italian, Spanish, French, German and Dutch**; the choice made in the app is kept, and the command line follows it. Every new text needs all six: Italian and English in the code, the others in `app/src/lib/i18n/` and `crates/core/lang/`.
 - Licence: Apache-2.0, open source, local-first: credentials never written to files or shown to agents.
 
 ## Evidence on Hand

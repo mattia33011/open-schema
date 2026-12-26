@@ -18,6 +18,8 @@ pub const DATA_SLOT: &str = r#"<script id="os-data" type="application/json"></sc
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExportDoc {
     pub name: String,
+    /// The language of the page: the one chosen by who exports it.
+    pub lang: String,
     pub tables: Vec<Table>,
     pub diagrams: BTreeMap<String, Diagram>,
     /// Views that use a table (`schema.table` → view names), for the page's "Relazioni".
@@ -59,7 +61,7 @@ pub fn doc(p: &Project) -> ExportDoc {
             views.insert(t.name.to_string(), names);
         }
     }
-    ExportDoc { name: p.config.name.clone(), tables, diagrams, views, single: None }
+    ExportDoc { name: p.config.name.clone(), lang: crate::lang::current().code().into(), tables, diagrams, views, single: None }
 }
 
 /// The export reduced to one diagram and the tables it shows. The main diagram without a file

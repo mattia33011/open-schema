@@ -110,7 +110,7 @@ async fn round_trip(name: &str) {
     let (mut c1, ds1) = pg.connect("postgres").await;
     let (r1, warnings) = introspect(&mut c1, &ds1, true).await.unwrap();
     println!("{name}: {} tables, {} opaque, warnings {warnings:?}", r1.tables.len(), r1.opaque.len());
-    assert!(warnings.iter().all(|w| w.contains("aggregati")), "{warnings:?}"); // pagila has an aggregate
+    assert!(warnings.iter().all(|w| w.contains("aggregates")), "{warnings:?}"); // pagila has an aggregate
 
     // R1 written as a Project and reopened is R1.
     let tmp = tempfile::tempdir().unwrap();
@@ -133,7 +133,7 @@ async fn round_trip(name: &str) {
     pg.psql("db2", &script).unwrap_or_else(|e| panic!("{name}: R1 does not apply: {e}"));
     let (mut c2, ds2) = pg.connect("db2").await;
     let (r2, warnings) = introspect(&mut c2, &ds2, true).await.unwrap();
-    assert!(warnings.iter().all(|w| w.contains("aggregati")), "{warnings:?}"); // pagila has an aggregate
+    assert!(warnings.iter().all(|w| w.contains("aggregates")), "{warnings:?}"); // pagila has an aggregate
     assert_eq!(changes(&r1, &r2, &ds1), 0, "R1 vs R2");
     println!("{name}: fixture vs R1: {} changes", changes(&project.schema, &r1, &ds1));
 }

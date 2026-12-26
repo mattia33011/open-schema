@@ -117,5 +117,5 @@ CREATE TABLE public.a (x int);
 fn unwritable_unknown_diagram_keys_make_the_file_invalid() {
     let text = std::str::from_utf8(include_bytes!("data/diagram_unwritable_keys.yaml")).unwrap();
     let err = open_schema_core::project::Diagram::parse(text).unwrap_err();
-    assert!(err.contains("non riscrivibili"), "{err}");
+    assert!(err.contains("cannot be written back"), "{err}");
 }

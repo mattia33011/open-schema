@@ -54,7 +54,7 @@ export function ImportReview({ state, conflicts, onChange, onDialect, style, onS
           {conflicts.map((k) => (
             <label key={k} style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 8, alignItems: 'center', fontSize: 12.5, marginBottom: 4 }}>
               <span className="mono" style={{ color: 'var(--yellow)' }}>{k}</span>
-              <Select label={tr(`Conflitto ${k}`, `Conflict ${k}`)} value={state.chosen[k] ?? 'rename'} options={RESOLUTIONS().map((r) => ({ value: r.id as Resolution, label: r.label }))}
+              <Select label={tr('Conflitto {0}', 'Conflict {0}', k)} value={state.chosen[k] ?? 'rename'} options={RESOLUTIONS().map((r) => ({ value: r.id as Resolution, label: r.label }))}
                 onChange={(v) => onChange({ ...state, chosen: { ...state.chosen, [k]: v } })} />
             </label>
           ))}

@@ -162,7 +162,7 @@ fn filters_roles_and_env_var() {
 #[test]
 fn apply_guard() {
     let mut d = Datasources::parse(FULL).unwrap().datasources.remove(0);
-    assert!(check_apply(&d, false, "shop", None).unwrap_err().contains("sola lettura"));
+    assert!(check_apply(&d, false, "shop", None).unwrap_err().contains("read-only"));
     d.read_only = false;
     assert!(check_apply(&d, false, "shop", None).is_ok());
     assert!(check_apply(&d, true, "shop", None).unwrap_err().contains("shop"));
@@ -222,7 +222,7 @@ fn local_ignores() {
 
 #[test]
 fn ambiguous_links_and_password_variables_are_rejected() {
-    assert!(Targets::parse("dev: a\nprod: a\n").unwrap_err().contains("più ambienti"));
+    assert!(Targets::parse("dev: a\nprod: a\n").unwrap_err().contains("more than one environment"));
     let two = "datasources:\n- {id: shop-dev, host: h, database: d, user: u}\n- {id: shop_dev, host: h, database: d, user: u}\n";
     assert!(Datasources::parse(two).unwrap_err().contains("OPEN_SCHEMA_PASSWORD_SHOP_DEV"));
 }

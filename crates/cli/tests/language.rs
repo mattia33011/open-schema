@@ -1,30 +1,91 @@
-//! The messages in both languages. One test in its own process: the language is one for all.
+//! The messages in every language. In its own process, and only one test changes the language: it is one for all.
 
-use open_schema_core::{lang, tr};
+use open_schema_core::lang::{self, Lang};
+use open_schema_core::tr;
 
 #[test]
 fn messages_follow_the_language() {
-    assert!(!lang::english(), "Italian unless something chooses");
-    let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
-    lang::from_env(env(&[("LANG", "en_US.UTF-8")]));
-    assert!(lang::english());
-    lang::from_env(env(&[("LC_ALL", ""), ("LANG", "it_IT.UTF-8")]));
-    assert!(!lang::english(), "an empty variable does not count");
-    lang::from_env(env(&[("LC_ALL", "C"), ("LANG", "it_IT.UTF-8")]));
-    assert!(lang::english(), "LC_ALL comes first");
-    lang::from_env(|_| None);
-    assert!(lang::english());
+    assert_eq!(lang::current(), Lang::En, "English unless something chooses");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().to_str().unwrap().to_string();
+    let env = |asked: &str| {
+        let (home, asked) = (home.clone(), asked.to_string());
+        move |k: &str| match k {
+            "HOME" | "XDG_CONFIG_HOME" | "APPDATA" => Some(home.clone()),
+            "OPEN_SCHEMA_LANG" => Some(asked.clone()),
+            // The language of the system does not count.
+            "LANG" | "LC_ALL" => Some("it_IT.UTF-8".into()),
+            _ => None,
+        }
+    };
+    assert_eq!(lang::load(&env("")), Lang::En);
+    assert_eq!(lang::load(&|_| None), Lang::En);
+    lang::save(Lang::De, &|_| None).unwrap();
+    assert_eq!(lang::load(&env("")), Lang::En, "without a home folder nothing is written");
+    for l in Lang::ALL {
+        lang::save(l, &env("")).unwrap();
+        lang::save(l, &env("")).unwrap();
+        assert_eq!(lang::load(&env("")), l, "the choice is kept");
+        assert_eq!(lang::load(&env("xx")), l, "an unknown language does not count");
+        assert_eq!(Lang::from_code(l.code()), Some(l));
+    }
+    assert_eq!(lang::load(&env("fr")), Lang::Fr, "the variable comes first");
 
     let n = 3;
-    let run = |args: &[&str]| {
-        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+    let unknown = || {
         let (mut out, mut err) = (vec![], vec![]);
-        open_schema_cli::run(&args, std::path::Path::new("/"), &mut out, &mut err);
+        open_schema_cli::run(&["frobnicate".into()], std::path::Path::new("/"), &mut out, &mut err);
         String::from_utf8(err).unwrap()
     };
-    assert_eq!(tr!("{n} righe di {}", "{n} rows of {}", "a"), "3 rows of a");
-    assert!(run(&["frobnicate"]).contains("unknown command"));
-    lang::set_english(false);
-    assert_eq!(tr!("{n} righe di {}", "{n} rows of {}", "a"), "3 righe di a");
-    assert!(run(&["frobnicate"]).contains("comando sconosciuto"));
+    for (l, rows, command) in [
+        (Lang::En, " · 3 rows", "unknown command"),
+        (Lang::It, " · 3 righe", "comando sconosciuto"),
+        (Lang::Es, " · 3 filas", "comando desconocido"),
+        (Lang::Fr, " · 3 lignes", "commande inconnue"),
+        (Lang::De, " · 3 Zeilen", "unbekannter Befehl"),
+        (Lang::Nl, " · 3 rijen", "onbekend commando"),
+    ] {
+        lang::set(l);
+        assert_eq!(tr!(" · {r} righe", " · {r} rows", r = n), rows);
+        assert!(unknown().contains(command), "{l:?}: {}", unknown());
+    }
+}
+
+/// `tr!` checks its texts when it compiles; the ones of `pick` are checked here, and no text is left
+/// in the dictionaries after its last use.
+#[test]
+fn every_text_has_its_translations() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut source = String::new();
+    let mut dirs: Vec<_> = ["crates/core/src", "crates/pg/src", "crates/cli/src", "app/src-tauri/src"].iter().map(|d| root.join(d)).collect();
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|e| e == "rs") {
+                source.push_str(&std::fs::read_to_string(p).unwrap());
+            }
+        }
+    }
+    let mut picked = vec![];
+    for (at, _) in source.match_indices("pick(") {
+        let texts: Vec<&str> = source[at + 5..].trim_start().splitn(5, '"').collect();
+        if let ["", _, sep, en, _] = texts[..]
+            && sep.trim() == ","
+        {
+            picked.push(en.to_string());
+        }
+    }
+    picked.extend(open_schema_cli::setup::AGENTS.iter().map(|a| a.steps_en.to_string()));
+    assert!(picked.len() > 150, "the texts are found: {}", picked.len());
+    for l in ["es", "fr", "de", "nl"] {
+        let json = std::fs::read_to_string(root.join(format!("crates/core/lang/{l}.json"))).unwrap();
+        let texts: std::collections::BTreeMap<String, String> = serde_json::from_str(&json).unwrap();
+        let missing: Vec<_> = picked.iter().filter(|t| !texts.contains_key(*t)).collect();
+        assert!(missing.is_empty(), "{l}: not translated {missing:?}");
+        let written = |t: &str| source.contains(&format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")));
+        let unused: Vec<_> = texts.keys().filter(|t| !written(t)).collect();
+        assert!(unused.is_empty(), "{l}: no longer used {unused:?}");
+    }
 }

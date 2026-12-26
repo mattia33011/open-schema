@@ -252,7 +252,7 @@ fn links_out_of_the_project_are_never_followed() {
     std::os::unix::fs::symlink(outside.path().join("CLAUDE.md"), r.join("CLAUDE.md")).unwrap();
     std::os::unix::fs::symlink(outside.path(), r.join(".codex")).unwrap();
     let plan = plan_link(r, &["claude", "codex"]).unwrap();
-    let refused: Vec<&str> = plan.iter().filter(|c| c.error.as_deref() == Some("collegamento simbolico: non modificato")).map(|c| c.path.as_str()).collect();
+    let refused: Vec<&str> = plan.iter().filter(|c| c.error.as_deref() == Some("symbolic link: not changed")).map(|c| c.path.as_str()).collect();
     assert_eq!(refused, [".codex/config.toml", "CLAUDE.md"]);
     apply(r, &plan).unwrap();
     assert_eq!(fs::read_to_string(outside.path().join("CLAUDE.md")).unwrap(), "global\n");

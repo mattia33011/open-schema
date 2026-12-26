@@ -398,7 +398,7 @@ fn functions() {
     // An aggregate cannot be dropped automatically.
     let agg = "CREATE AGGREGATE s.agg (int) (SFUNC = int4pl, STYPE = int4);";
     let (steps, ex) = mig_full(agg, &agg.replace("int4pl", "int4mul"), &Renames::default(), &PlanOptions::default());
-    assert_eq!(ex, [("function:s.agg".to_string(), "function s.agg: va rimosso a mano".to_string())]);
+    assert_eq!(ex, [("function:s.agg".to_string(), "function s.agg: remove it by hand".to_string())]);
     assert!(!steps_sql(&steps).iter().any(|s| s.starts_with("DROP")));
 }
 
@@ -455,7 +455,7 @@ fn opaque_tables_are_never_dropped_to_be_changed() {
     let a = "CREATE UNLOGGED TABLE s.u (id int);";
     let (steps, ex) = mig_full(a, "CREATE UNLOGGED TABLE s.u (id bigint);", &Renames::default(), &PlanOptions::default());
     assert!(steps.is_empty(), "{steps:?}");
-    assert_eq!(ex, [("table-text:s.u".to_string(), "Tabella non modellata s.u: la modifica va applicata a mano".to_string())]);
+    assert_eq!(ex, [("table-text:s.u".to_string(), "Table s.u is not modelled: apply the change by hand".to_string())]);
     // Removed: dropped, confirmed.
     let (steps, _) = mig_full(a, "", &Renames::default(), &PlanOptions::default());
     assert!(find(&steps, "DROP TABLE s.u").destructive);
@@ -524,8 +524,8 @@ fn plan_excludes_db_side_proposed_and_blocked_items() {
     assert!(ids.contains(&"table:s.b".to_string()) && ids.contains(&"table:s.bad".to_string()));
     let pl = plan(&sch(p), &sch(db), &cmp, &ids, &PlanOptions::default(), &o);
     let why = |id: &str| pl.excluded.iter().find(|(i, _)| i == id).map(|(_, w)| w.as_str());
-    assert!(why("table:s.bad").unwrap().contains("lint"));
-    assert!(why("table:s.b").unwrap().contains("Sincronizza"), "guessed rename");
+    assert!(why("table:s.bad").unwrap().contains("Lint"));
+    assert!(why("table:s.b").unwrap().contains("Synchronize"), "guessed rename");
     // Db-side with a baseline.
     let o2 = opts(&d);
     let cmp = compare(&sch(p), &sch(db), Some(&Baseline { project: open_schema_core::compare::prepare_project(&sch(base.0), &o2), db: open_schema_core::compare::prepare_db(&sch(base.0), &o2) }), &o2);
@@ -588,7 +588,7 @@ fn plan_opaque_that_cannot_be_dropped_is_excluded() {
     let agg = "CREATE AGGREGATE s.agg (int) (SFUNC = int4pl, STYPE = int4);";
     let pl = plan_all(&agg.replace("int4pl", "int4mul"), agg, None, &o);
     assert_eq!(pl.excluded.len(), 1);
-    assert!(pl.excluded[0].1.contains("a mano"));
+    assert!(pl.excluded[0].1.contains("by hand"));
 }
 
 #[test]
@@ -601,8 +601,8 @@ fn script_with_and_without_transaction() {
     let (begin, commit) = (s.find("BEGIN;").unwrap(), s.find("COMMIT;").unwrap());
     assert!(begin < s.find("ALTER TABLE s.t ADD COLUMN b").unwrap() && s.find("ALTER TABLE s.t ADD COLUMN b").unwrap() < commit);
     assert!(s.find("SELECT 1;").unwrap() > commit, "non transactional steps after COMMIT");
-    assert!(s.contains("-- DISTRUTTIVA: multi line\nSELECT 1;"), "{s}");
-    assert!(s.contains("-- DISTRUTTIVA: Elimina la tabella e tutti i suoi dati\nDROP TABLE s.gone;"));
+    assert!(s.contains("-- DESTRUCTIVE: multi line\nSELECT 1;"), "{s}");
+    assert!(s.contains("-- DESTRUCTIVE: Drops the table and all its data\nDROP TABLE s.gone;"));
     assert!(pg_query::parse(&s, 0).unwrap().protobuf.stmts.len() > 5);
     let o = PlanOptions { single_transaction: false, ..o };
     let s = script(&steps, "h", &o);

@@ -239,10 +239,10 @@ fn each_unmodeled_fk_or_index_option_alone_keeps_the_statement_verbatim() {
 #[test]
 fn a_column_comment_needs_a_table_name() {
     let (stmts, issues) = open_schema_core::sql::parse_file("COMMENT ON COLUMN c IS 'x';").unwrap();
-    assert!(issues.iter().all(|i| i.message.contains("non modellato")), "{issues:?}");
+    assert!(issues.iter().all(|i| i.message.contains("not modelled")), "{issues:?}");
     let (schema, issues) = open_schema_core::sql::assemble(vec![("f.sql".into(), stmts)]);
     assert_eq!(schema.opaque.len(), 1);
-    assert!(issues.iter().all(|i| !i.message.contains("nome tabella")), "{issues:?}");
+    assert!(issues.iter().all(|i| !i.message.contains("table name")), "{issues:?}");
 }
 
 #[test]

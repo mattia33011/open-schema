@@ -164,7 +164,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
 
 /// `main` of the binary: real streams and current folder.
 pub fn main_with(args: Vec<String>) -> i32 {
-    open_schema_core::lang::from_env(|k| std::env::var(k).ok());
+    open_schema_core::lang::set(open_schema_core::lang::load(&|k| std::env::var(k).ok()));
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     run(&args, &cwd, &mut std::io::stdout(), &mut std::io::stderr())
 }

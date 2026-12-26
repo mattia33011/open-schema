@@ -193,11 +193,19 @@ pub fn log(o: &Outcome, header: &str) -> String {
 
 /// The impact message with its count; singular for one row or value.
 fn impact_text(message: &str, n: i64) -> String {
-    const ONE: [(&str, &str); 4] = [
+    const ONE: [(&str, &str); 12] = [
         ("{n} righe", "1 riga"),
         ("{n} valori più lunghi", "1 valore più lungo"),
         ("{n} rows", "1 row"),
         ("{n} values longer", "1 value longer"),
+        ("{n} filas", "1 fila"),
+        ("{n} valores de más", "1 valor de más"),
+        ("{n} lignes", "1 ligne"),
+        ("{n} valeurs de plus", "1 valeur de plus"),
+        ("{n} Zeilen", "1 Zeile"),
+        ("{n} Werte länger", "1 Wert länger"),
+        ("{n} rijen", "1 rij"),
+        ("{n} waarden langer", "1 waarde langer"),
     ];
     let one = if n == 1 { &ONE[..] } else { &[] };
     one.iter().fold(message.to_string(), |m, (many, single)| m.replace(many, single)).replace("{n}", &n.to_string())
@@ -210,13 +218,15 @@ mod tests {
         use super::impact_text;
         assert_eq!(impact_text("Elimina i dati di {n} righe", 1), "Elimina i dati di 1 riga");
         assert_eq!(impact_text("Elimina i dati di {n} righe", 3), "Elimina i dati di 3 righe");
-        assert_eq!(impact_text("{n} righe con NULL: il comando fallirà", 1), "1 riga con NULL: il comando fallirà");
         assert_eq!(impact_text("{n} valori più lunghi di 10 caratteri", 1), "1 valore più lungo di 10 caratteri");
-        assert_eq!(impact_text("{n} valori più lunghi di 10 caratteri", 0), "0 valori più lunghi di 10 caratteri");
-        assert_eq!(impact_text("fallirà se la tabella ha righe ({n})", 1), "fallirà se la tabella ha righe (1)");
+        assert_eq!(impact_text("it fails if the table has rows ({n})", 1), "it fails if the table has rows (1)");
         assert_eq!(impact_text("Deletes {n} rows", 1), "Deletes 1 row");
         assert_eq!(impact_text("{n} values longer than 10 characters", 1), "1 value longer than 10 characters");
-        assert_eq!(impact_text("{n} values longer than 10 characters", 2), "2 values longer than 10 characters");
+        assert_eq!(impact_text("{n} values longer than 10 characters", 0), "0 values longer than 10 characters");
+        assert_eq!(impact_text("Borra {n} filas", 1), "Borra 1 fila");
+        assert_eq!(impact_text("{n} valeurs de plus de 10 caractères", 1), "1 valeur de plus de 10 caractères");
+        assert_eq!(impact_text("Löscht {n} Zeilen", 1), "Löscht 1 Zeile");
+        assert_eq!(impact_text("{n} waarden langer dan 10 tekens", 1), "1 waarde langer dan 10 tekens");
     }
 
     use super::*;
@@ -239,7 +249,7 @@ mod tests {
         let mut ok = so("a", Status::Ok);
         ok.rows = Some(12);
         let l = log(&Outcome { steps: vec![ok, f, so("c", Status::Skipped), so("d", Status::RolledBack)], ok: false, ms: 9 }, "shop");
-        for want in ["shop", "Non riuscito in 9 ms", "[OK] 1 ms · 12 righe", "[ERRORE]", "boom", "NOTICE: n", "NON ESEGUITA", "ANNULLATA"] {
+        for want in ["shop", "Failed in 9 ms", "[OK] 1 ms · 12 rows", "[ERROR]", "boom", "NOTICE: n", "NOT RUN", "ROLLED BACK"] {
             assert!(l.contains(want), "{want}\n{l}");
         }
     }

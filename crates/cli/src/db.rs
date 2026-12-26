@@ -55,7 +55,7 @@ fn side(s: Side) -> &'static str {
     match s {
         Side::Project => open_schema_core::lang::pick("Progetto", "Project"),
         Side::Db => "database",
-        Side::Conflict => "CONFLITTO",
+        Side::Conflict => open_schema_core::lang::pick("CONFLITTO", "CONFLICT"),
         Side::TwoWay => open_schema_core::lang::pick("da allineare", "to align"),
     }
 }
@@ -222,14 +222,14 @@ mod tests {
         let mut out = vec![];
         print_changes(&mut out, &c).unwrap();
         let text = String::from_utf8(out).unwrap();
-        for want in ["d (shop, PostgreSQL 18.1): 5 differenze", "avviso: SSL", "-db  Progetto", "+db  database", "rename da s.old?", "CONFLITTO", "da allineare", "rename da s.e0)"] {
+        for want in ["d (shop, PostgreSQL 18.1): 5 differences", "warning: SSL", "-db  Project", "+db  database", "renamed from s.old?", "CONFLICT", "to align", "renamed from s.e0)"] {
             assert!(text.contains(want), "{want}\n{text}");
         }
         let p = Plan { steps: vec![], excluded: vec![("x".into(), "perché".into())] };
         let mut out = vec![];
         print_plan(&mut out, &c, &p, &PlanOptions::default(), false).unwrap();
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("-- avviso: SSL") && text.contains("-- escluso x: perché") && text.contains("BEGIN;"), "{text}");
+        assert!(text.contains("-- warning: SSL") && text.contains("-- left out x: perché") && text.contains("BEGIN;"), "{text}");
         let mut out = vec![];
         print_plan(&mut out, &c, &p, &PlanOptions::default(), true).unwrap();
         assert!(serde_json::from_slice::<serde_json::Value>(&out).unwrap()["script"].as_str().unwrap().contains("COMMIT;"));

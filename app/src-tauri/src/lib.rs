@@ -10,6 +10,7 @@ use open_schema_cli::setup::{self, FileChange};
 use open_schema_core::ddl::full_script;
 use open_schema_core::import::foreign::{convert, detect, Conversion, NameStyle, SourceDialect};
 use open_schema_core::git;
+use open_schema_core::lang;
 use open_schema_core::import::plan::{plan, ImportApplied, Placement, Resolution};
 use open_schema_core::model::QName;
 use open_schema_core::ops::DiagramOp;
@@ -55,10 +56,12 @@ struct AppState {
 
 type Res<T> = Result<T, String>;
 
-/// The interface tells which language the messages of the core are in.
+/// The language chosen in the interface: for the messages of the core, and kept for the command line.
 #[tauri::command]
-fn set_language(lang: String) {
-    open_schema_core::lang::set_english(lang != "it");
+fn set_language(lang: String) -> Res<()> {
+    let lang = lang::Lang::from_code(&lang).unwrap_or(lang::Lang::En);
+    lang::set(lang);
+    lang::save(lang, &|k| std::env::var(k).ok()).map_err(|e| e.to_string())
 }
 
 fn with_session<T>(state: &AppState, f: impl FnOnce(&mut Session) -> Res<T>) -> Res<T> {
@@ -399,7 +402,7 @@ fn agents_status(state: State<'_, AppState>) -> Res<AgentsStatus> {
     let (found, linked) = (setup::detect(&dirs), setup::linked(&root));
     let names: &[&str] = if cfg!(windows) { &["open-schema.cmd", "open-schema.exe"] } else { &["open-schema"] };
     let command = dirs.iter().flat_map(|d| names.iter().map(move |n| d.join(n))).find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned());
-    let agents = setup::AGENTS.iter().map(|a| AgentRow { agent: *a, found: found.contains(&a.id), linked: linked.contains(&a.id) }).collect();
+    let agents = setup::AGENTS.iter().map(|a| AgentRow { agent: setup::Agent { steps: lang::pick(a.steps, a.steps_en), ..*a }, found: found.contains(&a.id), linked: linked.contains(&a.id) }).collect();
     Ok(AgentsStatus { agents, command })
 }
 
