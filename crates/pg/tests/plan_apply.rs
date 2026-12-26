@@ -238,3 +238,54 @@ fn an_enum_nothing_uses_is_created_again_and_everything_applies_at_once() {
         assert!(left.is_empty(), "{left:?}");
     }
 }
+
+#[test]
+fn the_whole_chain_waits() {
+    let Some(pg) = Pg::start(None) else { return };
+    let e = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m);");
+    let old = "CREATE TABLE public.t (id int PRIMARY KEY);";
+    // Each thing here needs the one before it, starting from a default with the new value.
+    let new = "CREATE TABLE public.u (id int PRIMARY KEY, n int, m public.m DEFAULT 'c'::public.m);
+        CREATE TABLE public.w (id int PRIMARY KEY, u_id int, CONSTRAINT w_u FOREIGN KEY (u_id) REFERENCES public.u (id));
+        CREATE TABLE public.t (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m, z boolean GENERATED ALWAYS AS (m IS NULL) STORED,
+            w_id int, CONSTRAINT t_check CHECK (m IS NOT NULL OR id > 0), CONSTRAINT t_w FOREIGN KEY (w_id) REFERENCES public.w (id));
+        CREATE VIEW public.a AS SELECT id FROM public.u;
+        CREATE VIEW public.b AS SELECT id FROM public.a;
+        GRANT SELECT ON TABLE public.w TO PUBLIC;
+        CREATE FUNCTION public.f() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+        CREATE TRIGGER t_m BEFORE UPDATE OF m ON public.t FOR EACH ROW EXECUTE FUNCTION public.f();";
+    let left = apply_twice(&pg, "chain", &format!("{} {old}", e("'a'")), &format!("{} {old}", e("'a', 'c'")), &format!("{} {new}", e("'a', 'c'")));
+    for item in ["table:public.u", "table:public.w", "column:public.t.m", "column:public.t.z", "constraint:public.t:t_check", "view:public.a", "view:public.b", "grants:public.w", "trigger:public.t"] {
+        assert!(left.iter().any(|x| x == item), "{item}: {left:?}");
+    }
+    // `t_w` and `w_id` need only `w`, which waits; `w_id` itself does not.
+    assert!(left.iter().any(|x| x == "fk:public.t:t_w") && !left.iter().any(|x| x == "column:public.t.w_id"), "{left:?}");
+}
+
+#[test]
+fn what_a_waiting_view_still_reads_stays() {
+    let Some(pg) = Pg::start(None) else { return };
+    let e = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values});");
+    let old = "CREATE TABLE public.t (id int PRIMARY KEY, m public.m, n int);
+        CREATE TABLE public.gone (id int);
+        CREATE VIEW public.v AS SELECT t.n FROM public.t, public.gone WHERE (t.id = gone.id);";
+    let new = "CREATE TABLE public.t (id int PRIMARY KEY, m public.m);
+        CREATE VIEW public.v AS SELECT id FROM public.t WHERE (m = 'c'::public.m);";
+    let left = apply_twice(&pg, "held", &format!("{} {old}", e("'a'")), &format!("{} {old}", e("'a', 'c'")), &format!("{} {new}", e("'a', 'c'")));
+    assert_eq!(left, ["column:public.t.n", "table:public.gone", "view:public.v"]);
+}
+
+/// Apart from the others: a sequence with `OWNED BY` in its `CREATE` still shows as different
+/// afterwards, because the database is read as `CREATE SEQUENCE` plus `ALTER SEQUENCE`.
+#[test]
+fn owned_by_a_column_that_waits() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE TYPE public.m AS ENUM ('a'); CREATE TABLE public.k (m public.m); CREATE SEQUENCE public.s;").unwrap();
+    let new = "CREATE TYPE public.m AS ENUM ('a', 'c'); CREATE TABLE public.k (m public.m); CREATE SEQUENCE public.s OWNED BY public.u.n;
+        CREATE TABLE public.u (n int, m public.m DEFAULT 'c'::public.m);";
+    let first = apply_all(&pg, "postgres", new);
+    assert!(first.excluded.iter().any(|(item, _)| item == "sequence:public.s"), "{:?}", first.excluded);
+    let second = apply_all(&pg, "postgres", new);
+    assert!(second.excluded.is_empty(), "{:?}", second.excluded);
+    assert_eq!(pg.value("postgres", "SELECT pg_get_serial_sequence('public.u', 'n')"), "public.s");
+}
