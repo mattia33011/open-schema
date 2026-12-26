@@ -4,6 +4,7 @@
 
 use crate::model::*;
 use crate::ops::{apply_diagram_op, apply_model_op, DiagramOp, ModelOp, State};
+use crate::project::moves::{Moves, StepIds, Track};
 use crate::project::{Diagram, Project};
 use crate::review::{self, AiMark, ReviewItem, ReviewOp, Scope};
 use serde::{Deserialize, Serialize};
@@ -128,6 +129,19 @@ struct Step {
     delta: Delta,
     /// What the step changed in the Accepted state.
     accepted: Delta,
+    tables: StepIds<QName>,
+    diagrams: StepIds<String>,
+}
+
+/// The identities before and after of what a step changed.
+fn step_ids<K: Ord + Clone, V>(changed: &BTreeMap<K, (Option<V>, Option<V>)>, before: &Track<K>, after: &Track<K>) -> StepIds<K> {
+    changed.iter().map(|(k, (a, b))| (k.clone(), (a.as_ref().map(|_| before.id(k)), b.as_ref().map(|_| after.id(k))))).collect()
+}
+
+/// The names one operation took away and the ones it added.
+fn removed_added<K: Ord + Clone, V>(before: &BTreeMap<K, V>, after: &BTreeMap<K, V>) -> (Vec<K>, Vec<K>) {
+    let only = |a: &BTreeMap<K, V>, b: &BTreeMap<K, V>| a.keys().filter(|k| !b.contains_key(k)).cloned().collect();
+    (only(before, after), only(after, before))
 }
 
 pub struct Session {
@@ -244,7 +258,9 @@ impl Session {
         let acc_before = self.accepted.clone().unwrap_or_default();
         let mut acc = acc_before.clone();
         let mut reviewed = false;
+        let mut moves = self.project.moves.clone();
         for op in ops {
+            record(&mut moves, &op);
             match op {
                 Op::Model(m) => apply_model_op(&mut next, m)?,
                 Op::Diagram(d) => apply_diagram_op(&mut next, d)?,
@@ -253,7 +269,12 @@ impl Session {
                         return Err(crate::lang::pick("Revisione non attiva per questo Progetto", "Review is not active for this Project").into());
                     }
                     reviewed = true;
+                    let before = next.clone();
                     review::apply(&mut next, &mut acc, r)?;
+                    let (removed, added) = removed_added(&before.tables, &next.tables);
+                    moves.tables.rejected(&removed, &added);
+                    let (removed, added) = removed_added(&before.diagrams, &next.diagrams);
+                    moves.diagrams.rejected(&removed, &added);
                 }
             }
         }
@@ -287,6 +308,9 @@ impl Session {
             return Err(crate::tr!("{p} non è valido: correggi il file prima di modificare il diagramma", "{p} is not valid: fix the file before changing the diagram"));
         }
         self.set_state(next);
+        let tables = step_ids(&delta.tables, &self.project.moves.tables, &moves.tables);
+        let diagrams = step_ids(&delta.diagrams, &self.project.moves.diagrams, &moves.diagrams);
+        self.project.moves = moves;
         if self.accepted.is_some() && !acc_delta.is_empty() {
             self.accepted = Some(acc);
             self.accepted_dirty = true;
@@ -302,9 +326,11 @@ impl Session {
             Some(last) if key.is_some() && last.key == key && now.duration_since(last.at) < COALESCE => {
                 merge(&mut last.delta, delta.clone());
                 merge(&mut last.accepted, acc_delta);
+                merge_pairs(&mut last.tables, tables);
+                merge_pairs(&mut last.diagrams, diagrams);
                 last.at = now;
             }
-            _ => self.undo.push(Step { key, at: now, delta: delta.clone(), accepted: acc_delta }),
+            _ => self.undo.push(Step { key, at: now, delta: delta.clone(), accepted: acc_delta, tables, diagrams }),
         }
         Ok(self.patch_of(&delta))
     }
@@ -412,7 +438,7 @@ impl Session {
     /// or a reload), so undo never overwrites someone else's work.
     pub fn undo(&mut self) -> Result<Patch, String> {
         let step = self.undo.pop().ok_or(crate::lang::pick("Niente da annullare", "Nothing to undo"))?;
-        match self.swap(&step.delta, &step.accepted, true) {
+        match self.swap(&step, true) {
             Ok(p) => {
                 self.redo.push(step);
                 Ok(p)
@@ -426,7 +452,7 @@ impl Session {
 
     pub fn redo(&mut self) -> Result<Patch, String> {
         let step = self.redo.pop().ok_or(crate::lang::pick("Niente da ripetere", "Nothing to redo"))?;
-        match self.swap(&step.delta, &step.accepted, false) {
+        match self.swap(&step, false) {
             Ok(p) => {
                 self.undo.push(Step { at: Instant::now() - COALESCE, ..step });
                 Ok(p)
@@ -438,7 +464,8 @@ impl Session {
         }
     }
 
-    fn swap(&mut self, delta: &Delta, accepted: &Delta, backwards: bool) -> Result<Patch, String> {
+    fn swap(&mut self, step: &Step, backwards: bool) -> Result<Patch, String> {
+        let Step { delta, accepted, .. } = step;
         let pick = |pair: &(Option<Table>, Option<Table>)| if backwards { (pair.1.clone(), pair.0.clone()) } else { (pair.0.clone(), pair.1.clone()) };
         for (k, pair) in &delta.tables {
             if self.project.schema.tables.get(k).cloned() != pick(pair).0 {
@@ -477,6 +504,8 @@ impl Session {
         if let Some((a, b)) = &delta.opaque {
             self.project.schema.opaque = if backwards { a.clone() } else { b.clone() };
         }
+        self.project.moves.tables.swap(&step.tables, backwards);
+        self.project.moves.diagrams.swap(&step.diagrams, backwards);
         self.dirty = true;
         Ok(self.patch_of(delta))
     }
@@ -498,7 +527,7 @@ impl Session {
     /// conflicts. Returns `None` as patch when the disk only holds what this session wrote.
     pub fn reload_from_disk(&mut self) -> Result<(Option<Patch>, Vec<String>), String> {
         let conflicts = if self.dirty { self.save()?.conflicts } else { vec![] };
-        let fresh = Project::open(&self.project.root)?;
+        let fresh = self.project.reopen()?;
         let delta = Delta {
             tables: diff(&self.project.schema.tables, &fresh.schema.tables),
             diagrams: diff(&self.project.diagrams, &fresh.diagrams),
@@ -515,6 +544,19 @@ impl Session {
     }
 }
 
+/// Notes what a save cannot tell from names: which content was dropped and which was renamed.
+fn record(moves: &mut Moves, op: &Op) {
+    match op {
+        Op::Model(ModelOp::CreateTable { table }) => moves.tables.create(&table.name),
+        Op::Model(ModelOp::DropTable { table }) => moves.tables.drop_it(table),
+        Op::Model(ModelOp::RenameTable { table, new_name }) => moves.tables.rename(table, new_name),
+        Op::Diagram(DiagramOp::CreateDiagram { path, .. }) => moves.diagrams.create(path),
+        Op::Diagram(DiagramOp::DeleteDiagram { path }) => moves.diagrams.drop_it(path),
+        Op::Diagram(DiagramOp::RenameDiagram { path, new_path: Some(to), .. }) => moves.diagrams.rename(path, to),
+        _ => {}
+    }
+}
+
 /// Same objects, whatever file they were read from and in whatever order (both change when a
 /// save moves objects to their canonical files and the folder is read again).
 fn same_objects(a: &[Opaque], b: &[Opaque]) -> bool {
@@ -528,16 +570,17 @@ fn same_objects(a: &[Opaque], b: &[Opaque]) -> bool {
 
 /// Coalesces a later step into an earlier one: each object keeps the oldest "before".
 fn merge(into: &mut Delta, later: Delta) {
-    for (k, (before, after)) in later.tables {
-        let before = into.tables.remove(&k).map_or(before, |(b, _)| b);
-        into.tables.insert(k, (before, after));
-    }
-    for (k, (before, after)) in later.diagrams {
-        let before = into.diagrams.remove(&k).map_or(before, |(b, _)| b);
-        into.diagrams.insert(k, (before, after));
-    }
+    merge_pairs(&mut into.tables, later.tables);
+    merge_pairs(&mut into.diagrams, later.diagrams);
     if let Some((before, after)) = later.opaque {
         let before = into.opaque.take().map_or(before, |(b, _)| b);
         into.opaque = Some((before, after));
+    }
+}
+
+fn merge_pairs<K: Ord, V>(into: &mut BTreeMap<K, (V, V)>, later: BTreeMap<K, (V, V)>) {
+    for (k, (before, after)) in later {
+        let before = into.remove(&k).map_or(before, |(b, _)| b);
+        into.insert(k, (before, after));
     }
 }
