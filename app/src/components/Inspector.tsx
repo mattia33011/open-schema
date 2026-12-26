@@ -94,7 +94,7 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
   const key = tkey(t);
   const q = t.name;
   const [err, setErr] = useState<string>();
-  const [fkForm, setFkForm] = useState<{ col: string; ref: string } | null>(null);
+  const [fkForm, setFkForm] = useState<{ cols: string[]; ref: string } | null>(null);
   const [ixForm, setIxForm] = useState<{ cols: string[]; unique: boolean } | null>(null);
   const pk = new Set(pkColumns(t));
   const fkCols = new Set(fkColumns(t));
@@ -104,6 +104,14 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
     onOps(m({ kind: 'Model', op: 'AlterColumn', table: q, column: col, update: { data_type: null, not_null: null, default: null, identity: null, comment: null, ...update } }), `${key}.${col}.${field}`);
   const targets = tables.filter((x) => pkColumns(x).length);
   const taken = (x: Table) => [...x.constraints.map((c) => c.name), ...x.foreign_keys.map((f) => f.name), ...x.indexes.map((i) => i.name)];
+  // The new relationship takes one column for each column of the referenced primary key ('' = to choose).
+  const fkTo = (ref: string, col = t.columns.find((c) => !pk.has(c.name))?.name ?? t.columns[0].name) => {
+    const key = pkColumns(targets.find((x) => tkey(x) === ref)!);
+    // With a composite key only a column with the same name is proposed.
+    return { ref, cols: key.length === 1 ? [col] : key.map((k) => (ref !== tkey(t) && t.columns.some((c) => c.name === k) ? k : '')) };
+  };
+  const fkKey = fkForm ? pkColumns(targets.find((x) => tkey(x) === fkForm.ref)!) : [];
+  const fkReady = !!fkForm && fkForm.cols.every((c) => c) && new Set(fkForm.cols).size === fkForm.cols.length;
   const replaceFk = (fk: ForeignKey, patch: Partial<ForeignKey>) =>
     run([{ kind: 'Model', op: 'DropForeignKey', table: q, name: fk.name }, { kind: 'Model', op: 'AddForeignKey', table: q, foreign_key: { ...fk, ...patch } }]);
 
@@ -208,7 +216,7 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
         <section aria-label={tr('Relazioni', 'Relationships')}>
           <div className="insp-sec"><span className="sub-h">{tr('Relazioni ', 'Relationships ')}<span className="n">{t.foreign_keys.length}</span></span>
             <button className="icon-btn sm" aria-label={tr('Aggiungi relazione', 'Add relationship')} title={tr('Aggiungi relazione (chiave esterna)', 'Add relationship (foreign key)')} disabled={!targets.length || !t.columns.length}
-              onClick={() => setFkForm({ col: t.columns.find((c) => !pk.has(c.name))?.name ?? t.columns[0].name, ref: tkey(targets.find((x) => x !== t) ?? targets[0]) })}><Plus size={15} /></button>
+              onClick={() => setFkForm(fkTo(tkey(targets.find((x) => x !== t) ?? targets[0])))}><Plus size={15} /></button>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             
@@ -254,16 +262,22 @@ export function Inspector({ table: t, tables, schemas, autoFocusName, onOps, onD
             ))}
             {fkForm && (
               <div className="box inline-form" style={{ borderTop: '1px solid var(--border)' }}>
-                <Select label={tr('Colonna', 'Column')} value={fkForm.col} options={t.columns.map((c) => ({ value: c.name, label: c.name }))} onChange={(col) => setFkForm({ ...fkForm, col })} />
+                {fkForm.cols.map((col, i) => (
+                  <Select key={fkKey[i]} label={fkKey.length === 1 ? tr('Colonna', 'Column') : tr('Colonna per {0}', 'Column for {0}', fkKey[i])} value={col}
+                    options={[...(col ? [] : [{ value: '', label: '—' }]), ...t.columns.map((c) => ({ value: c.name, label: c.name }))]}
+                    onChange={(v) => setFkForm({ ...fkForm, cols: fkForm.cols.map((c, j) => (j === i ? v : c)) })} />
+                ))}
                 <span className="faint">→</span>
-                <Select label={tr('Tabella riferita', 'Referenced table')} value={fkForm.ref} options={targets.map((x) => ({ value: tkey(x), label: `${tkey(x)}.${pkColumns(x)[0]}` }))} onChange={(ref) => setFkForm({ ...fkForm, ref })} />
+                <Select label={tr('Tabella riferita', 'Referenced table')} value={fkForm.ref}
+                  options={targets.map((x) => ({ value: tkey(x), label: `${tkey(x)}.${pkColumns(x).length === 1 ? pkColumns(x)[0] : `(${pkColumns(x).join(', ')})`}` }))}
+                  onChange={(ref) => setFkForm(fkTo(ref, fkForm.cols[0] || undefined))} />
+                {!fkReady && <div className="faint" style={{ flexBasis: '100%' }}>{tr('Scegli una colonna diversa per ogni colonna della chiave.', 'Choose a different column for each column of the key.')}</div>}
                 <span className="spacer" />
                 <button className="btn" style={{ height: 26 }} onClick={() => setFkForm(null)}>{tr('Annulla', 'Cancel')}</button>
-                <button className="btn primary" style={{ height: 26 }} onClick={async () => {
+                <button className="btn primary" style={{ height: 26 }} disabled={!fkReady} onClick={async () => {
                   const target = targets.find((x) => tkey(x) === fkForm.ref)!;
-                  const refCols = pkColumns(target).slice(0, 1);
                   await run(m({ kind: 'Model', op: 'AddForeignKey', table: q, foreign_key: {
-                    name: freeName(`${q.name}_${fkForm.col}_fkey`, taken(t)), columns: [fkForm.col], ref_table: target.name, ref_columns: refCols,
+                    name: freeName(`${q.name}_${fkForm.cols.join('_')}_fkey`, taken(t)), columns: fkForm.cols, ref_table: target.name, ref_columns: fkKey,
                     on_delete: 'NoAction', on_update: 'NoAction', match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: [],
                   } }));
                   setFkForm(null);
