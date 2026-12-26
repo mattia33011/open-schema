@@ -13,7 +13,7 @@ use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
 use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
-use pg_query::protobuf::FunctionParameterMode;
+use pg_query::protobuf::{FunctionParameterMode, TypeName};
 use pg_query::NodeEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,6 +190,86 @@ fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(Strin
 /// Only `CREATE OR REPLACE FUNCTION` statements: they replace in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
     kind == "function" && stmts.iter().all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+}
+
+/// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
+/// have one and the columns made by two or more `OUT`/`TABLE` parameters (any, in a procedure).
+struct Returned {
+    inputs: Vec<String>,
+    returns: String,
+    columns: Vec<(String, String)>,
+}
+
+/// A type as written in a signature: modifiers do not count, `public` is implied.
+fn signature_type(t: &TypeName) -> Option<String> {
+    if t.pct_type {
+        return None; // the server prints the type it resolved to: nothing to compare with
+    }
+    let mut names: Vec<&str> = t.names.iter().filter_map(|n| match &n.node { Some(NodeEnum::String(s)) => Some(s.sval.as_str()), _ => None }).collect();
+    if names.len() > 1 && matches!(names[0], "pg_catalog" | "public") {
+        names.remove(0);
+    }
+    Some(format!("{}{}{}", if t.setof { "setof " } else { "" }, names.join("."), if t.array_bounds.is_empty() { "" } else { "[]" }))
+}
+
+fn returned(o: &Opaque) -> Option<Returned> {
+    let node = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
+    let NodeEnum::CreateFunctionStmt(f) = node else { return None };
+    let (mut inputs, mut columns) = (vec![], vec![]);
+    for p in &f.parameters {
+        let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return None };
+        let mode = FunctionParameterMode::try_from(p.mode).ok()?;
+        if !matches!(mode, FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamTable) {
+            inputs.push(p.name.clone());
+        }
+        if matches!(mode, FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamInout | FunctionParameterMode::FuncParamTable) {
+            columns.push((p.name.clone(), signature_type(p.arg_type.as_ref()?)?));
+        }
+    }
+    let returns = match &f.return_type {
+        Some(t) => signature_type(t)?,
+        None => match columns.as_slice() {
+            [(_, t)] => t.clone(),
+            [] => "void".into(),
+            _ => "record".into(),
+        },
+    };
+    if columns.len() < 2 && !f.is_procedure {
+        columns.clear(); // the name of a single `OUT` parameter can change
+    }
+    Some(Returned { inputs, returns, columns })
+}
+
+/// Whether Postgres accepts `new` in place of `old`; the two lists have the same parameter types.
+fn keeps_signature(old: &[&Opaque], new: &[&Opaque]) -> bool {
+    old.iter().zip(new).all(|(a, b)| match (returned(a), returned(b)) {
+        (Some(a), Some(b)) => a.returns == b.returns && a.columns == b.columns && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.is_empty() || x == y),
+        _ => true,
+    })
+}
+
+/// Whether the text of an expression or a statement calls the function `q`.
+fn calls(sql: &str, q: &QName) -> bool {
+    let needle = format!("{}(", quote_ident(&q.name));
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '"';
+    sql.match_indices(&needle).any(|(i, _)| match sql[..i].strip_suffix('.') {
+        Some(before) => before.strip_suffix(&quote_ident(&q.schema)).is_some_and(|x| !x.ends_with(part)),
+        None => !sql[..i].ends_with(part),
+    })
+}
+
+/// Whether something that stays in place while the function is dropped depends on it.
+fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
+    let in_tables = s.tables.values().any(|t| {
+        t.columns.iter().any(|c| c.default.iter().chain(c.generated.iter().map(|g| &g.expr)).any(|e| calls(e, q)))
+            || t.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::Check { expr } if calls(expr, q)))
+            || t.indexes.iter().any(|i| calls(&i.definition, q))
+    });
+    // Views and triggers that change are dropped before the function.
+    let in_objects = s.opaque.iter().any(|o| {
+        !matches!(o.kind.as_str(), "function" | "grant") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
+    });
+    in_tables || in_objects
 }
 
 fn groups(s: &Schema) -> BTreeMap<(String, QName), Vec<&Opaque>> {
@@ -470,6 +550,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
     let changed = |kq: &(String, QName)| stale.contains(kq);
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
+    let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
         if kq.0 == "table" && gb.contains_key(kq) {
@@ -480,7 +561,15 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         let d = drop_object(&kq.0, &kq.1, stmts);
         // Same signature: the replacement happens in place (another one would add an overload).
         if gb.contains_key(kq) && replaces_in_place(&kq.0, &gb[kq]) && d == drop_object(&kq.0, &kq.1, &gb[kq]) {
-            continue;
+            if keeps_signature(stmts, &gb[kq]) {
+                continue;
+            }
+            if function_in_use(&cur, &kq.1, &stale) {
+                manual.insert(kq.clone());
+                excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Funzione {}: cambiano il tipo restituito o i nomi dei parametri e altri oggetti la usano, va ricreata a mano", "Function {}: the return type or the parameter names change and other objects use it, create it again by hand", object_name(&kq.1))));
+                continue;
+            }
+            recreated.insert(kq.clone());
         }
         match d {
             Some(d) => drops.push((kq.clone(), d)),
@@ -497,7 +586,10 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, r
         let into = if EARLY.contains(&kind.as_str()) && kind != "function" && !gb.contains_key(&(kind.clone(), q.clone())) { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
         for (sql, destr) in d {
-            let s = st(sql, &k);
+            let mut s = st(sql, &k);
+            if recreated.contains(&(kind.clone(), q.clone())) {
+                s.note = Some(crate::lang::pick("La funzione viene eliminata e creata di nuovo: perde i permessi e il proprietario", "The function is dropped and created again: it loses its privileges and owner").into());
+            }
             into.push(if destr || removed { destructive(s, crate::lang::pick("Elimina l'oggetto", "Drops the object"), None) } else { s });
         }
     }

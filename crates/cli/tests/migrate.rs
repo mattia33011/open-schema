@@ -493,3 +493,14 @@ fn foreign_key_moved_away_from_a_dropped_table_is_dropped_once() {
     let (_, v) = migration(&format!("CREATE TABLE public.x (id int PRIMARY KEY);\n{}", c("x")), &c("y"), &["--allow-destructive"]);
     assert_eq!(v.matches("DROP CONSTRAINT f;").count(), 1, "{v}");
 }
+
+#[test]
+fn function_with_a_new_return_type_is_dropped_in_v_and_created_in_r() {
+    let f = |t: &str| format!("CREATE OR REPLACE FUNCTION public.f(a int) RETURNS {t} LANGUAGE sql AS 'select 1';\n");
+    let (p, v) = migration(&f("int"), &f("bigint"), &[]);
+    assert!(v.contains("DROP FUNCTION IF EXISTS public.f(integer);"), "{v}");
+    assert!(v.contains("-- The function is dropped and created again"), "{v}");
+    assert!(!v.contains("CREATE OR REPLACE"), "{v}");
+    let r = p.files("migrations").into_iter().find(|n| n.starts_with("R__")).unwrap();
+    assert!(p.read(&format!("migrations/{r}")).contains("RETURNS bigint"));
+}

@@ -51,3 +51,21 @@ fn foreign_key_moved_away_from_a_dropped_table() {
     apply(&pg, "fk", &format!("CREATE TABLE public.x (id int PRIMARY KEY); {base}{}", c("x")), &format!("{base}{}", c("y")));
     assert_eq!(pg.value("fk", "SELECT confrelid::regclass FROM pg_constraint WHERE conname = 'c_fk'"), "y");
 }
+
+#[test]
+fn function_with_a_new_return_type_or_parameter_name() {
+    let Some(pg) = Pg::start(None) else { return };
+    let base = "CREATE OR REPLACE FUNCTION public.f(a int) RETURNS int LANGUAGE sql AS 'select 1';";
+    apply(&pg, "ret", base, "CREATE OR REPLACE FUNCTION public.f(a int) RETURNS bigint LANGUAGE sql AS 'select 1::bigint';");
+    apply(&pg, "arg", base, "CREATE OR REPLACE FUNCTION public.f(b int) RETURNS int LANGUAGE sql AS 'select 1';");
+    for db in ["ret", "ret_migrate"] {
+        assert_eq!(pg.value(db, "SELECT pg_get_function_result('public.f(int)'::regprocedure)"), "bigint", "{db}");
+    }
+    for db in ["arg", "arg_migrate"] {
+        assert_eq!(pg.value(db, "SELECT pg_get_function_arguments('public.f(int)'::regprocedure)"), "b integer", "{db}");
+    }
+    // Used by a column default: left to the user, the rest still applies.
+    let t = "CREATE TABLE public.t (id int DEFAULT public.f(1), n int);";
+    let out = apply(&pg, "used", &format!("{base} CREATE TABLE public.t (id int DEFAULT public.f(1));"), &format!("CREATE OR REPLACE FUNCTION public.f(b int) RETURNS int LANGUAGE sql AS 'select 1'; {t}"));
+    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+}

@@ -410,6 +410,66 @@ fn functions() {
 }
 
 #[test]
+fn function_signature_changes_drop_and_create_again() {
+    let f = |sig: &str| format!("CREATE OR REPLACE FUNCTION s.f({sig} LANGUAGE sql AS 'select 1';");
+    let other_body = |sig: &str| f(sig).replace("select 1", "select 2");
+    for (a, b) in [
+        ("a int) RETURNS int", "a int) RETURNS bigint"),
+        ("a int) RETURNS int", "a int) RETURNS SETOF int"),
+        ("a int) RETURNS int", "b int) RETURNS int"),
+        ("a int, OUT b int, OUT c int)", "a int, OUT b int, OUT d int)"),
+        ("a int) RETURNS TABLE (x int, y int)", "a int) RETURNS TABLE (x int, y text)"),
+        ("a int, OUT b int)", "a int, OUT b text)"),
+    ] {
+        let (steps, ex) = mig_full(&f(a), &f(b), &Renames::default(), &PlanOptions::default());
+        assert!(ex.is_empty());
+        let drop = find(&steps, "DROP FUNCTION s.f(integer);");
+        assert!(!drop.destructive && drop.note.as_ref().unwrap().contains("privileges"), "{a} -> {b}");
+        let v = steps_sql(&steps);
+        assert!(pos(&v, "DROP FUNCTION") < pos(&v, "CREATE OR REPLACE FUNCTION"), "{a} -> {b}: {v:?}");
+    }
+    // Only the body changes, or the same signature written another way: replaced in place.
+    for (a, b) in [
+        ("a int) RETURNS int", "a integer) RETURNS integer"),
+        ("a int) RETURNS numeric", "a int) RETURNS numeric(10,2)"),
+        ("a int) RETURNS public.mood", "a int) RETURNS mood"),
+        ("int) RETURNS int", "a int) RETURNS int"),
+        ("a int, OUT b int)", "a int, OUT c int) RETURNS int"),
+        ("a int, OUT b int, OUT c int)", "a int, OUT b int, OUT c int) RETURNS record"),
+        ("a int) RETURNS TABLE (x int)", "a int) RETURNS TABLE (x int)"),
+        ("a int) RETURNS s.t.c%TYPE", "a int) RETURNS int"),
+    ] {
+        let v = mig(&f(a), &other_body(b));
+        assert_eq!(v.len(), 1, "{a} -> {b}: {v:?}");
+        assert!(v[0].starts_with("CREATE OR REPLACE FUNCTION"), "{v:?}");
+    }
+}
+
+#[test]
+fn function_in_use_with_a_new_signature_is_left_to_the_user() {
+    let f = |t: &str| format!("CREATE OR REPLACE FUNCTION s.f(a int) RETURNS {t} LANGUAGE sql AS 'select 1';");
+    for used in [
+        "CREATE TABLE s.t (id int DEFAULT s.f(1));",
+        "CREATE TABLE s.t (id int CHECK (s.f(id) > 0));",
+        "CREATE TABLE s.t (id int);\nCREATE INDEX i ON s.t (s.f(id));",
+        "CREATE VIEW s.v AS SELECT s.f(1) AS x;",
+    ] {
+        let (steps, ex) = mig_full(&format!("{}\n{used}", f("int")), &format!("{}\n{used}", f("bigint")), &Renames::default(), &PlanOptions::default());
+        assert!(steps.is_empty(), "{used}: {:?}", steps_sql(&steps));
+        assert_eq!(ex.len(), 1, "{used}");
+        assert_eq!(ex[0].0, "function:s.f");
+        assert!(ex[0].1.contains("by hand"), "{}", ex[0].1);
+    }
+    // Other functions with a similar name do not count; a view that goes away does not either.
+    for free in ["CREATE TABLE s.t (id int DEFAULT s.ff(1));", "CREATE TABLE s.t (id int DEFAULT other.f(1));"] {
+        let (_, ex) = mig_full(&format!("{}\n{free}", f("int")), &format!("{}\n{free}", f("bigint")), &Renames::default(), &PlanOptions::default());
+        assert!(ex.is_empty(), "{free}: {ex:?}");
+    }
+    let v = mig(&format!("{}\nCREATE VIEW s.v AS SELECT s.f(1) AS x;", f("int")), &f("bigint"));
+    assert!(pos(&v, "DROP VIEW") < pos(&v, "DROP FUNCTION"), "{v:?}");
+}
+
+#[test]
 fn triggers_types_sequences_extensions_schemas() {
     let a = "CREATE TABLE s.t (id int);\nCREATE FUNCTION s.tr() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';\nCREATE TRIGGER trg BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();\nCREATE TRIGGER \"Odd\" BEFORE UPDATE ON s.t FOR EACH ROW EXECUTE FUNCTION s.tr();\n\
              CREATE TYPE s.mood AS ENUM ('a');\nCREATE DOMAIN s.dm AS int;\nCREATE SEQUENCE s.sq;\nCREATE EXTENSION pg_trgm;\nCREATE SCHEMA zz;\nCREATE SCHEMA yy;\nCREATE SEQUENCE s.gone_sq;\nCREATE TYPE s.gone_t AS ENUM ('x');";
