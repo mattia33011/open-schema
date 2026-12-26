@@ -95,7 +95,7 @@ fn enum_and_sequence_in_use() {
     }
     // A default with the new value: the value is added now, the default at the next apply.
     let old = "CREATE TYPE public.mood AS ENUM ('a'); CREATE TABLE public.t (m public.mood);";
-    let new = "CREATE TYPE public.mood AS ENUM ('a', 'c'); CREATE TABLE public.t (m public.mood DEFAULT 'c');";
+    let new = "CREATE TYPE public.mood AS ENUM ('a', 'c'); CREATE TABLE public.t (m public.mood DEFAULT 'c'::public.m);";
     let out = apply(&pg, "used", old, new);
     assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
 }
@@ -162,10 +162,14 @@ fn apply_all(pg: &Pg, name: &str, project: &str) -> Plan {
 /// Runs the files `open-schema migrate` writes from `old` to `new`.
 fn flyway(pg: &Pg, name: &str, old: &str, new: &str) {
     let files = incremental(&sch(new), &sch(old), "202601010000", "change", "x", true).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+    // A `.conf` file says that Flyway runs its script outside a transaction.
+    let (confs, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.name.ends_with(".conf"));
     let (mut versioned, repeatable): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.name.starts_with('V'));
     versioned.extend(repeatable);
     for f in versioned {
-        pg.psql(name, &format!("BEGIN;\n{}\nCOMMIT;", f.sql)).unwrap_or_else(|e| panic!("{name}, {}: {e}\n{}", f.name, f.sql));
+        let outside = confs.iter().any(|c| c.name == format!("{}.conf", f.name));
+        let sql = if outside { f.sql.clone() } else { format!("BEGIN;\n{}\nCOMMIT;", f.sql) };
+        pg.psql(name, &sql).unwrap_or_else(|e| panic!("{name}, {}: {e}\n{}", f.name, f.sql));
     }
 }
 
@@ -208,11 +212,11 @@ fn review_cases(pg: &Pg, prefix: &str, extra: &str) -> [Vec<String>; 3] {
     let db = format!("{} {t}", enum_of("'a'"));
     let values = format!("{} {t}", enum_of("'a', 'c'"));
     let new = enum_of("'a', 'c'");
-    let u = "CREATE TABLE public.u (id int PRIMARY KEY, m public.m DEFAULT 'c');";
+    let u = "CREATE TABLE public.u (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m);";
     let fk = "CREATE TABLE public.t (id int PRIMARY KEY, u_id int, CONSTRAINT t_u FOREIGN KEY (u_id) REFERENCES public.u (id));";
     [
         apply_twice(pg, &format!("{prefix}_fk"), &db, &values, &format!("{new} {u} {fk}")),
-        apply_twice(pg, &format!("{prefix}_index"), &db, &values, &format!("{new} CREATE TABLE public.t (id int PRIMARY KEY, m public.m DEFAULT 'c'); CREATE INDEX t_m ON public.t (m);")),
+        apply_twice(pg, &format!("{prefix}_index"), &db, &values, &format!("{new} CREATE TABLE public.t (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m); CREATE INDEX t_m ON public.t (m);")),
         apply_twice(pg, &format!("{prefix}_view"), &db, &values, &format!("{new} {t} {u} CREATE VIEW public.v AS SELECT id FROM public.u;")),
     ]
 }
