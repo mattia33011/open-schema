@@ -1,0 +1,16 @@
+# Proof for issue 81: not part of the product, nothing depends on it, not to be merged.
+[package]
+name = "open-schema-sqlite-proof"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Exact version: the API may change before 1.0. Only the parser, without formatter and analyzer.
+syntaqlite = { version = "=0.14.0", default-features = false, features = ["sqlite"] }
+
+[dev-dependencies]
+# SQLite itself, built from its sources, to check the files on a real one.
+rusqlite = { version = "0.37", features = ["bundled"] }

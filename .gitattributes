@@ -1,2 +1,3 @@
 # Files keep their line ends on every system: Schema SQL is compared byte by byte.
 * -text
+crates/sqlite-proof/files/crlf.sql -text
