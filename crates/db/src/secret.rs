@@ -139,7 +139,7 @@ pub fn sample(id: &str) -> Datasource {
     Datasource {
         id: id.into(),
         name: String::new(),
-        dialect: "postgres".into(),
+        dialect: Default::default(),
         host: "db.example".into(),
         port: 5432,
         database: "shop".into(),

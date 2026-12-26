@@ -12,6 +12,7 @@ use ts_rs::{Config, TS};
 fn bindings_are_up_to_date() {
     let cfg = Config::new();
     let decls = [
+        open_schema_core::dialect::Dialect::decl(&cfg),
         QName::decl(&cfg),
         Annotation::decl(&cfg),
         Identity::decl(&cfg),

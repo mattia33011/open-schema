@@ -247,7 +247,7 @@ files first, then the repeatable ones.
 ## A Project
 
 ```
-open-schema.yaml                       # name, dialects, …
+open-schema.yaml                       # name, dialect, …
 schema/_extensions.sql                 # CREATE EXTENSION
 schema/<schema>/_schema.sql            # CREATE SCHEMA, comment, free sequences
 schema/<schema>/<table>.sql            # one table: columns, constraints, FKs, indexes, comments
@@ -257,6 +257,9 @@ schema/<schema>/types/<type>.sql       # enums, domains, composites
 diagrams/<diagram>.yaml
 .open-schema/                          # local, ignored by Git: Accepted state, baselines, targets
 ```
+
+`dialect` is the SQL the schema files are written in, fixed when the Project is created; a Project
+without it is PostgreSQL, the only dialect supported for now. Any other value is refused.
 
 You can write SQL by hand or paste a `pg_dump` into any file under `schema/`: when the app saves,
 each object moves to its canonical file. Metadata that SQL cannot express goes in annotations on
