@@ -1,9 +1,9 @@
 //! Three-way compare, Sync and baseline (SPEC §5.2).
 
-use open_schema_core::compare::baseline::{self, Meta};
+use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, get_part, set_part, sync_ops, PartValue, SyncChoice};
 use open_schema_core::compare::*;
-use open_schema_core::datasource::{Datasource, Datasources};
+use open_schema_core::datasource::{add_ignore, load_ignore, remove_ignore, rename_ignore, Datasource, Datasources, SshTunnel};
 use open_schema_core::model::*;
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
@@ -697,7 +697,7 @@ fn baseline_round_trip_list_and_errors() {
     o.manage_grants = true;
     let o = o;
     let b = base("CREATE TABLE s.t (id bigint NOT NULL, a text);\nCREATE VIEW s.v AS SELECT 1 AS x;\nGRANT SELECT ON s.t TO a, PUBLIC;", "CREATE TABLE s.t (id bigint NOT NULL, a text);\nCREATE VIEW s.v AS SELECT 2 AS x;", &o);
-    let meta = Meta { synced_at: "2026-01-01T00:00:00Z".into(), server_version: "18".into() };
+    let meta = Meta { synced_at: "2026-01-01T00:00:00Z".into(), server_version: "18".into(), source: Some(Source::of(&d)) };
     baseline::save(root, "d1", &b, &meta).unwrap();
     assert_eq!(fs::read_to_string(root.join(".open-schema/.gitignore")).unwrap(), "*\n");
     let (back, m) = baseline::load(root, "d1").unwrap().unwrap();
@@ -729,6 +729,64 @@ fn baseline_round_trip_list_and_errors() {
     fs::remove_dir_all(root.join(".open-schema/baseline/d1/project")).unwrap();
     assert!(baseline::load(root, "d1").unwrap().is_none());
     assert!(!baseline::list(root).contains_key("d1"));
+}
+
+#[test]
+fn baseline_belongs_to_one_database() {
+    let d = ds("");
+    let meta = Meta { source: Some(Source::of(&d)), ..Default::default() };
+    assert!(meta.is_of(&d));
+    // Who connects and what is compared do not change the database.
+    assert!(meta.is_of(&Datasource { id: "other".into(), user: "x".into(), host: d.host.to_uppercase(), read_only: true, ..d.clone() }));
+    let ssh = |host: &str, port| Some(SshTunnel { host: host.into(), user: None, port });
+    for other in [
+        Datasource { host: "elsewhere".into(), ..d.clone() },
+        Datasource { port: d.port + 1, ..d.clone() },
+        Datasource { database: "other".into(), ..d.clone() },
+        Datasource { ssh: ssh("bastion", None), ..d.clone() },
+    ] {
+        assert!(!meta.is_of(&other), "{other:?}");
+    }
+    let tunnel = Meta { source: Some(Source::of(&Datasource { ssh: ssh("bastion", None), ..d.clone() })), ..Default::default() };
+    assert!(tunnel.is_of(&Datasource { ssh: ssh("bastion", Some(22)), ..d.clone() }));
+    assert!(!tunnel.is_of(&Datasource { ssh: ssh("bastion2", None), ..d.clone() }));
+    // Written before the database was stored: readable, but of no known database.
+    let old: Meta = serde_norway::from_str("synced_at: x\nserver_version: '18'\n").unwrap();
+    assert!(old.source.is_none() && !old.is_of(&d));
+}
+
+#[test]
+fn baseline_and_ignored_items_follow_the_datasource() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Nothing stored yet: nothing to do.
+    baseline::remove(root, "a").unwrap();
+    baseline::rename(root, "a", "b").unwrap();
+    remove_ignore(root, "a").unwrap();
+    rename_ignore(root, "a", "b").unwrap();
+
+    let b = Baseline { project: Schema::default(), db: Schema::default() };
+    let meta = |v: &str| Meta { synced_at: v.into(), ..Default::default() };
+    baseline::save(root, "a", &b, &meta("a")).unwrap();
+    baseline::save(root, "b", &b, &meta("left behind")).unwrap();
+    add_ignore(root, "a", &["public.x".into()]).unwrap();
+    add_ignore(root, "b", &["left.behind".into()]).unwrap();
+    baseline::rename(root, "a", "b").unwrap();
+    rename_ignore(root, "a", "b").unwrap();
+    assert!(baseline::load(root, "a").unwrap().is_none() && load_ignore(root, "a").unwrap().is_empty());
+    assert_eq!(baseline::load(root, "b").unwrap().unwrap().1, meta("a"));
+    assert_eq!(load_ignore(root, "b").unwrap(), ["public.x"]);
+
+    baseline::remove(root, "b").unwrap();
+    remove_ignore(root, "b").unwrap();
+    assert!(baseline::list(root).is_empty() && load_ignore(root, "b").unwrap().is_empty());
+    for id in ["", "../x"] {
+        assert!(baseline::remove(root, id).is_err() && baseline::rename(root, "a", id).is_err());
+        assert!(remove_ignore(root, id).is_err() && rename_ignore(root, "a", id).is_err());
+    }
+    // What cannot be deleted or moved is an error, not a silent leftover.
+    fs::create_dir_all(root.join(".open-schema/ignore/c.yaml")).unwrap();
+    assert!(remove_ignore(root, "c").is_err());
 }
 
 // ---------------------------------------------------------------- property tests

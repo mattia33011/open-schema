@@ -95,7 +95,7 @@ pub struct Datasources {
 pub mod pgpass;
 pub mod targets;
 
-pub use targets::{add_ignore, load_ignore, protected, Targets};
+pub use targets::{add_ignore, load_ignore, protected, remove_ignore, rename_ignore, Targets};
 
 use crate::model::QName;
 use std::path::{Path, PathBuf};

@@ -108,6 +108,42 @@ async fn dev_test_prod_with_rename() {
     }
 }
 
+/// The datasource is edited to point at another, empty database: nothing there was "removed" (#28).
+#[tokio::test]
+async fn the_baseline_of_another_database_is_not_used() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    assert!(!compare(&s, "dev").await.1.cmp.first);
+
+    pg.psql("postgres", "CREATE DATABASE other").unwrap();
+    let point_at = |db: &str| {
+        let mut all = Datasources::load(&s.datasources()).unwrap();
+        all.datasources[0].database = db.into();
+        all.save(&s.datasources()).unwrap();
+    };
+    point_at("other");
+    let (_, c) = compare(&s, "dev").await;
+    let removed: Vec<_> = c.cmp.changes.iter().filter(|x| x.side == Side::Db && x.db.is_none()).map(|x| &x.id).collect();
+    assert!(c.cmp.first && c.meta.is_none(), "the old database's baseline was used; removed: {removed:#?}");
+    // Only looking at the other database does not lose the baseline of the first.
+    point_at("dev");
+    assert!(!compare(&s, "dev").await.1.cmp.first);
+
+    // Edited between the comparison and Applica, which reloads the datasource: the baseline is
+    // still the one of the database that was changed.
+    edit(&s, vec![ModelOp::RenameColumn { table: user(), column: "tags".into(), new_name: "labels".into() }]);
+    let (mut conn, mut c) = compare(&s, "dev").await;
+    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
+    c.target.ds.database = "other".into();
+    let o = run_apply(&mut conn, &Project::open(s.root()).unwrap(), &c, &p, &PlanOptions::default(), Some("dev")).await.unwrap();
+    assert!(o.ok, "{o:?}");
+    point_at("other");
+    assert!(compare(&s, "dev").await.1.cmp.first);
+    point_at("dev");
+    assert_clean(&s, "dev").await;
+}
+
 #[tokio::test]
 async fn conflicts_and_one_sided_changes() {
     let Some(pg) = Pg::start(None) else { return };
