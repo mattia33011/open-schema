@@ -472,3 +472,84 @@ fn incremental_from_ref_sees_changed_views() {
     assert!(f.iter().any(|n| n.starts_with("R__") && p.read(&format!("migrations/{n}")).contains("SELECT id, a")), "{f:?}");
     assert!(f.iter().any(|n| n.starts_with('V') && p.read(&format!("migrations/{n}")).contains("DROP VIEW IF EXISTS public.v")), "{f:?}");
 }
+
+/// Commits `after` over a baseline of `before` and returns the text of the migration written.
+fn migration(before: &str, after: &str, args: &[&str]) -> (P, String) {
+    let p = P::new(before);
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(after);
+    p.commit();
+    let (c, o, e) = p.mig(args);
+    assert_eq!(c, 0, "{o}{e}");
+    let v = v_files(&p);
+    let text = p.read(&format!("migrations/{}", v[v.len() - 1]));
+    (p, text)
+}
+
+#[test]
+fn foreign_key_moved_away_from_a_dropped_table_is_dropped_once() {
+    let c = |r: &str| format!("CREATE TABLE public.y (id int PRIMARY KEY);\nCREATE TABLE public.c (r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES public.{r} (id));\n");
+    let (_, v) = migration(&format!("CREATE TABLE public.x (id int PRIMARY KEY);\n{}", c("x")), &c("y"), &["--allow-destructive"]);
+    assert_eq!(v.matches("DROP CONSTRAINT f;").count(), 1, "{v}");
+}
+
+#[test]
+fn function_with_a_new_return_type_is_dropped_in_v_and_created_in_r() {
+    let f = |t: &str| format!("CREATE OR REPLACE FUNCTION public.f(a int) RETURNS {t} LANGUAGE sql AS 'select 1';\n");
+    let (p, v) = migration(&f("int"), &f("bigint"), &[]);
+    assert!(v.contains("DROP FUNCTION IF EXISTS public.f(integer);"), "{v}");
+    assert!(v.contains("-- The function is dropped and created again"), "{v}");
+    assert!(!v.contains("CREATE OR REPLACE"), "{v}");
+    let r = p.files("migrations").into_iter().find(|n| n.starts_with("R__")).unwrap();
+    assert!(p.read(&format!("migrations/{r}")).contains("RETURNS bigint"));
+}
+
+#[test]
+fn enum_values_and_sequences_are_altered() {
+    let s = |values: &str, options: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\nCREATE SEQUENCE public.s {options};\nCREATE TABLE public.t (m public.mood, n int DEFAULT nextval('public.s'));\n");
+    let (_, v) = migration(&s("'a'", ""), &s("'a', 'b'", "INCREMENT BY 2"), &[]);
+    assert!(v.contains("ALTER TYPE public.mood ADD VALUE 'b';") && v.contains("ALTER SEQUENCE public.s INCREMENT BY 2;"), "{v}");
+    assert!(!v.contains("DROP "), "{v}");
+}
+
+#[test]
+fn old_default_is_dropped_before_the_type_changes() {
+    let t = |c: &str| format!("CREATE TABLE public.t (n {c});\n");
+    let (_, v) = migration(&t("text DEFAULT '1'"), &t("int DEFAULT 1"), &["--allow-destructive"]);
+    let at = |x: &str| v.find(x).unwrap_or_else(|| panic!("{x}: {v}"));
+    assert!(at("DROP DEFAULT") < at("TYPE integer") && at("TYPE integer") < at("SET DEFAULT 1"), "{v}");
+}
+
+#[test]
+fn what_waits_for_an_enum_value_is_named_and_migrated_after_it() {
+    let s = |values: &str, rest: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\nCREATE TABLE public.k (m public.mood);\n{rest}");
+    let rest = "CREATE TABLE public.u (id int PRIMARY KEY, m public.mood DEFAULT 'c');\nCREATE VIEW public.v AS SELECT id FROM public.u;\n";
+    let p = P::new(&s("'a'", ""));
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(&s("'a', 'c'", rest));
+    p.commit();
+    let (c, o, e) = p.mig(&[]);
+    assert_eq!(c, 1, "{o}{e}");
+    assert!(e.contains("table:public.u") && e.contains("view:public.v"), "{o}{e}");
+    // The values first, the rest after.
+    for sql in [s("'a', 'c'", ""), s("'a', 'c'", rest)] {
+        p.sql(&sql);
+        p.commit();
+        let (c, o, e) = p.mig(&[]);
+        assert_eq!(c, 0, "{o}{e}");
+    }
+    // Nothing uses the enum: one migration that creates it again, which is destructive.
+    let t = |values: &str, rest: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\n{rest}");
+    let p = P::new(&t("'a'", ""));
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(&t("'a', 'c'", rest));
+    p.commit();
+    assert_eq!(p.mig(&[]).0, 1);
+    let (c, o, e) = p.mig(&["--allow-destructive"]);
+    assert_eq!(c, 0, "{o}{e}");
+    let v = p.read(&format!("migrations/{}", v_files(&p).last().unwrap()));
+    assert!(v.contains("DROP TYPE public.mood;") && v.contains("CREATE TABLE public.u"), "{v}");
+}

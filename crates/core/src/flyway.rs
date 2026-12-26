@@ -299,8 +299,8 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 continue;
             }
         }
-        if s.destructive {
-            sql = format!("-- DESTRUCTIVE: {}\n{sql}", flat(s.note.as_deref().unwrap_or("")));
+        if let Some(n) = &s.note {
+            sql = format!("-- {}{}\n{sql}", if s.destructive { "DESTRUCTIVE: " } else { "" }, flat(n));
         }
         if s.transactional { tx.push(sql) } else { outside.push(sql) }
     }

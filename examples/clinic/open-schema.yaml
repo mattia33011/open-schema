@@ -1,2 +1,2 @@
 name: clinic
-dialects: [postgres]
+dialect: postgres

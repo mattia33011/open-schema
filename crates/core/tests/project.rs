@@ -141,23 +141,23 @@ fn config_text_is_kept_when_unchanged() {
     let mut p = Project::open(root).unwrap();
     p.save().unwrap();
     assert_eq!(read(root, "open-schema.yaml"), text);
-    p.config.dialects.push("mysql".into());
+    p.config.manage_grants = true;
     p.save().unwrap();
     let new = read(root, "open-schema.yaml");
-    assert!(new.contains("mysql") && new.contains("no-comment"), "{new}");
+    assert!(new.contains("manage_grants") && new.contains("no-comment"), "{new}");
 }
 
 #[test]
-fn dialect_override_files_are_left_alone() {
+fn files_named_after_a_dialect_are_read_like_any_other() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     Project::create(root, "shop").unwrap();
-    let mysql = "CREATE VIEW v AS SELECT `x` FROM t";
-    write(root, "schema/public/views/v.mysql.sql", mysql);
-    let mut p = Project::open(root).unwrap();
+    let sql = "CREATE TABLE public.orders (id integer);\n";
+    write(root, "schema/public/orders.mysql.sql", sql);
+    let p = Project::open(root).unwrap();
     assert!(p.issues.is_empty(), "{:?}", p.issues);
-    p.save().unwrap();
-    assert_eq!(read(root, "schema/public/views/v.mysql.sql"), mysql);
+    assert_eq!(p.schema.tables.keys().map(|q| q.to_string()).collect::<Vec<_>>(), ["public.orders"]);
+    assert_eq!(read(root, "schema/public/orders.mysql.sql"), sql, "opening changes nothing");
 }
 
 #[test]

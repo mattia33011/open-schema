@@ -5,6 +5,7 @@ pub mod diagram;
 pub mod layout;
 pub(crate) mod moves;
 
+use crate::dialect::Dialect;
 use crate::model::*;
 use crate::sql::{assemble, parse_file};
 pub use config::Config;
@@ -15,10 +16,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const CONFIG_FILE: &str = "open-schema.yaml";
-
-/// Files `<name>.<dialect>.sql` are dialect overrides (milestone 6): never parsed as Postgres, never
-/// rewritten or deleted.
-const DIALECTS: &[&str] = &["mysql", "mariadb"];
 
 #[derive(Clone, Debug)]
 pub struct Project {
@@ -72,11 +69,6 @@ fn walk(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
     Ok(())
 }
 
-fn is_dialect_override(path: &str) -> bool {
-    let stem = path.trim_end_matches(".sql");
-    DIALECTS.iter().any(|d| stem.ends_with(&format!(".{d}")))
-}
-
 fn issue(severity: Severity, code: &str, message: String, file: &str) -> Issue {
     Issue { severity, code: code.into(), message, file: Some(file.into()), line: None, object: None, fix: None }
 }
@@ -108,11 +100,13 @@ impl Project {
         let mut parsed = vec![];
         for p in sql_files {
             let path = rel(&root, &p);
-            if is_dialect_override(&path) {
-                continue;
-            }
             let Some(text) = read_text(&p, &path, &mut issues, &mut invalid_files) else { continue };
-            match parse_file(&text) {
+            // Only PostgreSQL has a reader: files in another dialect are never read as PostgreSQL.
+            let read = match config.dialect {
+                Dialect::Postgres => parse_file(&text).map_err(|e| e.to_string()),
+                d => Err(crate::tr!("il dialetto {d} non è ancora letto", "dialect {d} is not read yet")),
+            };
+            match read {
                 Ok((stmts, iss)) => {
                     if !stmts.is_empty() {
                         owned.insert(path.clone());
