@@ -162,14 +162,14 @@ describe('outcome', () => {
     expect(STATUS_LABEL().RolledBack).toContain('rollback');
   });
   it('summarises a success', () => {
-    const o: Outcome = { steps: [so('Ok'), so('Ok', ['n1', 'n2'])], ok: true, ms: 1840 };
+    const o: Outcome = { steps: [so('Ok'), so('Ok', ['n1', 'n2'])], ok: true, ms: 1840, warning: null };
     expect(outcomeSummary(o, true)).toBe('2 istruzioni eseguite in 1,84 s · 2 avvisi · transazione confermata');
-    expect(outcomeSummary({ steps: [so('Ok', ['n'])], ok: true, ms: 5 }, false)).toBe('1 istruzione eseguita in 5 ms · 1 avviso');
-    expect(outcomeSummary({ steps: [], ok: true, ms: 5 }, false)).toBe('0 istruzioni eseguite in 5 ms');
+    expect(outcomeSummary({ steps: [so('Ok', ['n'])], ok: true, ms: 5, warning: null }, false)).toBe('1 istruzione eseguita in 5 ms · 1 avviso');
+    expect(outcomeSummary({ steps: [], ok: true, ms: 5, warning: null }, false)).toBe('0 istruzioni eseguite in 5 ms');
   });
   it('summarises a failure', () => {
-    expect(outcomeSummary({ steps: [so('RolledBack'), so('Failed'), so('Skipped')], ok: false, ms: 3 }, true)).toBe('Esecuzione interrotta: 0 eseguite, 1 fallita, 1 non eseguite · modifiche annullate (rollback)');
-    expect(outcomeSummary({ steps: [so('Ok'), so('Failed')], ok: false, ms: 3 }, false)).toBe('Esecuzione interrotta: 1 eseguite, 1 fallita, 0 non eseguite');
+    expect(outcomeSummary({ steps: [so('RolledBack'), so('Failed'), so('Skipped')], ok: false, ms: 3, warning: null }, true)).toBe('Esecuzione interrotta: 0 eseguite, 1 fallita, 1 non eseguite · modifiche annullate (rollback)');
+    expect(outcomeSummary({ steps: [so('Ok'), so('Failed')], ok: false, ms: 3, warning: null }, false)).toBe('Esecuzione interrotta: 1 eseguite, 1 fallita, 0 non eseguite');
   });
 });
 

@@ -203,6 +203,7 @@
  "The area name cannot be empty": "El nombre del área no puede estar vacío",
  "The area {} already exists": "El área {} ya existe",
  "The branch has no remote branch to pull from": "La rama no tiene una rama remota de la que hacer pull",
+ "The changes are in the database, but the baseline was not updated: {e}": "Los cambios están en la base de datos, pero la baseline no se ha actualizado: {e}",
  "The column is created again: its current values are lost": "La columna se crea de nuevo: se pierden sus valores actuales",
  "The column {column} is used by a generated column: delete that one first": "La columna {column} la usa una columna generada: elimina primero esa",
  "The column {new_name} already exists": "La columna {new_name} ya existe",

@@ -39,6 +39,8 @@ export interface E2EState {
   steps?: Step[];
   /** Id of the step that fails when Applica runs (the others before it succeed). */
   failAt?: string;
+  /** Something that fails after Applica has changed the database. */
+  applyWarning?: string;
   /** Git as the window sees it; absent = Git not installed. Outcomes are consumed in order. */
   git?: { info: GitInfo; pulls?: PullOutcome[]; pushes?: PushOutcome[]; draft?: CommitDraft; refs?: RefInfo[]; diff?: ReviewItem[] };
 }
@@ -249,7 +251,7 @@ export function installMock() {
         const failed = planned.steps.findIndex((x) => x.item === state.failAt);
         const steps = planned.steps.map((x, i) => ({ sql: x.sql, item: x.item, ms: 3 + i, rows: i === 0 ? 12408 : null, notices: i === 0 ? ['NOTICE: tabella riscritta'] : [],
           status: failed < 0 ? 'Ok' as const : i < failed ? 'RolledBack' as const : i === failed ? 'Failed' as const : 'Skipped' as const, error: i === failed ? 'ERRORE: valore troppo lungo' : null }));
-        return { outcome: { steps, ok: failed < 0, ms: 1840 }, log: 'log dell’esecuzione' } satisfies ApplyView;
+        return { outcome: { steps, ok: failed < 0, ms: 1840, warning: state.applyWarning ?? null }, log: 'log dell’esecuzione' } satisfies ApplyView;
       }
       case 'save_text': return `/tmp/${(args as { name: string }).name}`;
       default: throw `comando non simulato: ${cmd}`;

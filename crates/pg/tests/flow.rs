@@ -14,7 +14,7 @@ use open_schema_core::ops::{ColumnUpdate, Edit, ModelOp};
 use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
-use open_schema_pg::apply::Outcome;
+use open_schema_pg::apply::{Outcome, Status};
 #[cfg(unix)]
 use open_schema_pg::connect::test as test_connection;
 use open_schema_pg::connect::Conn;
@@ -87,8 +87,9 @@ async fn dev_test_prod_with_rename() {
     let Some(pg) = Pg::start(None) else { return };
     let s = Setup::new(&pg, &["dev", "test", "prod"], |_| {});
     for env in ["dev", "test", "prod"] {
-        let (p, _) = align(&s, env).await;
+        let (p, o) = align(&s, env).await;
         assert!(!p.steps.is_empty());
+        assert_eq!(o.warning, None);
         pg.psql(env, "INSERT INTO public.\"user\" (email, full_name, tags) VALUES ('ada@example.com', 'Ada', '{vip}'), ('bob@example.com', 'Bob', '{}')").unwrap();
         assert_clean(&s, env).await;
         assert!(s.root().join(format!(".open-schema/baseline/{env}/meta.yaml")).is_file());
@@ -142,6 +143,20 @@ async fn the_baseline_of_another_database_is_not_used() {
     assert!(compare(&s, "dev").await.1.cmp.first);
     point_at("dev");
     assert_clean(&s, "dev").await;
+}
+
+/// The baseline cannot be saved after the commit: the outcome is still there, with a warning (#31).
+#[tokio::test]
+async fn an_error_after_the_commit_keeps_the_outcome() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    // A file sits where the folder should be; in real life a full disk, or missing permissions.
+    std::fs::create_dir_all(s.root().join(".open-schema")).unwrap();
+    std::fs::write(s.root().join(".open-schema/baseline"), "").unwrap();
+    let (_, o) = align(&s, "dev").await;
+    assert!(o.steps.iter().all(|x| x.status == Status::Ok), "{o:?}");
+    assert!(o.warning.as_ref().is_some_and(|w| w.contains("the baseline was not updated")), "{:?}", o.warning);
+    assert_ne!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
 }
 
 #[tokio::test]

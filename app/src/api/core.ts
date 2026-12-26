@@ -32,7 +32,8 @@ export interface CloneScan { project: string | null; dbs: string[]; projects: st
 export interface PlanView { token: number; plan: Plan; script: string; database: string; protected: boolean; read_only: boolean }
 export type Status = 'Ok' | 'Failed' | 'Skipped' | 'RolledBack';
 export interface StepOutcome { sql: string; item: string | null; status: Status; ms: number; rows: number | null; error: string | null; notices: string[] }
-export interface Outcome { steps: StepOutcome[]; ok: boolean; ms: number }
+/** `warning`: what failed after the database had already changed. */
+export interface Outcome { steps: StepOutcome[]; ok: boolean; ms: number; warning: string | null }
 export interface ApplyView { outcome: Outcome; log: string }
 /** src-tauri/src/update.rs (not generated). */
 export interface UpdateInfo { version: string; /** What is new, by language code. */ notes: Record<string, string> }

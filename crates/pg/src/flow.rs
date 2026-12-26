@@ -183,7 +183,7 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
 }
 
 /// Runs a plan after checking the database did not change since the compare, then reads the
-/// database back and updates the baseline for the items fully applied.
+/// database back and updates the baseline for the items fully applied. `Err` means nothing was run.
 pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
     let grants = project.config.manage_grants && !c.target.ds.ignore_grants;
     // The guard runs first, before anything touches the database.
@@ -192,14 +192,22 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
     if now != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
-    let out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
+    let mut out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
     let ids = apply::applied_items(&out);
-    if !ids.is_empty() {
-        let (after, _) = introspect(conn, &c.target.ds, grants).await?;
-        let co = options(project, &c.target)?;
-        let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
-        let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
-        baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })?;
+    // The database has changed: from here on a failure is a warning, never the loss of the outcome.
+    if !ids.is_empty()
+        && let Err(e) = baseline_after_apply(conn, project, c, &ids, grants).await
+    {
+        out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
     Ok(out)
+}
+
+/// Reads the database back and stores the baseline of the applied items.
+async fn baseline_after_apply(conn: &mut Conn, project: &Project, c: &Compared, ids: &[String], grants: bool) -> Result<(), String> {
+    let (after, _) = introspect(conn, &c.target.ds, grants).await?;
+    let co = options(project, &c.target)?;
+    let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
+    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
+    baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }
