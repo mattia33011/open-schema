@@ -18,7 +18,8 @@ pub enum TermEvent {
 
 struct Tab {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// Behind a lock of its own: a write waits while the program does not read, and only its tab waits.
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
 }
 
@@ -100,6 +101,42 @@ fn kill_tree(child: &mut Box<dyn Child + Send + Sync>) {
     let _ = child.wait();
 }
 
+/// Kills the tab's processes and ends a write that was still waiting for them.
+fn end_tab(mut tab: Tab) {
+    kill_tree(&mut tab.child);
+    // Linux does not wake a write on the PTY when the program that was not reading ends. Discarding
+    // the input it left does: the write goes on, and then nothing has the PTY open to block it again.
+    #[cfg(target_os = "linux")]
+    for _ in 0..100 {
+        // A free lock means that no write is running.
+        if !matches!(tab.writer.try_lock(), Err(std::sync::TryLockError::WouldBlock)) {
+            break;
+        }
+        if let Some(fd) = tab.master.as_raw_fd() {
+            discard_input(fd);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn discard_input(master: std::os::fd::RawFd) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+    let mut name = [0u8; 64];
+    // SAFETY: the buffer and its length go together.
+    if unsafe { libc::ptsname_r(master, name.as_mut_ptr().cast(), name.len()) } != 0 {
+        return;
+    }
+    let len = name.iter().position(|b| *b == 0).unwrap_or(0);
+    let path = std::ffi::OsStr::from_bytes(&name[..len]);
+    let Ok(pty) = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY).open(path) else { return };
+    // SAFETY: a plain call on a descriptor that is open until the end of this function.
+    unsafe {
+        libc::tcflush(pty.as_raw_fd(), libc::TCIFLUSH);
+    }
+}
+
 impl Terminals {
     /// Starts a shell in `cwd` with the extra variables `env`; `on_event` gets its output and its end.
     pub fn open(&self, cwd: &Path, cols: u16, rows: u16, env: &[(&str, String)], on_event: impl Fn(TermEvent) + Send + 'static) -> Result<u32, String> {
@@ -120,7 +157,7 @@ impl Terminals {
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        self.tabs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Tab { master: pair.master, writer, child });
+        self.tabs.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Tab { master: pair.master, writer: Arc::new(Mutex::new(writer)), child });
         let tabs = self.tabs.clone();
         std::thread::spawn(move || {
             let (mut buf, mut pending) = ([0u8; 16 * 1024], vec![]);
@@ -137,8 +174,8 @@ impl Terminals {
             }
             // Taken out first: the other tabs must not wait on the lock while this one is killed.
             let tab = tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-            if let Some(mut tab) = tab {
-                kill_tree(&mut tab.child);
+            if let Some(tab) = tab {
+                end_tab(tab);
             }
             on_event(TermEvent::Exit);
         });
@@ -151,7 +188,10 @@ impl Terminals {
     }
 
     pub fn write(&self, id: u32, data: &str) -> Result<(), String> {
-        self.with(id, |t| t.writer.write_all(data.as_bytes()).and_then(|_| t.writer.flush()).map_err(|e| e.to_string()))
+        // The lock shared by all tabs is released before writing.
+        let writer = self.with(id, |t| Ok(t.writer.clone()))?;
+        let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
+        writer.write_all(data.as_bytes()).and_then(|_| writer.flush()).map_err(|e| e.to_string())
     }
 
     pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
@@ -160,8 +200,8 @@ impl Terminals {
 
     pub fn close(&self, id: u32) {
         let tab = self.tabs.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-        if let Some(mut tab) = tab {
-            kill_tree(&mut tab.child);
+        if let Some(tab) = tab {
+            end_tab(tab);
         }
     }
 
@@ -272,5 +312,36 @@ mod tests {
         let id2 = t.open(dir.path(), 80, 24, &[], |_| {}).unwrap();
         t.close_all();
         assert!(t.write(id2, "x").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_blocked_paste_does_not_stop_the_other_tabs() {
+        unsafe { std::env::set_var("SHELL", "/bin/sh") };
+        let t = Terminals::default();
+        let dir = tempfile::tempdir().unwrap();
+        let a = t.open(dir.path(), 80, 24, &[], |_| {}).unwrap();
+        let b = t.open(dir.path(), 80, 24, &[], |_| {}).unwrap();
+        // Tab `a` runs a program that does not read its input.
+        t.write(a, "stty raw -echo; sleep 30\r").unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let (done, blocked) = mpsc::channel();
+        let paste = t.clone();
+        std::thread::spawn(move || done.send(paste.write(a, &"x".repeat(200_000))));
+        std::thread::sleep(Duration::from_secs(1));
+        let (tx, rx) = mpsc::channel();
+        let other = t.clone();
+        std::thread::spawn(move || tx.send(other.write(b, "echo hi\r")));
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "tab b is blocked by the paste in tab a");
+        let (tx, rx) = mpsc::channel();
+        let closing = t.clone();
+        std::thread::spawn(move || {
+            closing.close(a);
+            closing.close_all();
+            tx.send(())
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(5)).is_ok(), "closing is blocked by the paste in tab a");
+        // Killing the program ends the write too: no thread stays behind.
+        assert!(blocked.recv_timeout(Duration::from_secs(5)).is_ok(), "the paste is still blocked after the close");
     }
 }
