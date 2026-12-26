@@ -77,6 +77,25 @@ test('no Italian text is left in the English interface', async ({ page }) => {
   }
 });
 
+test('the end of a shell is said in the language of the interface', async ({ page }) => {
+  // Without WebGL the terminal draws its text in the page, where it can be read.
+  await page.addInitScript(() => {
+    const get = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...rest: unknown[]) {
+      return type === 'webgl2' ? null : get.call(this, type as '2d', ...(rest as []));
+    } as typeof get;
+  });
+  await boot(page, { shellExits: true, view: { ...VIEW, review: [] } }); // nothing to review: the panel holds only the terminal
+  await page.getByRole('button', { name: /Open Project/ }).click();
+  await page.locator('.topbar .agent-btn').click();
+  await page.getByRole('menuitem', { name: 'Terminal only' }).click();
+  const screen = page.locator('.term-panel .xterm-rows');
+  await expect(screen).toContainText('mock$');
+  await page.keyboard.type('exit');
+  await page.keyboard.press('Enter');
+  await expect(screen).toContainText('[process ended]');
+});
+
 test('no Italian text is left in the English table inspector and synchronization', async ({ page }) => {
   await boot(page);
   await page.getByRole('button', { name: /Open Project/ }).click();

@@ -350,7 +350,7 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
                                 Some(t),
                                 Some(a),
                                 col_obj(a),
-                                format!("FK {}: {} è {} ma {}.{} è {}", f.name, a.name, a.data_type, f.ref_table, b.name, b.data_type),
+                                crate::tr!("FK {}: {} è {} ma {}.{} è {}", "FK {}: {} is {} but {}.{} is {}", f.name, a.name, a.data_type, f.ref_table, b.name, b.data_type),
                                 Some(b.data_type.clone()),
                             );
                         }

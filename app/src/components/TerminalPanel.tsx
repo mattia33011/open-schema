@@ -67,7 +67,7 @@ function TermView({ launch, analyze, active, focused, onError, onBusy }: { launc
     };
     const started = core.termOpen(term.cols, term.rows, launch, (e) => {
       if (e.kind === 'data') { term.write(e.data); working(); }
-      else { window.clearTimeout(idle); onBusy(false); term.write('\r\n\x1b[2m[processo terminato]\x1b[0m\r\n'); }
+      else { window.clearTimeout(idle); onBusy(false); term.write(`\r\n\x1b[2m${tr('[processo terminato]', '[process ended]')}\x1b[0m\r\n`); }
     }, analyze);
     started.then((n) => { id = n; if (closed) void core.termClose(n); else void flush(); }, (e) => { term.write(`\x1b[31m${errorText(e)}\x1b[0m\r\n`); onError(errorText(e)); });
     const input = term.onData((d) => { quietUntil = Date.now() + 400; pending += d; void flush(); });
