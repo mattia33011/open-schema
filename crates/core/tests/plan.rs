@@ -934,3 +934,44 @@ fn a_schema_the_database_has_is_not_created_again() {
     let v = mig("CREATE SCHEMA nn;", "CREATE TABLE nn.t (id int);");
     assert!(!v.iter().any(|s| s.contains("IF NOT EXISTS nn")), "{v:?}");
 }
+
+#[test]
+fn what_depends_on_a_waiting_change_waits_too() {
+    let k = "CREATE TABLE s.k (m s.m);";
+    let a = format!("CREATE TYPE s.m AS ENUM ('a');\n{k}\nCREATE SEQUENCE s.q;\nCREATE TABLE s.t (id int PRIMARY KEY, x int);\nCREATE TABLE s.old (id int);\nCREATE FUNCTION s.f() RETURNS int LANGUAGE sql AS 'select 1';\nCREATE VIEW s.held AS SELECT t.x, s.f() AS y FROM s.t, s.old;");
+    let b = format!("CREATE TYPE s.m AS ENUM ('a', 'c');\n{k}\nCREATE SEQUENCE s.q OWNED BY s.u.id;\n\
+        CREATE TABLE s.u (id int PRIMARY KEY, m s.m DEFAULT 'c');\n\
+        CREATE TABLE s.t (id int PRIMARY KEY, m s.m DEFAULT 'c', u_id int, CONSTRAINT t_u FOREIGN KEY (u_id) REFERENCES s.u, CONSTRAINT t_m CHECK (m IS NOT NULL));\n\
+        CREATE INDEX t_i ON s.t (m);\nGRANT SELECT ON TABLE s.u TO r;\n\
+        CREATE VIEW s.v AS SELECT * FROM s.t;\nCREATE VIEW s.w AS SELECT x.id FROM s.v x;\n\
+        CREATE VIEW s.held AS SELECT m FROM s.t WHERE m = 'c';");
+    let (steps, ex) = mig_full(&a, &b, &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE s.m ADD VALUE 'c';", "ALTER TABLE s.t ADD COLUMN u_id integer;"], "{ex:#?}");
+    let why = |id: &str| ex.iter().find(|(i, _)| i == id).unwrap_or_else(|| panic!("{id}: {ex:#?}")).1.as_str();
+    assert!(why("table:s.u").contains("'c'"));
+    for (id, on) in [("fk:s.t:t_u", "s.u,"), ("grants:s.u", "s.u,"), ("sequence:s.q", "s.u,"), ("constraint:s.t:t_m", "s.t.m,"), ("index:s.t:t_i", "s.t.m,"), ("view:s.v", "s.t.m,"), ("view:s.w", "s.v,")] {
+        assert!(why(id).starts_with("It depends on") && why(id).contains(on), "{id}: {}", why(id));
+    }
+    // The old view stays, so what it reads stays too: a column, a table and a function.
+    for id in ["column:s.t.x", "table:s.old", "function:s.f"] {
+        assert!(why(id).starts_with("s.held still uses it"), "{id}: {}", why(id));
+    }
+}
+
+#[test]
+fn an_enum_nothing_uses_is_created_again_when_a_change_would_wait() {
+    let a = "CREATE TYPE public.m AS ENUM ('a');";
+    let b = "CREATE TYPE public.m AS ENUM ('a', 'c');\nCREATE TABLE public.u (m public.m DEFAULT 'c');";
+    let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
+    assert!(ex.is_empty(), "{ex:?}");
+    let v = steps_sql(&steps);
+    assert!(pos(&v, "DROP TYPE public.m") < pos(&v, "CREATE TYPE public.m") && pos(&v, "CREATE TYPE public.m") < pos(&v, "CREATE TABLE public.u"), "{v:?}");
+    assert!(find(&steps, "DROP TYPE").destructive);
+    // Nothing would wait: the value is added, nothing is dropped.
+    assert_eq!(mig(a, "CREATE TYPE public.m AS ENUM ('a', 'c');"), ["ALTER TYPE public.m ADD VALUE 'c';"]);
+    // Something may use it by its bare name: it is not dropped.
+    let f = "CREATE FUNCTION public.f(x m) RETURNS int LANGUAGE sql AS 'select 1';";
+    let (steps, ex) = mig_full(&format!("{a}\n{f}"), &format!("{b}\n{f}"), &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE public.m ADD VALUE 'c';"]);
+    assert_eq!(ex.len(), 1, "{ex:?}");
+}

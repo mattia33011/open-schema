@@ -520,3 +520,36 @@ fn old_default_is_dropped_before_the_type_changes() {
     let at = |x: &str| v.find(x).unwrap_or_else(|| panic!("{x}: {v}"));
     assert!(at("DROP DEFAULT") < at("TYPE integer") && at("TYPE integer") < at("SET DEFAULT 1"), "{v}");
 }
+
+#[test]
+fn what_waits_for_an_enum_value_is_named_and_migrated_after_it() {
+    let s = |values: &str, rest: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\nCREATE TABLE public.k (m public.mood);\n{rest}");
+    let rest = "CREATE TABLE public.u (id int PRIMARY KEY, m public.mood DEFAULT 'c');\nCREATE VIEW public.v AS SELECT id FROM public.u;\n";
+    let p = P::new(&s("'a'", ""));
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(&s("'a', 'c'", rest));
+    p.commit();
+    let (c, o, e) = p.mig(&[]);
+    assert_eq!(c, 1, "{o}{e}");
+    assert!(e.contains("table:public.u") && e.contains("view:public.v"), "{o}{e}");
+    // The values first, the rest after.
+    for sql in [s("'a', 'c'", ""), s("'a', 'c'", rest)] {
+        p.sql(&sql);
+        p.commit();
+        let (c, o, e) = p.mig(&[]);
+        assert_eq!(c, 0, "{o}{e}");
+    }
+    // Nothing uses the enum: one migration that creates it again, which is destructive.
+    let t = |values: &str, rest: &str| format!("CREATE TYPE public.mood AS ENUM ({values});\n{rest}");
+    let p = P::new(&t("'a'", ""));
+    let (c, o, e) = p.mig(&["--baseline"]);
+    assert_eq!(c, 0, "{o}{e}");
+    p.sql(&t("'a', 'c'", rest));
+    p.commit();
+    assert_eq!(p.mig(&[]).0, 1);
+    let (c, o, e) = p.mig(&["--allow-destructive"]);
+    assert_eq!(c, 0, "{o}{e}");
+    let v = p.read(&format!("migrations/{}", v_files(&p).last().unwrap()));
+    assert!(v.contains("DROP TYPE public.mood;") && v.contains("CREATE TABLE public.u"), "{v}");
+}

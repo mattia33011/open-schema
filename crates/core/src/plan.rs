@@ -464,8 +464,10 @@ impl Thing {
 struct Refs {
     relations: BTreeSet<QName>,
     columns: BTreeSet<String>,
-    /// `*`, or a foreign key that does not name the columns it references: any column.
-    any_column: bool,
+    /// `*`: any column of them.
+    star: bool,
+    /// Referenced by a foreign key that does not name the columns: any column of these.
+    whole: BTreeSet<QName>,
 }
 
 impl Refs {
@@ -492,7 +494,13 @@ impl Refs {
                             r.columns.insert(column.to_string());
                         }
                     }
-                    r.any_column |= m.contains_key("AStar") || (m.get("pktable").is_some_and(|t| !t.is_null()) && m.get("pk_attrs").and_then(|a| a.as_array()).is_some_and(Vec::is_empty));
+                    r.star |= m.contains_key("AStar");
+                    if let Some(t) = m.get("pktable").filter(|_| m.get("pk_attrs").and_then(|a| a.as_array()).is_some_and(Vec::is_empty))
+                        && let Some(name) = t.get("relname").and_then(|n| n.as_str())
+                    {
+                        let schema = t.get("schemaname").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).unwrap_or("public");
+                        r.whole.insert(QName::new(schema, name));
+                    }
                     for (k, v) in m {
                         if matches!(k.as_str(), "ColumnRef" | "keys" | "including" | "fk_attrs" | "pk_attrs" | "columns") {
                             let mut names = vec![];
@@ -518,7 +526,7 @@ impl Refs {
     fn uses(&self, t: &Thing) -> bool {
         match t {
             Thing::Relation(q) => self.relations.contains(q),
-            Thing::Column(q, c) => self.relations.contains(q) && (self.any_column || self.columns.contains(c)),
+            Thing::Column(q, c) => self.whole.contains(q) || (self.relations.contains(q) && (self.star || self.columns.contains(c))),
             Thing::Function(_) => false,
         }
     }
