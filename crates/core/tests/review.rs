@@ -1309,3 +1309,33 @@ fn accepting_in_one_window_settles_in_the_others() {
     assert!(watcher(&mut b));
     assert_eq!(b.review().len(), 1);
 }
+
+#[test]
+fn rename_that_only_changes_the_case() {
+    // Inside the crate's folder: the system temporary folder may not ignore case where the disk does.
+    let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    Project::create(dir.path(), "t").unwrap();
+    fs::write(dir.path().join("schema/all.sql"), "CREATE TABLE public.\"Users\" (id int PRIMARY KEY);").unwrap();
+    let mut s = Session::with_review(Project::open(dir.path()).unwrap()).unwrap();
+    s.save().unwrap();
+    let accepted = dir.path().join(".open-schema/accepted/schema/public");
+    #[cfg(unix)]
+    let inode = |name: &str| std::os::unix::fs::MetadataExt::ino(&fs::metadata(accepted.join(name)).unwrap());
+    #[cfg(unix)]
+    let before = inode("Users.sql");
+    s.apply(vec![Op::Model(ModelOp::RenameTable { table: QName::new("public", "Users"), new_name: QName::new("public", "users") })], None).unwrap();
+    s.save().unwrap();
+    assert!(s.review().is_empty());
+
+    let names: Vec<String> = fs::read_dir(&accepted).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(names, ["users.sql"]);
+    // The file is renamed, not written and then deleted: that also shows where case matters.
+    #[cfg(unix)]
+    assert_eq!(inode("users.sql"), before);
+
+    // On reopening, as the app does: changes nobody marked become "external".
+    let mut s = Session::with_review(Project::open(dir.path()).unwrap()).unwrap();
+    s.mark_external().unwrap();
+    let items: Vec<_> = s.review().into_iter().map(|i| (i.target, i.change)).collect();
+    assert!(items.is_empty(), "to review, but nobody touched the files: {items:?}");
+}

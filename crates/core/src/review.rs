@@ -1092,7 +1092,7 @@ pub fn assisted_by(current: &State) -> Vec<String> {
 pub mod store {
     use crate::model::Schema;
     use crate::ops::State;
-    use crate::project::{CONFIG_FILE, Config, Project, layout};
+    use crate::project::{CONFIG_FILE, Config, Project, case_renames, layout, rename_file};
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1154,6 +1154,13 @@ pub mod store {
         want.insert(CONFIG_FILE.into(), Config::new("accepted").to_yaml());
         let mut have = vec![];
         files(&dir, &dir, &mut have);
+        have.retain(|p| !want.contains_key(p));
+        // `Users.sql` and `users.sql` are one file where case is ignored: rename it first, so that
+        // removing the old spelling cannot remove what was just written.
+        for (old, new) in case_renames(&dir, &have, &want) {
+            rename_file(&dir, &old, &new)?;
+            have.retain(|p| *p != old);
+        }
         for (path, text) in &want {
             let full = dir.join(path);
             if fs::read_to_string(&full).ok().as_deref() != Some(text) {
@@ -1163,7 +1170,7 @@ pub mod store {
                 fs::write(&full, text).map_err(|e| format!("{path}: {e}"))?;
             }
         }
-        for path in have.iter().filter(|p| !want.contains_key(*p)) {
+        for path in &have {
             fs::remove_file(dir.join(path)).map_err(|e| format!("{path}: {e}"))?;
         }
         Ok(())
