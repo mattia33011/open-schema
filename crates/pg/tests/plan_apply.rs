@@ -822,3 +822,33 @@ fn what_a_waiting_change_still_uses_stays() {
         assert!(left.iter().any(|i| i == waits), "{name}: {left:?}");
     }
 }
+
+#[test]
+fn a_sequence_and_its_owner_come_and_go_together() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = "CREATE TABLE public.t (id int);";
+    let owned = "CREATE SEQUENCE public.s OWNED BY public.t.x;";
+    let x = |d: &str| format!("CREATE TABLE public.t (id int, x int{d});");
+    let next = x(" DEFAULT nextval('public.s'::regclass)");
+    let owner = |db: &str| pg.value(db, "SELECT count(*) FROM pg_depend WHERE objid = 'public.s'::regclass AND deptype = 'a' AND refobjid = 'public.t'::regclass");
+    for (name, old, new) in [("s_table", "", x("")), ("s_default", "", next.clone()), ("s_column", t, x("")), ("s_both", t, next.clone())] {
+        assert!(apply_twice(&pg, name, old, old, &format!("{new} {owned}")).is_empty(), "{name}");
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            assert_eq!(owner(&db), "1", "{db}");
+        }
+    }
+    // The first migration of a Project, and its whole script.
+    let project = sch(&format!("{next} {owned}"));
+    for (db, statements) in [("s_baseline", baseline(&project, "202601010000", "x").into_iter().map(|f| f.sql).collect::<Vec<_>>()), ("s_script", full_script(&project))] {
+        pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
+        pg.psql(db, &format!("BEGIN;\n{}\nCOMMIT;", statements.join("\n"))).unwrap();
+        pg.psql(db, "INSERT INTO public.t (id) VALUES (1);").unwrap();
+        assert_eq!((owner(db), pg.value(db, "SELECT x FROM public.t")), ("1".into(), "1".into()), "{db}");
+    }
+    // Removed: with its table, with its column, and alone. As the database gives it back.
+    let old = format!("CREATE SEQUENCE public.s; {next} ALTER SEQUENCE public.s OWNED BY public.t.x;");
+    for (name, new) in [("s_no_table", ""), ("s_no_column", t), ("s_alone", &*x(""))] {
+        assert!(apply_twice(&pg, name, &old, &old, new).is_empty(), "{name}");
+        assert_eq!(pg.value(name, "SELECT count(*) FROM pg_class WHERE relkind = 'S'"), "0", "{name}");
+    }
+}

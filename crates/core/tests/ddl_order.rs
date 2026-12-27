@@ -57,7 +57,7 @@ fn objects_come_in_dependency_order() {
     order(&["CREATE TABLE b.child", "fk_parent", "fk_self", "fk_external", "ADD PRIMARY KEY (id)", "fk_opaque"]);
     // In a cycle, the first table's FK waits for the second table.
     order(&["CREATE TABLE public.c1", "CREATE TABLE public.c2", "fk_c2_c1", "ADD PRIMARY KEY (id)", "fk_c1_c2"]);
-    order(&["fk_opaque", "CREATE SEQUENCE a.s2", "CREATE VIEW", "CREATE TRIGGER", "GRANT"]);
+    order(&["fk_opaque", "ALTER SEQUENCE a.s2 OWNED BY a.parent.id", "CREATE VIEW", "CREATE TRIGGER", "GRANT"]);
 }
 
 #[test]
