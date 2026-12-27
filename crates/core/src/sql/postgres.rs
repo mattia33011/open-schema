@@ -2,7 +2,7 @@
 
 use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{facts, flyway, grant, pg, plan, rewrite, same, script, write};
+use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, write};
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
@@ -118,8 +118,8 @@ impl Language for Postgres {
         same::normalize_stmt(sql)
     }
 
-    fn comparable_default(&self, c: &Column) -> Option<String> {
-        same::default_text(c)
+    fn comparable_table(&self, t: &Table) -> Table {
+        alike::table(t)
     }
 
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {

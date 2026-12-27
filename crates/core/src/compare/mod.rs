@@ -214,21 +214,27 @@ fn table_text(lang: &dyn Language, t: &Table, owner: bool) -> String {
     lang.write_table(&t)
 }
 
-/// The parts of one table present on both sides.
-fn parts(lang: &dyn Language, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
+/// The parts of one table present on both sides; `s` is the schema it belongs to.
+fn parts(lang: &dyn Language, s: &Schema, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
-    for c in &t.columns {
-        let norm = column_text(lang, &t.name, &Column { default: lang.comparable_default(c), ..c.clone() });
-        m.insert(Part::Column { name: c.name.clone() }, Text { norm, show: column_text(lang, &t.name, c) });
+    let k = lang.comparable_table(t);
+    for (c, k) in t.columns.iter().zip(&k.columns) {
+        m.insert(Part::Column { name: c.name.clone() }, Text { norm: column_text(lang, &t.name, k), show: column_text(lang, &t.name, c) });
     }
-    for c in &t.constraints {
-        m.insert(Part::Constraint { name: c.name.clone() }, Text::same(lang.write_constraint(c)));
+    for (c, k) in t.constraints.iter().zip(&k.constraints) {
+        m.insert(Part::Constraint { name: c.name.clone() }, Text { norm: lang.write_constraint(k), show: lang.write_constraint(c) });
     }
     for f in &t.foreign_keys {
-        m.insert(Part::ForeignKey { name: f.name.clone() }, Text::same(lang.write_foreign_key(&t.name, f)));
+        let mut full = f.clone();
+        // Without columns a foreign key refers to the primary key, and the database names its columns.
+        if full.ref_columns.is_empty() {
+            let keys = s.tables.get(&f.ref_table).into_iter().flat_map(|r| &r.constraints);
+            full.ref_columns = keys.filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).next().unwrap_or_default();
+        }
+        m.insert(Part::ForeignKey { name: f.name.clone() }, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) });
     }
-    for i in &t.indexes {
-        m.insert(Part::Index { name: i.name.clone() }, Text::same(i.definition.clone()));
+    for (i, k) in t.indexes.iter().zip(&k.indexes) {
+        m.insert(Part::Index { name: i.name.clone() }, Text { norm: k.definition.clone(), show: i.definition.clone() });
     }
     if let Some(p) = props_text(lang, t, owner) {
         m.insert(Part::Props, Text::same(p));
@@ -473,7 +479,8 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
         let sides = [&s.p, &s.d, &s.bp, &s.bd].map(|x| x.tables.get(q));
         if sides[0].is_some() && sides[1].is_some() {
             let own = owner(q);
-            let ps = sides.map(|t| t.map(|t| parts(lang, t, own)).unwrap_or_default());
+            let from = [&s.p, &s.d, &s.bp, &s.bd];
+            let ps = [0, 1, 2, 3].map(|i| sides[i].map(|t| parts(lang, from[i], t, own)).unwrap_or_default());
             let keys: BTreeSet<&Part> = ps.iter().flat_map(|m| m.keys()).collect();
             for part in keys {
                 let k = ItemKey::new(q.clone(), part.clone());

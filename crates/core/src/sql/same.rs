@@ -15,7 +15,7 @@ fn expression(sql: &str) -> Option<NodeEnum> {
     t.val.as_ref()?.node.clone()
 }
 
-fn type_of(data_type: &str) -> Option<TypeName> {
+pub(super) fn type_of(data_type: &str) -> Option<TypeName> {
     match expression(&format!("NULL::{data_type}"))? {
         NodeEnum::TypeCast(c) => c.type_name,
         _ => None,
@@ -227,13 +227,14 @@ fn unqualified(sql: &str, parsed: &pg_query::protobuf::ParseResult) -> Option<St
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
+    if let Some(key) = super::alike::object(sql) {
+        return key;
+    }
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
     let canon = |mut r: pg_query::ParseResult| {
         for st in &mut r.protobuf.stmts {
-            match st.stmt.as_mut().and_then(|n| n.node.as_mut()) {
-                Some(NodeEnum::CreateFunctionStmt(f)) => f.replace = false,
-                Some(NodeEnum::ViewStmt(v)) => v.replace = false,
-                _ => {}
+            if let Some(NodeEnum::ViewStmt(v)) = st.stmt.as_mut().and_then(|n| n.node.as_mut()) {
+                v.replace = false;
             }
         }
         r.deparse(pg_query::DeparseOptions::default())
