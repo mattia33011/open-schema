@@ -740,3 +740,58 @@ fn a_function_made_again_takes_its_views_and_triggers_with_it() {
     assert_eq!(out.excluded.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(), ["function:public.f"]);
     assert!(out.steps.is_empty(), "{:?}", out.steps);
 }
+
+/// The changes left between the database `name` and `project`.
+fn left(pg: &Pg, name: &str, project: &str) -> Vec<String> {
+    let ds = pg.datasource("d1", name);
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    compare(&sch(project), &read(pg, name), None, &o).changes.into_iter().map(|c| c.id).collect()
+}
+
+#[test]
+fn a_default_written_without_its_type_is_no_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let table = |m: &str, n: &str| {
+        format!(
+            "CREATE TYPE public.m AS ENUM ('a', 'c'); CREATE SCHEMA x; CREATE TYPE x.\"Odd one\" AS ENUM ('a');
+            CREATE TABLE public.t (m public.m DEFAULT {m}, ms public.m[] DEFAULT '{{a}}', o x.\"Odd one\" DEFAULT 'a', t text DEFAULT 'it''s', v varchar(10) DEFAULT 'c', c char(3) DEFAULT 'c',
+              d date DEFAULT '2020-01-01', j jsonb DEFAULT '{{}}', u uuid DEFAULT '00000000-0000-0000-0000-000000000000', ts text[] DEFAULT '{{}}', n int DEFAULT {n}, b bigint DEFAULT -1, q int DEFAULT '1',
+              p numeric(5,2) DEFAULT -1.5, nothing varchar(5) DEFAULT NULL, s timestamptz DEFAULT now());"
+        )
+    };
+    assert!(apply_twice(&pg, "defaults", "", "", &table("'c'", "-1")).is_empty());
+    // A default that really changes is found, alone.
+    assert_eq!(left(&pg, "defaults", &table("'a'", "-1")), ["column:public.t.m"]);
+    assert_eq!(left(&pg, "defaults", &table("'c'", "1")), ["column:public.t.n"]);
+    let plan = apply_all(&pg, "defaults", &table("'a'", "2"));
+    let sql: Vec<&str> = plan.steps.iter().map(|s| s.sql.as_str()).filter(|s| s.starts_with("ALTER")).collect();
+    assert_eq!(sql, ["ALTER TABLE public.t ALTER COLUMN m SET DEFAULT 'a';", "ALTER TABLE public.t ALTER COLUMN n SET DEFAULT 2;"]);
+    assert!(left(&pg, "defaults", &table("'a'", "2")).is_empty());
+    // An explicit cast that cuts the value is not the same as the value.
+    pg.psql("postgres", "CREATE TABLE public.c (v varchar(10) DEFAULT 'abcdef'::varchar(3));").unwrap();
+    assert_eq!(left(&pg, "postgres", "CREATE TABLE public.c (v varchar(10) DEFAULT 'abcdef');"), ["column:public.c.v"]);
+}
+
+#[test]
+fn a_sequence_written_with_its_owner_is_no_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = "CREATE TABLE public.t (id int, other int);";
+    for (name, options) in [("owned", "OWNED BY public.t.id"), ("implied", "OWNED BY t.id"), ("plain", ""), ("all_options", "AS integer INCREMENT BY -2 MAXVALUE 50 CACHE 3 CYCLE OWNED BY public.t.id"), ("nobody", "OWNED BY NONE")] {
+        let new = format!("{t} CREATE SEQUENCE public.s {options};");
+        assert!(apply_twice(&pg, name, t, t, &new).is_empty(), "{name}");
+    }
+    // An owner that really changes is found: another column, none, and one the database does not have yet.
+    let s = |owner: &str| format!("{t} CREATE SEQUENCE public.s OWNED BY {owner};");
+    let owner = || pg.value("owned", "SELECT coalesce((SELECT a.attname::text FROM pg_depend d JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid WHERE d.objid = 'public.s'::regclass AND d.deptype = 'a'), 'none')");
+    for (to, column) in [("public.t.other", "other"), ("NONE", "none"), ("public.t.id", "id")] {
+        assert_eq!(left(&pg, "owned", &s(to)), ["sequence:public.s"], "{to}");
+        apply_all(&pg, "owned", &s(to));
+        assert_eq!(owner(), column);
+        assert!(left(&pg, "owned", &s(to)).is_empty(), "{to}");
+    }
+    // The Project that does not say who owns it, or says it apart, is as before.
+    assert!(left(&pg, "owned", &format!("{t} CREATE SEQUENCE public.s;")).is_empty());
+    assert!(left(&pg, "owned", &format!("{t} CREATE SEQUENCE public.s; ALTER SEQUENCE public.s OWNED BY public.t.id;")).is_empty());
+    apply_all(&pg, "owned", &format!("{t} CREATE SEQUENCE public.s INCREMENT BY 5;"));
+    assert_eq!(owner(), "id", "a change of the sequence keeps its owner");
+}

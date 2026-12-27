@@ -1092,3 +1092,26 @@ fn a_table_the_baseline_had_in_the_database_is_not_new() {
     let c = run("CREATE TABLE s.a (id int);", "CREATE TABLE s.b (id int);", Some(("CREATE TABLE s.a (id int);", "CREATE TABLE s.a (id int);\nCREATE TABLE s.b (id int);")), &o);
     assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
 }
+
+#[test]
+fn a_default_or_a_sequence_written_in_two_ways() {
+    let ds = ds("");
+    let o = opts(&ds);
+    let t = |d: &str| format!("CREATE TABLE s.t (id int, a text DEFAULT {d});");
+    let short = |more: &str| format!("{} CREATE SEQUENCE s.q {more} OWNED BY s.t.id;", t("'x'"));
+    let full = |d: &str, by: i32, owner: &str| format!("{} CREATE SEQUENCE s.q AS bigint INCREMENT BY {by} MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1; ALTER SEQUENCE s.q OWNED BY {owner};", t(d));
+    let db = full("'x'::text", 1, "s.t.id");
+    assert!(run(&short(""), &db, None, &o).changes.is_empty());
+    // Both sides are shown as they are, the owner included.
+    let c = run(&short(""), &full("'y'::text", 1, "s.t.a"), None, &o);
+    assert_eq!(ids(&c), ["column:s.t.a", "sequence:s.q"]);
+    assert!(get(&c, "column:s.t.a").db.as_ref().unwrap().contains("'y'::text"));
+    assert!(get(&c, "sequence:s.q").db.as_ref().unwrap().ends_with("ALTER SEQUENCE s.q OWNED BY s.t.a;"));
+    // With a baseline, each side against its own.
+    let old = short("");
+    assert_eq!(side(&run(&short("INCREMENT BY 5"), &db, Some((&old, &db)), &o), "sequence:s.q"), Side::Project);
+    assert_eq!(side(&run(&old, &full("'x'::text", 1, "s.t.a"), Some((&old, &db)), &o), "sequence:s.q"), Side::Db);
+    // One written before the owner was compared does not have it.
+    let without = db.replace("ALTER SEQUENCE s.q OWNED BY s.t.id;", "");
+    assert_eq!(side(&run(&short("INCREMENT BY 5"), &db, Some((&old, &without)), &o), "sequence:s.q"), Side::Project);
+}

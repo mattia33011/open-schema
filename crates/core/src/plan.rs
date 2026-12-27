@@ -5,6 +5,7 @@
 //! Every identifier goes through `quote_ident`/`quote_qname` and every string through `literal`;
 //! expressions and index definitions come from the model, i.e. already deparsed by pg_query.
 
+use crate::compare::same::{default_text, sequence, sequence_owners, Sequence};
 use crate::compare::sync::{get_part, set_part, PartValue};
 use crate::compare::{grants, rename_column_in, rename_table_in, normalize_stmt, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
 use crate::datasource::{role_from_db, role_to_db};
@@ -203,7 +204,7 @@ struct Returned {
 }
 
 /// A type as written in a signature: modifiers do not count, `public` is implied.
-fn signature_type(t: &TypeName) -> Option<String> {
+pub(crate) fn signature_type(t: &TypeName) -> Option<String> {
     if t.pct_type {
         return None; // the server prints the type it resolved to: nothing to compare with
     }
@@ -290,12 +291,12 @@ fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> 
 }
 
 /// The single `CREATE` statement of a type or a sequence.
-fn created(stmts: &[&Opaque]) -> Option<NodeEnum> {
+pub(crate) fn created(stmts: &[&Opaque]) -> Option<NodeEnum> {
     let [o] = stmts else { return None };
     pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node
 }
 
-fn text_of(n: &Node) -> Option<&str> {
+pub(crate) fn text_of(n: &Node) -> Option<&str> {
     match &n.node {
         Some(NodeEnum::String(s)) => Some(&s.sval),
         _ => None,
@@ -335,70 +336,9 @@ fn add_values(q: &QName, old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<(String
     Some(out)
 }
 
-/// What a `CREATE SEQUENCE` states, with the defaults written out.
-struct Sequence {
-    persistence: String,
-    data_type: String,
-    increment: i128,
-    min: i128,
-    max: i128,
-    start: i128,
-    cache: i128,
-    cycle: bool,
-    owned_by: Option<String>,
-    /// `MINVALUE` and `MAXVALUE` written, not the default ones.
-    bounded: (bool, bool),
-}
-
-fn sequence(stmts: &[&Opaque]) -> Option<Sequence> {
-    let NodeEnum::CreateSeqStmt(s) = created(stmts)? else { return None };
-    let (mut data_type, mut increment, mut min, mut max, mut start, mut cache, mut cycle, mut owned_by) = ("int8".to_string(), 1, None, None, None, 1, false, None);
-    let number = |n: Option<&NodeEnum>| match n {
-        Some(NodeEnum::Integer(i)) => Some(i128::from(i.ival)),
-        Some(NodeEnum::Float(f)) => f.fval.parse().ok(),
-        _ => None,
-    };
-    for o in &s.options {
-        let Some(NodeEnum::DefElem(d)) = &o.node else { return None };
-        let arg = d.arg.as_ref().and_then(|a| a.node.as_ref());
-        match d.defname.as_str() {
-            "as" => match arg {
-                Some(NodeEnum::TypeName(t)) => data_type = signature_type(t)?,
-                _ => return None,
-            },
-            "increment" => increment = number(arg)?,
-            "minvalue" => min = number(arg),
-            "maxvalue" => max = number(arg),
-            "start" => start = Some(number(arg)?),
-            "cache" => cache = number(arg)?,
-            "cycle" => cycle = matches!(arg, Some(NodeEnum::Boolean(b)) if b.boolval),
-            "owned_by" => match arg {
-                Some(NodeEnum::List(l)) => {
-                    let names = l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?;
-                    owned_by = (names != ["none"]).then(|| names.iter().map(|n| quote_ident(n)).collect::<Vec<_>>().join("."));
-                }
-                _ => return None,
-            },
-            _ => return None,
-        }
-    }
-    let (low, high) = match data_type.as_str() {
-        "int2" => (i128::from(i16::MIN), i128::from(i16::MAX)),
-        "int4" => (i128::from(i32::MIN), i128::from(i32::MAX)),
-        _ => (i128::from(i64::MIN), i128::from(i64::MAX)),
-    };
-    let up = increment > 0;
-    let (dmin, dmax) = if up { (1, high) } else { (low, -1) };
-    let bounded = (min.is_some_and(|x| x != dmin), max.is_some_and(|x| x != dmax));
-    let (min, max) = (min.unwrap_or(dmin), max.unwrap_or(dmax));
-    let persistence = s.sequence.map(|r| r.relpersistence).unwrap_or_default();
-    Some(Sequence { persistence, data_type, increment, min, max, start: start.unwrap_or(if up { min } else { max }), cache, cycle, owned_by, bounded })
-}
-
 /// The options of the `ALTER SEQUENCE` from one sequence to another: the current value stays.
 /// `None` when it cannot be altered.
-fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
-    let (a, b) = (sequence(old)?, sequence(new)?);
+fn alter_sequence(a: &Sequence, b: &Sequence) -> Option<Vec<String>> {
     if a.persistence != b.persistence {
         return None;
     }
@@ -439,8 +379,7 @@ fn alter_sequence(old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<String>> {
 
 /// The `ALTER SEQUENCE` for narrower bounds: Postgres refuses it when the current value is outside
 /// them, so then the sequence restarts. `None` when the bounds do not narrow.
-fn restart_outside(q: &QName, old: &[&Opaque], new: &[&Opaque], alter: &str) -> Option<Step> {
-    let (a, b) = (sequence(old)?, sequence(new)?);
+fn restart_outside(q: &QName, a: &Sequence, b: &Sequence, alter: &str) -> Option<Step> {
     if b.min <= a.min && b.max >= a.max {
         return None;
     }
@@ -1121,6 +1060,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         stale.extend(more);
     }
     let changed = |kq: &(String, QName)| stale.contains(kq);
+    let owners = (sequence_owners(&cur), sequence_owners(to));
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
@@ -1136,13 +1076,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         if let Some(new) = gb.get(kq).filter(|_| kq.0 == "sequence" || kq.0 == "type") {
             let k = key(&kq.1, Part::Object { object: kq.0.clone() });
             if kq.0 == "sequence" {
-                if let Some(options) = alter_sequence(stmts, new) {
+                let both = sequence(stmts, owners.0.get(&kq.1)).zip(sequence(new, owners.1.get(&kq.1)));
+                if let Some((a, b, options)) = both.and_then(|(a, b)| alter_sequence(&a, &b).map(|o| (a, b, o))) {
                     // The owning column may be a new one.
                     let owner = options.iter().any(|o| o.starts_with("OWNED BY"));
                     let into = if owner { &mut ph.late_objects } else { &mut ph.early_objects };
                     if !options.is_empty() {
                         let alter = format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" "));
-                        into.push(restart_outside(&kq.1, stmts, new, &alter).unwrap_or_else(|| st(alter, &k)));
+                        into.push(restart_outside(&kq.1, &a, &b, &alter).unwrap_or_else(|| st(alter, &k)));
                     }
                     manual.insert(kq.clone());
                     continue;
@@ -1380,7 +1321,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
             out.push(destructive(s, &crate::tr!("{} → {}: possibile perdita di dati o errore di conversione", "{} → {}: possible data loss or conversion error", a.data_type, b.data_type), impact));
         }
     }
-    if (redefault || a.default != b.default) && b.identity.is_none() && b.generated.is_none() {
+    let same_default = if a.data_type == b.data_type { default_text(a) == default_text(b) } else { a.default == b.default };
+    if (redefault || !same_default) && b.identity.is_none() && b.generated.is_none() {
         match &b.default {
             Some(d) => out.push(st(format!("{pre} SET DEFAULT {d}"), k)),
             None if !redefault => out.push(st(format!("{pre} DROP DEFAULT"), k)),

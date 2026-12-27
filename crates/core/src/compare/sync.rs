@@ -265,6 +265,12 @@ use super::Side;
 
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
     set_part(into, k, get_part(from, k));
+    // The owner of a sequence is stated apart, without a name.
+    if object_kind(k) == Some("sequence") {
+        let its = |o: &Opaque| super::same::owner_statement(o).is_some_and(|(q, _)| q == k.name);
+        into.opaque.retain(|o| !its(o));
+        into.opaque.extend(from.opaque.iter().filter(|o| its(o)).cloned());
+    }
 }
 
 /// Baseline after a Sync. Created from the database the first time (items not imported then show
