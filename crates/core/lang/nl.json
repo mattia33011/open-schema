@@ -281,7 +281,7 @@
  "deleted {d}": "verwijderd {d}",
  "dialect {d} not supported yet: only postgres for now": "dialect {d} nog niet ondersteund: voorlopig alleen postgres",
  "dialect {name} is not supported: the supported ones are {list}": "dialect {name} wordt niet ondersteund: ondersteund zijn {list}",
- "dialect {d} is not read yet": "dialect {d} wordt nog niet gelezen",
+ "dialect {self} is not read yet": "dialect {self} wordt nog niet gelezen",
  "docs needs --out <file.html>": "docs heeft --out <bestand.html> nodig",
  "empty": "leeg",
  "empty CHECK": "lege CHECK",

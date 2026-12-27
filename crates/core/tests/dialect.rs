@@ -88,3 +88,20 @@ fn datasources_connect_to_postgres_only() {
         assert!(e.contains(d), "{e}");
     }
 }
+
+#[test]
+fn a_dialect_declares_what_its_database_can_do() {
+    use open_schema_core::dialect::Source;
+    let c = Dialect::Postgres.capabilities().unwrap();
+    assert!(c.source == Source::Server && c.schemas && c.roles && c.comments && c.transactional_ddl);
+    assert!(c.apply.single_transaction && c.apply.concurrently && c.apply.not_valid);
+    let c = Dialect::Sqlite.capabilities().unwrap();
+    assert!(c.source == Source::File && !c.schemas && !c.roles && !c.comments && c.transactional_ddl);
+    assert!(!c.apply.single_transaction && !c.apply.concurrently && !c.apply.not_valid);
+    assert_eq!(c.objects, ["view", "trigger"]);
+    // Every dialect that is released declares them.
+    for d in Dialect::ALL {
+        assert!(d.capabilities().is_ok() || !d.released(), "{d}");
+    }
+    assert!(Dialect::Mysql.capabilities().unwrap_err().contains("not read yet"));
+}

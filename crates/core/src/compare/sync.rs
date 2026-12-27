@@ -138,12 +138,16 @@ fn with_declared(s: &Schema, cmp: &Comparison) -> Schema {
     s
 }
 
-/// Copies the annotations of `from` (the Project's version) onto `to` (the database's), part by part.
-fn keep_annotations(to: &mut Table, from: &Table) {
+/// Copies what only the Project has from its version of a table (`from`) onto the database's (`to`),
+/// part by part: annotations, and comments where the database has none (`comments` false).
+fn keep_table(to: &mut Table, from: &Table, comments: bool) {
     to.annotations = from.annotations.clone();
+    if !comments {
+        to.comment = from.comment.clone();
+    }
     for c in &mut to.columns {
         if let Some(x) = from.columns.iter().find(|x| x.name == c.name) {
-            c.annotations = x.annotations.clone();
+            keep_column(c, x, comments);
         }
     }
     for c in &mut to.constraints {
@@ -163,11 +167,39 @@ fn keep_annotations(to: &mut Table, from: &Table) {
     }
 }
 
+fn keep_column(to: &mut Column, from: &Column, comments: bool) {
+    to.annotations = from.annotations.clone();
+    if !comments {
+        to.comment = from.comment.clone();
+    }
+}
+
+/// As [`keep_table`], for one part of a table.
+fn keep_part(to: &mut PartValue, from: PartValue, comments: bool) {
+    match (to, from) {
+        (PartValue::Column(a), PartValue::Column(b)) => keep_column(a, &b, comments),
+        (PartValue::Constraint(a), PartValue::Constraint(b)) => a.annotations = b.annotations,
+        (PartValue::ForeignKey(a), PartValue::ForeignKey(b)) => a.annotations = b.annotations,
+        (PartValue::Index(a), PartValue::Index(b)) => a.annotations = b.annotations,
+        (PartValue::Props { owner, comment, .. }, PartValue::Props { owner: mine, comment: kept, .. }) => {
+            // An owner the Project does not manage stays unmanaged.
+            if mine.is_none() {
+                *owner = None;
+            }
+            if !comments {
+                *comment = kept;
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The operations that import the chosen database items into the Project, for one undoable
 /// `Session::apply`. `project` is the Project as loaded (annotations kept); `db` the prepared
 /// database side the comparison used.
 pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice) -> Result<Vec<ModelOp>, String> {
     let lang = db.dialect.language()?;
+    let comments = db.dialect.capabilities()?.comments;
     let db = &with_declared(db, cmp);
     let mut ops = vec![];
     let mut tables: BTreeMap<QName, Option<Table>> = BTreeMap::new();
@@ -224,7 +256,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
             Part::Table => {
                 let mut t = db.tables.get(&ch.key.name).cloned();
                 if let (Some(t), Some(p)) = (t.as_mut(), work.tables.get(&ch.key.name)) {
-                    keep_annotations(t, p);
+                    keep_table(t, p, comments);
                 }
                 set_part(&mut work, &ch.key, t.clone().map(PartValue::Table));
                 tables.insert(ch.key.name.clone(), t);
@@ -234,16 +266,10 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
                     return Err(crate::tr!("{}: importa anche la tabella {} (o il suo rename)", "{}: also import the table {} (or its rename)", ch.id, ch.key.name));
                 }
                 let mut v = get_part(db, &ch.key);
-                // The Project's annotations stay on the part it already had.
+                // What only the Project has stays on the part it already had.
                 let mine = get_part(&work, &ch.key);
-                match (&mut v, mine) {
-                    (Some(PartValue::Column(a)), Some(PartValue::Column(b))) => a.annotations = b.annotations,
-                    (Some(PartValue::Constraint(a)), Some(PartValue::Constraint(b))) => a.annotations = b.annotations,
-                    (Some(PartValue::ForeignKey(a)), Some(PartValue::ForeignKey(b))) => a.annotations = b.annotations,
-                    (Some(PartValue::Index(a)), Some(PartValue::Index(b))) => a.annotations = b.annotations,
-                    // An owner the Project does not manage stays unmanaged.
-                    (Some(PartValue::Props { owner, .. }), Some(PartValue::Props { owner: mine, .. })) if mine.is_none() => *owner = None,
-                    _ => {}
+                if let (Some(v), Some(mine)) = (&mut v, mine) {
+                    keep_part(v, mine, comments);
                 }
                 set_part(&mut work, &ch.key, v);
                 tables.insert(ch.key.name.clone(), work.tables.get(&ch.key.name).cloned());
@@ -338,4 +364,34 @@ pub fn base_after_apply(base: Option<Baseline>, project: &Schema, db_after: &Sch
         }
     }
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(comment: &str) -> Table {
+        let sql = format!("CREATE TABLE main.t (id int);\nCOMMENT ON TABLE main.t IS '{comment}';\nCOMMENT ON COLUMN main.t.id IS '{comment}';");
+        crate::sql::Language::read(&crate::sql::postgres::Postgres, "t.sql", &sql).unwrap().0.tables.into_values().next().unwrap()
+    }
+
+    #[test]
+    fn comments_of_the_project_stay_where_the_database_has_none() {
+        let (mine, key) = (table("mine"), |part| ItemKey::new(QName::new("main", "t"), part));
+        for (comments, kept) in [(false, "mine"), (true, "other")] {
+            let mut t = table("other");
+            keep_table(&mut t, &mine, comments);
+            assert_eq!((t.comment.as_deref(), t.columns[0].comment.as_deref()), (Some(kept), Some(kept)));
+
+            let side = |t: Table| Schema { tables: [(t.name.clone(), t)].into(), ..Schema::default() };
+            let (project, mut db) = (side(mine.clone()), side(table("other")));
+            for k in [key(Part::Props), key(Part::Column { name: "id".into() })] {
+                let mut v = get_part(&db, &k).unwrap();
+                keep_part(&mut v, get_part(&project, &k).unwrap(), comments);
+                set_part(&mut db, &k, Some(v));
+            }
+            let t = &db.tables[&mine.name];
+            assert_eq!((t.comment.as_deref(), t.columns[0].comment.as_deref()), (Some(kept), Some(kept)));
+        }
+    }
 }

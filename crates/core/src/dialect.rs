@@ -42,6 +42,73 @@ impl Dialect {
     }
 }
 
+/// Where the database of a datasource is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Server,
+    File,
+}
+
+/// What the user can choose when applying a plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ApplyChoices {
+    /// Whether everything runs in one transaction; without the choice it always does.
+    pub single_transaction: bool,
+    /// Indexes built while the table is in use.
+    pub concurrently: bool,
+    /// Checks and foreign keys verified after they are added.
+    pub not_valid: bool,
+}
+
+/// What a database can do, where shared code or the interface depends on it: to show or hide
+/// something, warn, or choose a path. How something is done stays inside the dialect and the driver.
+/// It is the same for every version, and known without a connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    pub source: Source,
+    pub schemas: bool,
+    /// Owners, roles and grants.
+    pub roles: bool,
+    /// Whether the database keeps the comments; without it only the Project has them.
+    pub comments: bool,
+    /// Whether a transaction rolls back changes to the schema too.
+    pub transactional_ddl: bool,
+    pub apply: ApplyChoices,
+    /// Kinds of object, as [`crate::model::Opaque::kind`] names them; every database has tables.
+    pub objects: &'static [&'static str],
+}
+
+impl Dialect {
+    /// The error says that this version does not know the dialect yet.
+    pub fn capabilities(self) -> Result<Capabilities, String> {
+        match self {
+            Self::Postgres => Ok(Capabilities {
+                source: Source::Server,
+                schemas: true,
+                roles: true,
+                comments: true,
+                transactional_ddl: true,
+                apply: ApplyChoices { single_transaction: true, concurrently: true, not_valid: true },
+                objects: &["extension", "schema", "type", "sequence", "function", "view", "trigger"],
+            }),
+            Self::Sqlite => Ok(Capabilities {
+                source: Source::File,
+                schemas: false,
+                roles: false,
+                comments: false,
+                transactional_ddl: true,
+                apply: ApplyChoices { single_transaction: false, concurrently: false, not_valid: false },
+                objects: &["view", "trigger"],
+            }),
+            Self::Mysql | Self::Mariadb | Self::Mssql => Err(self.not_read()),
+        }
+    }
+
+    pub(crate) fn not_read(self) -> String {
+        crate::tr!("il dialetto {self} non è ancora letto", "dialect {self} is not read yet")
+    }
+}
+
 impl fmt::Display for Dialect {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

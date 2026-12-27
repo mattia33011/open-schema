@@ -281,7 +281,7 @@
  "deleted {d}": "supprimé {d}",
  "dialect {d} not supported yet: only postgres for now": "dialecte {d} pas encore pris en charge : seulement postgres pour l’instant",
  "dialect {name} is not supported: the supported ones are {list}": "le dialecte {name} n’est pas pris en charge : les dialectes pris en charge sont {list}",
- "dialect {d} is not read yet": "le dialecte {d} n’est pas encore lu",
+ "dialect {self} is not read yet": "le dialecte {self} n’est pas encore lu",
  "docs needs --out <file.html>": "docs nécessite --out <fichier.html>",
  "empty": "vide",
  "empty CHECK": "CHECK vide",
