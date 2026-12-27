@@ -1068,30 +1068,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         ph.drop_tables.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
 
-    // GRANTs, only for objects whose GRANTs the target states.
     let (ga, gb) = (groups(&cur), groups(to));
     let rebuilt = views_reading(&retyped_columns(&cur, to, renames), &ga);
-    for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
-        let want = grants::privileges(stmts);
-        // A view created again for a column has none of its privileges yet.
-        let had = ga.get(&(kind.clone(), q.clone())).filter(|_| !rebuilt.contains(&("view".to_string(), q.clone())));
-        let have = grants::privileges(had.map(Vec::as_slice).unwrap_or(&[]));
-        let k = key(q, Part::Grants);
-        let qq = quote_qname(q);
-        let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
-        let roles_all: BTreeSet<&String> = want.keys().chain(have.keys()).collect();
-        for r in roles_all {
-            let (w, h) = (want.get(r).cloned().unwrap_or_default(), have.get(r).cloned().unwrap_or_default());
-            let add: Vec<String> = w.difference(&h).cloned().collect();
-            let del: Vec<String> = h.difference(&w).cloned().collect();
-            if !add.is_empty() {
-                ph.props.push(st(format!("GRANT {} ON TABLE {qq} TO {}", add.join(", "), who(r)), &k));
-            }
-            if !del.is_empty() {
-                ph.props.push(destructive(st(format!("REVOKE {} ON TABLE {qq} FROM {}", del.join(", "), who(r)), &k), crate::lang::pick("Toglie permessi", "Removes permissions"), None));
-            }
-        }
-    }
 
     // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
@@ -1171,6 +1149,30 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
     }
     let dropped: BTreeSet<(String, QName)> = drops.iter().map(|(kq, _)| kq.clone()).collect();
+    // These views are dropped and created again: what goes with them has to be created again too.
+    let again: BTreeSet<QName> = dropped.iter().filter(|kq| kq.0 == "view" && gb.contains_key(*kq)).map(|(_, q)| q.clone()).collect();
+    // GRANTs, only for objects whose GRANTs the target states.
+    for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
+        let want = grants::privileges(stmts);
+        let have = grants::privileges(ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
+        let k = key(q, Part::Grants);
+        let qq = quote_qname(q);
+        let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
+        let roles_all: BTreeSet<&String> = want.keys().chain(have.keys()).collect();
+        for r in roles_all {
+            let (w, h) = (want.get(r).cloned().unwrap_or_default(), have.get(r).cloned().unwrap_or_default());
+            // A view created again has none of its privileges yet. It may also wait and stay as it
+            // is: what the Project removes is revoked from what the database has.
+            let add: Vec<String> = if again.contains(q) { w.iter().cloned().collect() } else { w.difference(&h).cloned().collect() };
+            let del: Vec<String> = h.difference(&w).cloned().collect();
+            if !add.is_empty() {
+                ph.props.push(st(format!("GRANT {} ON TABLE {qq} TO {}", add.join(", "), who(r)), &k));
+            }
+            if !del.is_empty() {
+                ph.props.push(destructive(st(format!("REVOKE {} ON TABLE {qq} FROM {}", del.join(", "), who(r)), &k), crate::lang::pick("Toglie permessi", "Removes permissions"), None));
+            }
+        }
+    }
     let vdrop = views_order(&ga);
     let rank = |k: &str| ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0);
     drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
@@ -1192,7 +1194,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     }
     let vcreate = views_order(&gb);
     // The triggers of a view go with it: those that do not change are created again too.
-    let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && rebuilt.contains(&("view".to_string(), q.clone())) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
+    let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && again.contains(q) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
     let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
     let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
     creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
@@ -1205,7 +1207,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     }
 
     for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        if let Some(q) = commented_view(o).filter(|q| rebuilt.contains(&("view".to_string(), q.clone()))) {
+        if let Some(q) = commented_view(o).filter(|q| again.contains(q)) {
             ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
         }
     }
