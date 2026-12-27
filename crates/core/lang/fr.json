@@ -371,6 +371,7 @@
  "{base} converted to numeric(19,4)": "{base} converti en numeric(19,4)",
  "{base} needs the extension {ext}": "{base} nécessite l’extension {ext}",
  "{cmd} needs --env <environment>": "{cmd} nécessite --env <environnement>",
+ "{columns}: COLLATE {collation} ignored: it does not tell upper case from lower case, Postgres does": "{columns} : COLLATE {collation} ignoré : il ne distingue pas les majuscules des minuscules, Postgres si",
  "{col}: CONCAT converted to || (concat is not IMMUTABLE in Postgres)": "{col} : CONCAT converti en || (concat n’est pas IMMUTABLE dans Postgres)",
  "{col}: concat is not IMMUTABLE in Postgres: the generated column must be rewritten": "{col} : concat n’est pas IMMUTABLE dans Postgres : la colonne générée doit être réécrite",
  "{col}: type {base} cannot be converted": "{col} : le type {base} ne peut pas être converti",
