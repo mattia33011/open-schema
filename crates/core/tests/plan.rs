@@ -4,6 +4,7 @@ use open_schema_core::compare::{Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::model::*;
 use open_schema_core::plan::*;
+use open_schema_core::sql::plan::{migrate, widening};
 use open_schema_core::sql::{assemble, parse_file};
 use std::collections::BTreeSet;
 
@@ -619,7 +620,7 @@ fn opaque_tables_are_never_dropped_to_be_changed() {
     assert!(find(&steps, "DROP TABLE s.u").destructive);
 }
 
-// ---------------------------------------------------------------- plan() glue, script()
+// ---------------------------------------------------------------- plan(, None).unwrap() glue, script()
 
 fn opts(ds: &Datasource) -> CompareOptions<'_> {
     CompareOptions { ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() }
@@ -630,7 +631,7 @@ fn run_plan(p: &str, d: &str, b: Option<(&str, &str)>, select: &[&str], o: &Comp
     let base = b.map(|(x, y)| Baseline { project: open_schema_core::compare::prepare_project(&sch(x), o), db: open_schema_core::compare::prepare_db(&sch(y), o) });
     let cmp = compare(&ps, &dbs, base.as_ref(), o);
     let sel: Vec<String> = select.iter().map(|s| s.to_string()).collect();
-    let plan = plan(&ps, &dbs, &cmp, &sel, po, o);
+    let plan = plan(&ps, &dbs, &cmp, &sel, po, o, None).unwrap();
     (cmp, plan)
 }
 
@@ -641,7 +642,7 @@ fn all_ids(c: &Comparison) -> Vec<String> {
 fn plan_all(p: &str, d: &str, b: Option<(&str, &str)>, o: &CompareOptions) -> Plan {
     let cmp = compare(&sch(p), &sch(d), b.map(|(x, y)| Baseline { project: open_schema_core::compare::prepare_project(&sch(x), o), db: open_schema_core::compare::prepare_db(&sch(y), o) }).as_ref(), o);
     let ids = all_ids(&cmp);
-    plan(&sch(p), &sch(d), &cmp, &ids, &PlanOptions::default(), o)
+    plan(&sch(p), &sch(d), &cmp, &ids, &PlanOptions::default(), o, None).unwrap()
 }
 
 #[test]
@@ -680,7 +681,7 @@ fn plan_excludes_db_side_proposed_and_blocked_items() {
     let cmp = compare(&sch(p), &sch(db), None, &o);
     let ids = all_ids(&cmp);
     assert!(ids.contains(&"table:s.b".to_string()) && ids.contains(&"table:s.bad".to_string()));
-    let pl = plan(&sch(p), &sch(db), &cmp, &ids, &PlanOptions::default(), &o);
+    let pl = plan(&sch(p), &sch(db), &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
     let why = |id: &str| pl.excluded.iter().find(|(i, _)| i == id).map(|(_, w)| w.as_str());
     assert!(why("table:s.bad").unwrap().contains("Lint"));
     assert!(why("table:s.b").unwrap().contains("Synchronize"), "guessed rename");
@@ -689,7 +690,7 @@ fn plan_excludes_db_side_proposed_and_blocked_items() {
     let cmp = compare(&sch(p), &sch(db), Some(&Baseline { project: open_schema_core::compare::prepare_project(&sch(base.0), &o2), db: open_schema_core::compare::prepare_db(&sch(base.0), &o2) }), &o2);
     let n = cmp.changes.iter().find(|c| c.id == "column:s.t.n").unwrap();
     assert_eq!(n.side, open_schema_core::compare::Side::Db);
-    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.t.n".to_string()], &PlanOptions::default(), &o2);
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.t.n".to_string()], &PlanOptions::default(), &o2, None).unwrap();
     assert!(pl.steps.is_empty());
     assert_eq!(pl.excluded.len(), 1);
 }
@@ -702,22 +703,22 @@ fn plan_declared_renames_and_partial_table_guard() {
     let db = "CREATE TABLE s.old_t (id int, n varchar(3), old_c int);\nCREATE TABLE s.u (id int, a text);";
     let cmp = compare(&sch(p), &sch(db), None, &o);
     assert_eq!(all_ids(&cmp), ["column:s.new_t.n", "column:s.new_t.new_c", "column:s.u.b", "table:s.new_t"]);
-    let pl = plan(&sch(p), &sch(db), &cmp, &all_ids(&cmp), &PlanOptions::default(), &o);
+    let pl = plan(&sch(p), &sch(db), &cmp, &all_ids(&cmp), &PlanOptions::default(), &o, None).unwrap();
     assert!(pl.excluded.is_empty(), "{:?}", pl.excluded);
     let v = steps_sql(&pl.steps);
     assert_eq!(&v[..3], ["ALTER TABLE s.old_t RENAME TO new_t;", "ALTER TABLE s.new_t RENAME COLUMN old_c TO new_c;", "ALTER TABLE s.u RENAME COLUMN a TO b;"]);
     assert!(v.contains(&"ALTER TABLE s.new_t ALTER COLUMN n TYPE text USING n::text;".to_string()), "{v:?}");
     assert_eq!(v.len(), 4, "{v:#?}");
     // Only the rename: the table keeps the database definition (no column change).
-    let pl = plan(&sch(p), &sch(db), &cmp, &["table:s.new_t".to_string()], &PlanOptions::default(), &o);
+    let pl = plan(&sch(p), &sch(db), &cmp, &["table:s.new_t".to_string()], &PlanOptions::default(), &o, None).unwrap();
     assert_eq!(steps_sql(&pl.steps), ["ALTER TABLE s.old_t RENAME TO new_t;"]);
     // A column of a renamed table without choosing the rename: excluded (it would be a partial table).
-    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.new_t.n".to_string()], &PlanOptions::default(), &o);
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.new_t.n".to_string()], &PlanOptions::default(), &o, None).unwrap();
     assert!(pl.steps.is_empty());
     assert_eq!(pl.excluded[0].0, "column:s.new_t.n");
     assert!(pl.excluded[0].1.contains("s.new_t"));
     // A column rename alone.
-    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.u.b".to_string()], &PlanOptions::default(), &o);
+    let pl = plan(&sch(p), &sch(db), &cmp, &["column:s.u.b".to_string()], &PlanOptions::default(), &o, None).unwrap();
     assert_eq!(steps_sql(&pl.steps), ["ALTER TABLE s.u RENAME COLUMN a TO b;"]);
 }
 
@@ -1005,7 +1006,7 @@ fn a_trigger_of_a_table_whose_rename_is_not_chosen_is_left_out() {
     let ds = ds("");
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let cmp = compare(&project, &db, None, &co);
-    let out = plan(&project, &db, &cmp, &["trigger:public.new_t".to_string()], &PlanOptions::default(), &co);
+    let out = plan(&project, &db, &cmp, &["trigger:public.new_t".to_string()], &PlanOptions::default(), &co, None).unwrap();
     assert!(out.steps.is_empty(), "{:?}", out.steps);
     assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
 }

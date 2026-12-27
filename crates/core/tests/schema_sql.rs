@@ -169,6 +169,6 @@ fn implicit_names_follow_postgres() {
 fn view_order_survives_owner_statements() {
     let src = "create view a_v as select * from b_v; alter table a_v owner to x; create view b_v as select 1 as c; alter table b_v owner to x;";
     let (schema, _) = load(&[("v.sql", src)]);
-    let script = open_schema_core::ddl::full_script(&schema).join("\n");
+    let script = open_schema_core::ddl::full_script(&schema).unwrap().join("\n");
     assert!(script.find("create view b_v").unwrap() < script.find("create view a_v").unwrap(), "{script}");
 }

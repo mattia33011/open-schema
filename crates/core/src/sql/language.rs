@@ -3,6 +3,7 @@
 use super::read::Stmt;
 use crate::dialect::Dialect;
 use crate::model::*;
+use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -129,6 +130,31 @@ pub trait Language: Sync {
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
     /// Privileges and roles of a `GRANT` that Compare manages; `None` for any other statement.
     fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)>;
+
+    /// The whole schema as an ordered list of statements, each ending with `;`.
+    fn full_script(&self, schema: &Schema) -> Vec<String>;
+    /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
+    /// to the database's. `renames` are done first, so data stays. `version` is the one the database
+    /// gives; when it is not known the statements must work on every supported version.
+    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan;
+
+    /// Relations the query of a view reads, as `schema.name`.
+    fn view_deps(&self, sql: &str) -> BTreeSet<String>;
+    /// The view that a statement kept as text comments.
+    fn commented_view(&self, o: &Opaque) -> Option<QName>;
+    fn is_view_comment(&self, sql: &str) -> bool;
+    /// What drops the object made by these statements, and whether each loses data.
+    fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>>;
+    /// The `DROP` of a view, function or trigger, fine also where the object is not there.
+    fn if_exists(&self, drop: &str) -> String;
+    /// The statement, run only where the view exists.
+    fn if_view_exists(&self, view: &QName, sql: &str) -> String;
+    /// What lets a function name what does not exist yet, until the end of the transaction.
+    fn no_body_check(&self) -> &'static str;
+    /// The setting of a whole script as one transaction needs it; `None` for any other statement.
+    fn local_setting(&self, sql: &str) -> Option<&'static str>;
+    /// Why `outside` cannot run after the transaction with `tx`: something in it needs an index of `outside`.
+    fn outside_conflict(&self, tx: &[String], outside: &[String]) -> Option<String>;
 }
 
 impl Dialect {

@@ -205,7 +205,7 @@ fn lint(root: &Path, json: bool, strict: bool, out: &mut dyn Write) -> Result<i3
 
 fn ddl(root: &Path, json: bool, out: &mut dyn Write) -> Result<i32, String> {
     let p = Project::open(root)?;
-    let script = open_schema_core::ddl::full_script(&p.schema).join("\n\n") + "\n";
+    let script = open_schema_core::ddl::full_script(&p.schema)?.join("\n\n") + "\n";
     let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": Dialect::Postgres, "sql": script })) } else { write!(out, "{script}") };
     r.map_err(|e| e.to_string())?;
     Ok(0)

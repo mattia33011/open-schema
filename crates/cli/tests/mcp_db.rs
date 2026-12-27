@@ -131,7 +131,7 @@ fn compare_plan_and_stats_follow_ai_access() {
 
     // Statistics of a database that has tables.
     let project = Project::open(s.root()).unwrap();
-    pg.psql("dev", &full_script(&project.schema).join("\n\n")).unwrap();
+    pg.psql("dev", &full_script(&project.schema).unwrap().join("\n\n")).unwrap();
     let st = agent.call("stats", "dev").unwrap();
     assert_eq!(st["database"], "dev");
     let tables = st["stats"]["tables"].as_array().unwrap();

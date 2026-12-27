@@ -2,8 +2,8 @@
 //! a sequence with every option, the Project may leave them out.
 
 use super::language::Sequence;
+use super::plan::{created, signature_type, text_of};
 use crate::model::*;
-use crate::plan::{created, signature_type, text_of};
 use crate::sql::pg::{literal, quote_ident, quote_qname};
 use pg_query::protobuf::{a_const::Val, DefElem, TypeName};
 use pg_query::{Node, NodeEnum};

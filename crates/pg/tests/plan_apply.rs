@@ -42,7 +42,7 @@ fn apply_with_data(pg: &Pg, name: &str, db: &str, data: &str, project: &str) -> 
     let (p, d) = (sch(project), sch(db));
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
-    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o);
+    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
     let steps: Vec<&str> = plan.steps.iter().map(|s| s.sql.as_str()).collect();
     pg.psql(name, &format!("BEGIN;\n{}\nCOMMIT;", steps.join("\n"))).unwrap_or_else(|e| panic!("{name}: {e}\n{}", steps.join("\n")));
     if plan.excluded.is_empty() {
@@ -157,7 +157,7 @@ fn apply_all(pg: &Pg, name: &str, project: &str) -> Plan {
     let (p, d) = (sch(project), read(pg, name));
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
-    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o);
+    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
     let sql = plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
     pg.psql(name, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{name}: {e}\n{sql}"));
     plan
@@ -484,9 +484,9 @@ fn a_self_reference_to_a_unique_index_creates_on_an_empty_database() {
                ALTER TABLE public.t ADD CONSTRAINT t_p FOREIGN KEY (parent) REFERENCES public.t (code);
                CREATE TABLE public.c (id int PRIMARY KEY, code text, CONSTRAINT c_t FOREIGN KEY (code) REFERENCES public.t (code));";
     let schema = sch(sql);
-    let files = baseline(&schema, "202601010000", "x");
+    let files = baseline(&schema, "202601010000", "x").unwrap();
     let migrated: Vec<String> = files.into_iter().map(|f| f.sql).collect();
-    for (name, script) in [("script", full_script(&schema).join("\n")), ("baseline", format!("BEGIN;\n{}\nCOMMIT;", migrated.join("\n")))] {
+    for (name, script) in [("script", full_script(&schema).unwrap().join("\n")), ("baseline", format!("BEGIN;\n{}\nCOMMIT;", migrated.join("\n")))] {
         pg.psql("postgres", &format!("CREATE DATABASE {name}")).unwrap();
         pg.psql(name, &script).unwrap_or_else(|e| panic!("{name}: {e}\n{script}"));
         let ds = pg.datasource("d1", name);
@@ -655,7 +655,7 @@ fn privileges_the_project_does_not_manage_survive_a_view_created_again() {
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     assert_eq!(ids, ["column:public.t.a"], "privileges are no difference");
-    let sql = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o).steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
+    let sql = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
     assert!(!sql.contains("ON TABLE public.t "), "a table keeps its own: {sql}");
     pg.psql("postgres", &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{e}\n{sql}"));
     let can = |role: &str, what: &str, privilege: &str| pg.value("postgres", &format!("SELECT has_table_privilege('{role}', 'public.{what}', '{privilege}')"));
@@ -685,7 +685,7 @@ fn a_new_view_with_privileges_and_a_comment() {
     let new = format!("{t} CREATE VIEW public.v AS SELECT id FROM public.t; COMMENT ON VIEW public.v IS 'kept'; GRANT SELECT ON TABLE public.v TO reader; GRANT SELECT ON TABLE public.t TO reader;");
     assert!(apply_twice(&pg, "new_view", t, t, &new).is_empty());
     // The first migration of a Project has the same order.
-    for f in baseline(&sch(&new), "202601010000", "x") {
+    for f in baseline(&sch(&new), "202601010000", "x").unwrap() {
         pg.psql("first", &format!("BEGIN;\n{}\nCOMMIT;", f.sql)).unwrap_or_else(|e| panic!("{}: {e}\n{}", f.name, f.sql));
     }
     for db in ["new_view", "new_view_migrate", "first"] {
@@ -843,7 +843,7 @@ fn a_sequence_and_its_owner_come_and_go_together() {
     }
     // The first migration of a Project, and its whole script.
     let project = sch(&format!("{next} {owned}"));
-    for (db, statements) in [("s_baseline", baseline(&project, "202601010000", "x").into_iter().map(|f| f.sql).collect::<Vec<_>>()), ("s_script", full_script(&project))] {
+    for (db, statements) in [("s_baseline", baseline(&project, "202601010000", "x").unwrap().into_iter().map(|f| f.sql).collect::<Vec<_>>()), ("s_script", full_script(&project).unwrap())] {
         pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
         pg.psql(db, &format!("BEGIN;\n{}\nCOMMIT;", statements.join("\n"))).unwrap();
         pg.psql(db, "INSERT INTO public.t (id) VALUES (1);").unwrap();
@@ -870,7 +870,7 @@ fn privileges_of_a_view_reach_an_empty_database_too() {
         let name = format!("g{i}");
         assert!(apply_twice(&pg, &name, &old, &old, &new).is_empty(), "{name}");
         // The files of both migrations, as Flyway runs them on an empty database.
-        let mut files: BTreeMap<String, String> = baseline(&sch(&old), "202501010000", "x").into_iter().map(|f| (f.name, f.sql)).collect();
+        let mut files: BTreeMap<String, String> = baseline(&sch(&old), "202501010000", "x").unwrap().into_iter().map(|f| (f.name, f.sql)).collect();
         files.extend(incremental(&sch(&new), &sch(&old), "202601010000", "change", "x", true).unwrap().into_iter().map(|f| (f.name, f.sql)));
         let empty = format!("{name}_empty");
         pg.psql("postgres", &format!("CREATE DATABASE {empty}")).unwrap();

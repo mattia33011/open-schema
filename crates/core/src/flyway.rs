@@ -13,12 +13,12 @@
 
 use crate::compare::{compare, object_name, CompareOptions, Part};
 use crate::datasource::Datasources;
-use crate::ddl::{full_script, functions_used_by_tables, view_deps};
+use crate::ddl::functions_used_by_tables;
 use crate::model::*;
-use crate::plan::{commented_view, drop_object, plan, PlanOptions};
+use crate::plan::{plan, PlanOptions};
 use crate::project::layout::stmt_rank;
-use crate::sql::pg::{literal, quote_qname};
 use crate::sql::write::terminate;
+use crate::sql::Language;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ fn fnv(s: &str) -> u64 {
 
 /// Hash of the definitions of every view `q` reads, directly or not: it changes the checksum of the
 /// view's file when a view below it changes, so Flyway applies it again.
-fn depends(schema: &Schema, q: &QName) -> Option<u64> {
+fn depends(lang: &dyn Language, schema: &Schema, q: &QName) -> Option<u64> {
     let mut views: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for o in schema.opaque.iter().filter(|o| o.kind == "view") {
         if let Some(n) = &o.name {
@@ -112,7 +112,7 @@ fn depends(schema: &Schema, q: &QName) -> Option<u64> {
     let mut seen = BTreeSet::from([me.clone()]);
     let mut todo = vec![me];
     while let Some(n) = todo.pop() {
-        for d in views.get(&n).into_iter().flatten().flat_map(|s| view_deps(s)) {
+        for d in views.get(&n).into_iter().flatten().flat_map(|s| lang.view_deps(s)) {
             if views.contains_key(&d) && seen.insert(d.clone()) {
                 todo.push(d);
             }
@@ -124,11 +124,11 @@ fn depends(schema: &Schema, q: &QName) -> Option<u64> {
 }
 
 /// Views a view reads directly (`schema.name`), among the Schema's views.
-fn view_graph(schema: &Schema) -> BTreeMap<String, BTreeSet<String>> {
+fn view_graph(lang: &dyn Language, schema: &Schema) -> BTreeMap<String, BTreeSet<String>> {
     let named: Vec<(String, &Opaque)> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref().map(|q| (q.to_string(), o))).collect();
     let mut g: BTreeMap<String, BTreeSet<String>> = named.iter().map(|(n, _)| (n.clone(), BTreeSet::new())).collect();
     for (me, o) in &named {
-        let d: Vec<String> = view_deps(&o.sql).into_iter().filter(|d| d != me && g.contains_key(d)).collect();
+        let d: Vec<String> = lang.view_deps(&o.sql).into_iter().filter(|d| d != me && g.contains_key(d)).collect();
         g.get_mut(me).expect("inserted").extend(d);
     }
     g
@@ -167,13 +167,13 @@ fn file_stem(rank: usize, q: &QName, hashed: bool) -> String {
 /// One `R__` file per object among the opaque statements `pick` accepts, and the objects whose
 /// names collide (case-insensitively, after sanitizing). The later object of a collision gets a
 /// hashed name (`file_stem`); `incremental` refuses such a Schema instead.
-fn repeatables(schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (Vec<File>, Vec<String>) {
+fn repeatables(lang: &dyn Language, schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (Vec<File>, Vec<String>) {
     let mut v: Vec<&Opaque> = schema.opaque.iter().filter(|o| o.name.is_some() && pick(o)).collect();
     v.sort_by_key(|o| stmt_rank(&o.sql));
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     let mut owner: BTreeMap<String, (String, String)> = BTreeMap::new(); // lowercase file name -> (kind, object)
     let mut found = vec![];
-    let g = view_graph(schema);
+    let g = view_graph(lang, schema);
     for o in v {
         let q = o.name.as_ref().expect("filtered");
         let id = (o.kind.clone(), q.to_string());
@@ -187,11 +187,11 @@ fn repeatables(schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (
         owner.entry(name.to_lowercase()).or_insert(id);
         let text = files.entry(name).or_insert_with(|| {
             let mut t = header(from);
-            if o.kind == "view" && let Some(h) = depends(schema, q) {
+            if o.kind == "view" && let Some(h) = depends(lang, schema, q) {
                 t.push_str(&format!("-- open-schema: depends {h:016x}\n"));
             }
             if o.kind == "function" {
-                t.push_str(&format!("\n{NO_BODY_CHECK}\n"));
+                t.push_str(&format!("\n{}\n", lang.no_body_check()));
             }
             t
         });
@@ -201,16 +201,13 @@ fn repeatables(schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (
 }
 
 /// Adds a statement that needs the view `name` to the file that creates it.
-fn add_to_view(files: &mut [File], schema: &Schema, from: &str, name: &str, statement: &str) {
+fn add_to_view(lang: &dyn Language, files: &mut [File], schema: &Schema, from: &str, name: &str, statement: &str) {
     let view = |o: &Opaque| o.kind == "view" && o.name.as_ref().is_some_and(|q| object_name(q) == name);
-    let its = repeatables(schema, from, &view).0;
+    let its = repeatables(lang, schema, from, &view).0;
     for f in files.iter_mut().filter(|f| its.iter().any(|v| v.name == f.name)) {
         f.sql.push_str(&format!("\n{statement}\n"));
     }
 }
-
-/// Transaction-local: Flyway runs each migration in one, and the setting must not leak to the next.
-const NO_BODY_CHECK: &str = "SET LOCAL check_function_bodies = false;";
 
 fn is_early(o: &Opaque, early: &BTreeSet<String>) -> bool {
     o.kind == "function" && o.name.as_ref().is_some_and(|q| early.contains(&q.name.to_lowercase()))
@@ -223,8 +220,9 @@ fn picker<'a>(schema: &Schema, early: &'a BTreeSet<String>) -> impl Fn(&Opaque) 
 }
 
 /// Every `R__` file of the Schema (the `from` header is empty: compare names, not content).
-pub fn repeatable_files(schema: &Schema) -> Vec<File> {
-    repeatables(schema, "", &picker(schema, &functions_used_by_tables(schema))).0
+pub fn repeatable_files(schema: &Schema) -> Result<Vec<File>, String> {
+    let lang = schema.dialect.language()?;
+    Ok(repeatables(lang, schema, "", &picker(schema, &functions_used_by_tables(schema))).0)
 }
 
 /// Names among `existing` that are `R__*.sql` files no wanted file has: removed objects and files
@@ -234,52 +232,29 @@ pub fn stale_repeatables(existing_names: &[String], wanted: &[File]) -> Vec<Stri
 }
 
 /// The whole Schema SQL: `V<ts>__baseline.sql` plus the repeatable files.
-pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Vec<File> {
+pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Result<Vec<File>, String> {
+    let lang = schema.dialect.language()?;
     let early = functions_used_by_tables(schema);
     let pick = picker(schema, &early);
     let mut rest = schema.clone();
     // The comment of a view needs it: it goes in its file.
     let views: BTreeSet<&QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
-    let of_view = |o: &Opaque| if o.name.is_none() { commented_view(o) } else { None }.filter(|q| views.contains(q));
+    let of_view = |o: &Opaque| if o.name.is_none() { lang.commented_view(o) } else { None }.filter(|q| views.contains(q));
     rest.opaque.retain(|o| of_view(o).is_none() && (o.name.is_none() || !pick(o)));
-    let script: Vec<String> = full_script(&rest).into_iter().map(|s| if s == "SET check_function_bodies = false;" { NO_BODY_CHECK.to_string() } else { s }).collect();
+    let script: Vec<String> = lang.full_script(&rest).into_iter().map(|s| lang.local_setting(&s).map(String::from).unwrap_or(s)).collect();
     let sql = format!("{}\n{}\n", header(from), script.join("\n\n"));
     let mut out = vec![File { name: file_name(ts, "baseline"), sql }];
-    out.extend(repeatables(schema, from, &pick).0);
+    out.extend(repeatables(lang, schema, from, &pick).0);
     for o in &schema.opaque {
         if let Some(q) = of_view(o) {
-            add_to_view(&mut out, schema, from, &object_name(&q), &terminate(&o.sql));
+            add_to_view(lang, &mut out, schema, from, &object_name(&q), &terminate(&o.sql));
         }
     }
-    out
-}
-
-/// `DROP [MATERIALIZED] VIEW|FUNCTION|PROCEDURE|TRIGGER <rest>` as written by the plan.
-fn if_exists(sql: &str) -> String {
-    let words = if sql.starts_with("DROP MATERIALIZED ") { 3 } else { 2 };
-    let p: Vec<&str> = sql.splitn(words + 1, ' ').collect();
-    if p.len() <= words || p[words].is_empty() || p[words].starts_with("IF EXISTS ") {
-        return sql.to_string();
-    }
-    format!("{} IF EXISTS {}", p[..words].join(" "), p[words])
+    Ok(out)
 }
 
 fn flat(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
-}
-
-/// The outside file runs after the transaction one: nothing in the latter may need an index of the former.
-fn outside_conflict(tx: &[String], outside: &[String]) -> Option<String> {
-    let words = |sql: &str| sql.to_lowercase().split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
-    for idx in outside.iter().filter_map(|o| words(o).iter().position(|w| w == "concurrently").and_then(|i| words(o).get(i + 1).cloned())) {
-        for t in tx.iter().map(|t| words(t)) {
-            let at = |pat: &[&str]| t.windows(pat.len() + 1).any(|w| w[..pat.len()] == *pat && w[pat.len()] == idx);
-            if at(&["using", "index"]) || at(&["add", "constraint"]) || at(&["create", "index"]) || at(&["create", "unique", "index"]) {
-                return Some(format!("a statement uses the index {idx}, which is created after the transaction (CONCURRENTLY): split it into two migrations"));
-            }
-        }
-    }
-    None
 }
 
 /// What changed from `old` to `current` (renames from `@prior`): versioned files, the
@@ -288,12 +263,14 @@ fn outside_conflict(tx: &[String], outside: &[String]) -> Option<String> {
 /// and changes the plan cannot make. No difference: no files.
 pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &str, allow_destructive: bool) -> Result<Vec<File>, Vec<String>> {
     let outside_ts = next_ts(ts).map_err(|e| vec![e])?;
+    let lang = current.dialect.language().map_err(|e| vec![e])?;
     let ds = Datasources::parse("datasources:\n- id: d\n  host: h\n  database: d\n  user: u\n").expect("static datasource").datasources.remove(0);
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let cmp = compare(current, old, None, &co).map_err(|e| vec![e])?;
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     let po = PlanOptions { concurrently: true, ..PlanOptions::default() };
-    let p = plan(current, old, &cmp, &ids, &po, &co);
+    // The files may run on any version.
+    let p = plan(current, old, &cmp, &ids, &po, &co, None).map_err(|e| vec![e])?;
     // A guessed rename (same shape under a new name) is not applied: the Project must declare it.
     let why = |id: &str, why: &str| match cmp.changes.iter().find(|c| c.id == id).and_then(|c| c.rename.as_ref()).filter(|r| r.proposed) {
         Some(_) => format!("{id}: undeclared rename: declare it with @prior"),
@@ -313,7 +290,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     let mut again: Vec<(String, String)> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
-    for s in p.steps.iter().filter(|s| s.item.is_some() || s.sql != "SET check_function_bodies = false;") {
+    for s in p.steps.iter().filter(|s| s.item.is_some() || lang.local_setting(&s.sql).is_none()) {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
         let mut sql = s.sql.clone();
         // On an empty database a view exists only after its own file. The file of its privileges has
@@ -323,10 +300,10 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             if !s.destructive {
                 continue;
             }
-            sql = format!("DO $open_schema$ BEGIN\n  IF to_regclass({}) IS NOT NULL THEN\n    {sql}\n  END IF;\nEND $open_schema$;", literal(&quote_qname(view)));
+            sql = lang.if_view_exists(view, &sql);
         }
         let created = dropped.contains(name) || changed.contains(&("view".to_string(), name.to_string()));
-        if created && (sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
+        if created && lang.is_view_comment(&sql) {
             again.push((name.to_string(), sql));
             continue;
         }
@@ -335,7 +312,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 if kind == "view" {
                     dropped.insert(name.to_string());
                 }
-                sql = if_exists(&sql);
+                sql = lang.if_exists(&sql);
                 // The files are written without a database: only its owner knows the other privileges.
                 let has = |k: &str| current.opaque.iter().any(|o| o.kind == k && o.name.as_ref().is_some_and(|q| object_name(q) == name));
                 if kind == "view" && has("view") && !has("grant") {
@@ -363,17 +340,17 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
         let q = &c.key.name;
         let stmts: Vec<&Opaque> = current.opaque.iter().filter(|o| o.kind == "trigger" && o.name.as_ref() == Some(q)).collect();
         if !stmts.is_empty() && changed.insert(("trigger".to_string(), object_name(q))) {
-            tx.extend(drop_object("trigger", q, &stmts).into_iter().flatten().map(|(sql, _)| if_exists(&terminate(&sql))));
+            tx.extend(lang.drop_object("trigger", q, &stmts).into_iter().flatten().map(|(sql, _)| lang.if_exists(&terminate(&sql))));
         }
     }
     // The outside file runs after the transaction one: nothing in it may be needed by that.
-    if let Some(e) = outside_conflict(&tx, &outside) {
+    if let Some(e) = lang.outside_conflict(&tx, &outside) {
         return Err(vec![e]);
     }
     let file = |name: String, ts_from: &str, stmts: Vec<String>, pre: &str| File { name, sql: format!("{}{pre}\n{}\n", header(ts_from), stmts.join("\n\n")) };
     let mut out = vec![];
     if !tx.is_empty() {
-        out.push(file(file_name(ts, desc), from, tx, &format!("\n{NO_BODY_CHECK}\n")));
+        out.push(file(file_name(ts, desc), from, tx, &format!("\n{}\n", lang.no_body_check())));
     }
     if !outside.is_empty() {
         let name = file_name(&outside_ts, &format!("{}_outside_tx", clean_desc(desc)));
@@ -381,21 +358,21 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
         out.push(file(name, from, outside, ""));
     }
     let pick = |o: &Opaque| o.name.as_ref().is_some_and(|q| changed.contains(&(o.kind.clone(), object_name(q))));
-    let collisions = repeatables(current, from, &picker(current, &early)).1;
+    let collisions = repeatables(lang, current, from, &picker(current, &early)).1;
     if !collisions.is_empty() {
         return Err(collisions);
     }
     // Flyway runs a repeatable file again only when it changed: one whose object is dropped here
     // while its text stays the same says so.
-    let before = repeatables(old, from, &pick).0;
-    for mut f in repeatables(current, from, &pick).0 {
+    let before = repeatables(lang, old, from, &pick).0;
+    for mut f in repeatables(lang, current, from, &pick).0 {
         if before.contains(&f) {
             f.sql.push_str(&format!("\n-- open-schema: again {ts}\n"));
         }
         out.push(f);
     }
     for (name, statement) in &again {
-        add_to_view(&mut out, current, from, name, statement);
+        add_to_view(lang, &mut out, current, from, name, statement);
     }
     Ok(out)
 }
@@ -433,28 +410,5 @@ mod tests {
         assert_eq!(h.len(), 196);
         assert_eq!(stem(500).len(), 196);
         assert_eq!(file_stem(10, &QName::new("s", "v"), true), format!("R__10_s.v-{:08x}", fnv("s.v") as u32));
-    }
-
-    #[test]
-    fn outside_conflict_patterns() {
-        let out = vec!["CREATE INDEX CONCURRENTLY ix ON s.t (a);".to_string()];
-        for sql in ["ALTER TABLE s.u ADD CONSTRAINT c UNIQUE USING INDEX ix;", "ALTER TABLE s.u ADD CONSTRAINT ix UNIQUE (a);", "CREATE INDEX ix ON s.u (a);", "CREATE UNIQUE INDEX ix ON s.u (a);"] {
-            assert!(outside_conflict(&[sql.to_string()], &out).is_some(), "{sql}");
-        }
-        for sql in ["DROP INDEX s.ix;", "ALTER TABLE s.u ADD COLUMN ix int;", "CREATE INDEX other ON s.u (a);", "USING INDEX other"] {
-            assert!(outside_conflict(&[sql.to_string()], &out).is_none(), "{sql}");
-        }
-        assert!(outside_conflict(&["CREATE INDEX ix ON s.u (a);".into()], &["SELECT 1;".into(), "CREATE INDEX CONCURRENTLY".into()]).is_none());
-    }
-
-    #[test]
-    fn if_exists_is_idempotent_and_never_panics() {
-        assert_eq!(if_exists("DROP VIEW s.v"), "DROP VIEW IF EXISTS s.v");
-        assert_eq!(if_exists("DROP MATERIALIZED VIEW s.v"), "DROP MATERIALIZED VIEW IF EXISTS s.v");
-        assert_eq!(if_exists("DROP TRIGGER t ON s.x"), "DROP TRIGGER IF EXISTS t ON s.x");
-        for s in ["DROP VIEW IF EXISTS s.v", "DROP MATERIALIZED VIEW IF EXISTS s.v", "DROP VIEW", "DROP VIEW ", "DROP MATERIALIZED VIEW", "DROP", ""] {
-            assert_eq!(if_exists(s), s);
-            assert_eq!(if_exists(&if_exists(s)), if_exists(s));
-        }
     }
 }

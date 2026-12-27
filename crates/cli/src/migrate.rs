@@ -184,7 +184,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     let desc = flyway::clean_desc(a.desc.unwrap_or("schema_changes"));
     let current = &project.schema;
     let files = match &old {
-        None => flyway::baseline(current, &ts, &to_rev),
+        None => flyway::baseline(current, &ts, &to_rev).map_err(|e| (3, e))?,
         Some(o) => match flyway::incremental(current, o, &ts, &desc, &to_rev, a.allow_destructive) {
             Ok(f) => f,
             Err(list) => return Err((1, open_schema_core::tr!("Migrazione non generabile:\n{}", "The migration cannot be generated:\n{}", list.join("\n")))),
@@ -194,7 +194,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         writeln!(out, "{}", open_schema_core::tr!("Nessuna modifica.", "No changes.")).map_err(io)?;
         return Ok(0);
     }
-    let wanted = flyway::repeatable_files(current);
+    let wanted = flyway::repeatable_files(current).map_err(|e| (3, e))?;
     let stale: Vec<String> = flyway::stale_repeatables(&names, &wanted).into_iter().filter(|n| ours(&dir, n)).collect();
     let files: Vec<File> = files.into_iter().filter(|f| !f.name.starts_with("R__") || std::fs::read_to_string(dir.join(&f.name)).map_or(true, |t| t != f.sql)).collect();
     write_all(&dir, &files, &stale)?;

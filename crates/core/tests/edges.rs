@@ -56,7 +56,7 @@ fn functions_in_defaults_are_created_before_tables_even_when_unused_ones_exist()
     )
     .unwrap();
     let (schema, _) = open_schema_core::sql::assemble(vec![("x.sql".into(), stmts)]);
-    let s = open_schema_core::ddl::full_script(&schema).join("\n");
+    let s = open_schema_core::ddl::full_script(&schema).unwrap().join("\n");
     assert!(s.find("FUNCTION f()").unwrap() < s.find("CREATE TABLE").unwrap());
     assert!(s.find("FUNCTION g()").unwrap() > s.find("CREATE TABLE").unwrap());
 }

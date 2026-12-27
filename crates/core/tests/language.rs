@@ -211,3 +211,19 @@ fn postgres_writes_what_compare_shows() {
     assert_eq!(l.write_sequence_owner(&q, "s.t.id"), "ALTER SEQUENCE s.\"T x\" OWNED BY s.t.id;");
     assert_eq!(l.comparable_statement("create or replace  view s.v as select 1"), "CREATE VIEW s.v AS SELECT 1");
 }
+
+#[test]
+fn a_dialect_that_is_not_read_yet_has_no_script() {
+    let ds = datasource();
+    let sqlite = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
+    let none = open_schema_core::compare::Comparison::default();
+    let errors = [
+        open_schema_core::ddl::full_script(&sqlite).unwrap_err(),
+        open_schema_core::flyway::baseline(&sqlite, "202601010000", "x").unwrap_err(),
+        open_schema_core::flyway::repeatable_files(&sqlite).unwrap_err(),
+        open_schema_core::plan::plan(&sqlite, &sqlite, &none, &[], &Default::default(), &options(&ds), None).unwrap_err(),
+    ];
+    for e in errors {
+        assert!(e.contains("sqlite") && e.contains("not read yet"), "{e}");
+    }
+}

@@ -107,7 +107,7 @@ async fn round_trip(name: &str) {
     let dir = format!("{}/../../fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     let project = Project::open(&dir).unwrap();
     let Some(pg) = Pg::start() else { return };
-    pg.psql("postgres", &full_script(&project.schema).join("\n\n")).unwrap_or_else(|e| panic!("{name}: {e}"));
+    pg.psql("postgres", &full_script(&project.schema).unwrap().join("\n\n")).unwrap_or_else(|e| panic!("{name}: {e}"));
     let (mut c1, ds1) = pg.connect("postgres").await;
     let (r1, warnings) = introspect(&mut c1, &ds1, true).await.unwrap();
     println!("{name}: {} tables, {} opaque, warnings {warnings:?}", r1.tables.len(), r1.opaque.len());
@@ -126,7 +126,7 @@ async fn round_trip(name: &str) {
     // R1 applied to an empty database reads back the same.
     pg.psql("postgres", "CREATE DATABASE db2").unwrap();
     // Aggregates are not read (reported as warnings): put the fixture's back before the first view.
-    let mut stmts = full_script(&r1);
+    let mut stmts = full_script(&r1).unwrap();
     let aggregates: Vec<String> = project.schema.opaque.iter().filter(|o| o.sql.starts_with("CREATE AGGREGATE")).map(|o| format!("{};", o.sql)).collect();
     let first_view = stmts.iter().position(|s| s.contains("VIEW ")).unwrap_or(stmts.len());
     stmts.splice(first_view..first_view, aggregates);
