@@ -1192,3 +1192,29 @@ fn the_baseline_learns_the_owner_of_a_sequence() {
     let next = compare(&sch(&p("a", 5)), &sch(&d("a")), Some(&b), &o);
     assert_eq!(side(&next, "sequence:public.q"), Side::Project);
 }
+
+#[test]
+fn a_view_without_a_baseline_may_be_the_same() {
+    let d = ds("");
+    let o = opts(&d);
+    let t = "CREATE TABLE s.t (id int);\n";
+    let (p, db) = (format!("{t}CREATE VIEW s.v AS SELECT id FROM s.t WHERE id IN (1, 2);"), format!("{t}CREATE VIEW s.v AS SELECT id FROM s.t WHERE id = ANY (ARRAY[1, 2]);"));
+    let cmp = run(&p, &db, None, &o);
+    let v = get(&cmp, "view:s.v");
+    assert!(v.maybe_same && v.side == Side::TwoWay);
+    // Only the text of a view is written again: a view that is missing on one side, or a table, is not in doubt.
+    assert!(!get(&run(&p, t, None, &o), "view:s.v").maybe_same);
+    assert!(run("CREATE TABLE s.t (id int);", "CREATE TABLE s.t (id bigint);", None, &o).changes.iter().all(|c| !c.maybe_same));
+
+    // A Sync or an Apply of something else does not settle it: a real difference would be lost.
+    for b in [base_after_sync(None, &prepare_db(&sch(&db), &o), &cmp, &SyncChoice::default()), base_after_apply(None, &sch(&p), &prepare_db(&sch(&db), &o), &cmp, &[])] {
+        let again = compare(&sch(&p), &sch(&db), Some(&b), &o);
+        assert_eq!(again.changes.iter().map(|c| (c.id.as_str(), c.maybe_same, c.side)).collect::<Vec<_>>(), [("view:s.v", true, Side::TwoWay)]);
+    }
+    // Applying it does: from then on each side is compared with its own text.
+    let b = base_after_apply(None, &sch(&p), &prepare_db(&sch(&db), &o), &cmp, &changes(&cmp, &["view:s.v"]));
+    assert!(compare(&sch(&p), &sch(&db), Some(&b), &o).changes.is_empty());
+    let changed = p.replace("(1, 2)", "(1, 3)");
+    let next = compare(&sch(&changed), &sch(&db), Some(&b), &o);
+    assert!(get(&next, "view:s.v").side == Side::Project && !get(&next, "view:s.v").maybe_same);
+}

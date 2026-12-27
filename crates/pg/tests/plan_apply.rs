@@ -944,3 +944,21 @@ fn views_compare_as_unchanged_on_older_versions_too() {
         assert!(changes.is_empty(), "{major}: {:#?}", changes.iter().map(|c| (&c.project, &c.db)).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn views_the_database_writes_again_are_marked_as_maybe_the_same() {
+    let schema = "CREATE TABLE public.t (id int, a int, s text);
+        CREATE VIEW public.v1 AS SELECT count(*) FROM public.t;
+        CREATE VIEW public.v2 AS SELECT * FROM public.t;
+        CREATE VIEW public.v3 AS SELECT id FROM public.t WHERE s = 'x';
+        CREATE VIEW public.v4 AS SELECT id FROM public.t WHERE a IN (1, 2);
+        CREATE VIEW public.v5 AS SELECT id FROM public.t WHERE a BETWEEN 1 AND 2;
+        CREATE VIEW public.v6 AS SELECT id FROM public.t WHERE s LIKE 'x%';";
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", &format!("CREATE DATABASE again;\n\\c again\n{schema}")).unwrap();
+    let ds = pg.datasource("d1", "again");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let changes = compare(&sch(schema), &read(&pg, "again"), None, &o).changes;
+    assert_eq!(changes.len(), 6, "{changes:#?}");
+    assert!(changes.iter().all(|c| c.maybe_same), "{changes:#?}");
+}

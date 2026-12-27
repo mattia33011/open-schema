@@ -31,10 +31,16 @@ fn io(e: std::io::Error) -> (i32, String) {
 
 /// Items Applica takes by default: Project-side and first-contact differences, not conflicts,
 /// guesses from the database or blocked items; on first contact, never what only the database has
-/// (applying it would drop it).
+/// (applying it would drop it), nor a view that may be the same: see [`left_out`].
 pub fn default_apply(cmp: &Comparison) -> Vec<String> {
     let only_db = |c: &Change| c.side == Side::TwoWay && c.project.is_none();
-    cmp.changes.iter().filter(|c| matches!(c.side, Side::Project | Side::TwoWay) && !only_db(c) && c.blocked.is_none() && !c.rename.as_ref().is_some_and(|r| r.proposed)).map(|c| c.id.clone()).collect()
+    cmp.changes.iter().filter(|c| matches!(c.side, Side::Project | Side::TwoWay) && !only_db(c) && c.blocked.is_none() && !c.maybe_same && !c.rename.as_ref().is_some_and(|r| r.proposed)).map(|c| c.id.clone()).collect()
+}
+
+/// The views that may be the same in the database, with the reason why Applica leaves them out.
+pub fn left_out(cmp: &Comparison) -> Vec<(String, String)> {
+    let why = open_schema_core::lang::pick("Può essere la stessa vista, scritta dal database a modo suo: confrontala nell'app", "It may be the same view, written by the database in its own way: compare it in the app");
+    cmp.changes.iter().filter(|c| c.maybe_same).map(|c| (c.id.clone(), why.to_string())).collect()
 }
 
 /// Items Sync takes by default: database-side changes; on the first Sync, removals are left out.
@@ -67,7 +73,8 @@ fn print_changes(out: &mut dyn Write, c: &Compared) -> std::io::Result<()> {
     }
     for ch in &c.cmp.changes {
         let rename = ch.rename.as_ref().map(|r| open_schema_core::tr!(" (rename da {}{})", " (renamed from {}{})", r.from, if r.proposed { "?" } else { "" })).unwrap_or_default();
-        writeln!(out, "{:<4} {:<12} {}{rename}", sign(ch), side(ch.side), ch.id)?;
+        let same = if ch.maybe_same { open_schema_core::lang::pick(" (può essere la stessa)", " (may be the same)") } else { "" };
+        writeln!(out, "{:<4} {:<12} {}{rename}{same}", sign(ch), side(ch.side), ch.id)?;
     }
     Ok(())
 }
@@ -100,12 +107,16 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
             }
             "sync" => sync(project, &c, a.json, out),
             "plan" => {
-                let p = build_plan(&mut conn, &project, &c, &default_apply(&c.cmp), &a.options).await.map_err(|e| (3, e))?;
+                let mut p = build_plan(&mut conn, &project, &c, &default_apply(&c.cmp), &a.options).await.map_err(|e| (3, e))?;
+                p.excluded.extend(left_out(&c.cmp));
                 print_plan(out, &c, &p, &a.options, a.json).map_err(io)?;
                 Ok(0)
             }
             _ => {
                 let p = build_plan(&mut conn, &project, &c, &default_apply(&c.cmp), &a.options).await.map_err(|e| (3, e))?;
+                for (id, why) in left_out(&c.cmp).iter().filter(|_| !a.json) {
+                    writeln!(out, "{}", open_schema_core::tr!("-- escluso {id}: {why}", "-- left out {id}: {why}")).map_err(io)?;
+                }
                 if p.steps.is_empty() {
                     writeln!(out, "{}", open_schema_core::tr!("Niente da applicare", "Nothing to apply")).map_err(io)?;
                     return Ok(0);
@@ -190,7 +201,7 @@ mod tests {
     use open_schema_db::flow::Target;
 
     fn ch(id: &str, side: Side, project: Option<&str>, db: Option<&str>, rename: Option<Rename>) -> Change {
-        Change { id: id.into(), key: ItemKey::new(QName::new("s", id), Part::Table), side, project: project.map(String::from), db: db.map(String::from), rename, blocked: None }
+        Change { id: id.into(), key: ItemKey::new(QName::new("s", id), Part::Table), side, project: project.map(String::from), db: db.map(String::from), rename, blocked: None, maybe_same: false }
     }
 
     fn compared(changes: Vec<Change>) -> Compared {
@@ -218,9 +229,17 @@ mod tests {
             ch("d", Side::TwoWay, None, Some("x"), None),
             ch("e", Side::TwoWay, Some("x"), None, Some(Rename { from: "s.e0".into(), proposed: false })),
         ];
-        let c = compared(changes);
+        let mut c = compared(changes);
         assert_eq!(default_apply(&c.cmp), ["a", "e"]);
         assert_eq!(default_sync(&c.cmp), ["b", "d"]);
+        assert!(left_out(&c.cmp).is_empty());
+        // A view that may be the same is shown and never applied by default.
+        c.cmp.changes.push(Change { maybe_same: true, ..ch("f", Side::TwoWay, Some("x"), Some("y"), None) });
+        assert_eq!((default_apply(&c.cmp), left_out(&c.cmp).len()), (vec!["a".to_string(), "e".to_string()], 1));
+        let mut out = vec![];
+        print_changes(&mut out, &c).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("f (may be the same)"));
+        c.cmp.changes.pop();
         let mut out = vec![];
         print_changes(&mut out, &c).unwrap();
         let text = String::from_utf8(out).unwrap();

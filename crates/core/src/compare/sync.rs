@@ -306,10 +306,11 @@ fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
 /// as Project changes, in Applica); then imported items take the database version on both sides,
 /// and conflicts kept for the Project take it on the database side only.
 /// The first baseline: the database on both sides, except objects only the database has, which
-/// stay out so they keep showing as database additions (to import) instead of Project removals.
+/// stay out so they keep showing as database additions (to import) instead of Project removals. Views
+/// that may be the same stay out too: they keep saying so until one of the two texts is chosen.
 fn first_base(db: &Schema, cmp: &Comparison) -> Baseline {
     let mut b = Baseline { project: db.clone(), db: db.clone() };
-    for c in cmp.changes.iter().filter(|c| c.side == Side::TwoWay && c.project.is_none() && c.rename.is_none()) {
+    for c in cmp.changes.iter().filter(|c| c.maybe_same || (c.side == Side::TwoWay && c.project.is_none() && c.rename.is_none())) {
         set_part(&mut b.project, &c.key, None);
         set_part(&mut b.db, &c.key, None);
     }

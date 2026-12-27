@@ -7,7 +7,7 @@ import {
 } from './datasource';
 
 const ch = (id: string, part: Part, side: Side, project: string | null, db: string | null, extra: Partial<CompareChange> = {}, name = { schema: 'shop', name: 'orders' }): CompareChange =>
-  ({ id, key: { name, part }, side, project, db, rename: null, blocked: null, ...extra });
+  ({ id, key: { name, part }, side, project, db, rename: null, blocked: null, maybe_same: false, ...extra });
 
 const added = ch('table:shop.coupons', { kind: 'Table' }, 'Db', null, 'CREATE TABLE', {}, { schema: 'shop', name: 'coupons' });
 const removed = ch('table:shop.old', { kind: 'Table' }, 'Db', 'CREATE TABLE', null, {}, { schema: 'shop', name: 'old' });
@@ -100,6 +100,12 @@ describe('selection and choices', () => {
     expect([...defaultSelection([ch('t', { kind: 'Table' }, 'TwoWay', null, 'x')], 'project', true)]).toEqual([]);
     expect([...defaultSelection([ch('t', { kind: 'Table' }, 'TwoWay', 'x', null)], 'project', true)]).toEqual(['t']);
     expect([...defaultSelection([ch('t', { kind: 'Table' }, 'Project', null, 'x')], 'project', false)]).toEqual(['t']);
+  });
+  it('a view that may be the same is not selected by Applica', () => {
+    const v = ch('view:shop.w', { kind: 'Object', object: 'view' }, 'TwoWay', 'a', 'b', { maybe_same: true });
+    expect([...defaultSelection([v], 'project', true)]).toEqual([]);
+    expect([...defaultSelection([v], 'db', true)]).toEqual([v.id]);
+    expect(planSelection([v], new Set([v.id]), {})).toEqual([v.id]);
   });
   it('ignore paths follow ItemKey::path', () => {
     expect(ignorePath(added)).toBe('shop.coupons');

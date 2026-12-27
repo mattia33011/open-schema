@@ -110,6 +110,10 @@ impl Language for Postgres {
         rewrite::rename_in_trigger(definition, from, to)
     }
 
+    fn rewrites_views(&self) -> bool {
+        true
+    }
+
     fn comparable_statement(&self, sql: &str) -> String {
         same::normalize_stmt(sql)
     }

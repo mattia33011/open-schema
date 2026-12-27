@@ -23,7 +23,7 @@ const review: ReviewItem[] = [
   { target: { kind: 'Table', table: customer.name }, change: 'Added', mark: { from: 'esterna', at: '2026-11-14T10:05:00Z' }, before: null, after: 'CREATE TABLE shop.customer ();' },
 ];
 const VIEW: ProjectView = { root: '/tmp/shop', name: 'shop', tables: [customer, orders], objects: [{ kind: 'view', name: { schema: 'shop', name: 'v_totals' }, file: 'schema/shop/views/v_totals.sql' }], diagrams: {}, issues: [{ severity: 'Warning', code: 'no-comment', message: 'Table without a comment', file: 'schema/shop/orders.sql', line: 1, object: 'shop.orders', fix: null }], can_undo: false, can_redo: false, review } as ProjectView;
-const change = (id: string, name: string, side: CompareChange['side'], project: string | null, db: string | null): CompareChange => ({ id, key: { name: { schema: 'shop', name }, part: { kind: 'Table' } }, side, project, db, rename: null, blocked: null });
+const change = (id: string, name: string, side: CompareChange['side'], project: string | null, db: string | null): CompareChange => ({ id, key: { name: { schema: 'shop', name }, part: { kind: 'Table' } }, side, project, db, rename: null, blocked: null, maybe_same: false });
 const STATE = {
   view: VIEW, calls: [],
   ds: { datasources: [{ id: 'dev', name: 'Shop dev', dialect: 'postgres', host: 'localhost', port: 5432, database: 'shop_dev', user: 'dev', ssl: 'prefer' }], environments: [{ name: 'dev', color: '#4FC48D', protected: false, datasource: 'dev' }], protected: {}, baselines: {}, path: '/home/u/datasources.yaml' },

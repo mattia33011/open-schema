@@ -13,7 +13,7 @@ const DS: DatasourcesView = {
 };
 const q = (name: string, schema = 'shop') => ({ schema, name });
 const change = (id: string, part: CompareChange['key']['part'], side: CompareChange['side'], project: string | null, db: string | null, name = 'orders', extra: Partial<CompareChange> = {}): CompareChange =>
-  ({ id, key: { name: q(name), part }, side, project, db, rename: null, blocked: null, ...extra });
+  ({ id, key: { name: q(name), part }, side, project, db, rename: null, blocked: null, maybe_same: false, ...extra });
 const CHANGES: CompareChange[] = [
   change('table:shop.coupons', { kind: 'Table' }, 'Db', null, 'CREATE TABLE shop.coupons (id bigint);', 'coupons'),
   change('table:shop.legacy_carts', { kind: 'Table' }, 'Db', 'CREATE TABLE shop.legacy_carts (id bigint);', null, 'legacy_carts'),
@@ -413,6 +413,19 @@ test('Leggi dati from the table menu on the canvas; absent without a datasource'
   await page.getByRole('menuitemradio', { name: 'staging' }).click();
   await page.locator('.tnode').first().click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Leggi dati…' })).toHaveCount(0);
+});
+
+test('a view that may be the same is marked and left to the user', async ({ page }) => {
+  const v = change('view:shop.totals', { kind: 'Object', object: 'view' }, 'TwoWay', 'CREATE VIEW shop.totals AS SELECT count(*) FROM shop.orders;', 'CREATE VIEW shop.totals AS SELECT count(*) AS count FROM shop.orders;', 'totals', { maybe_same: true });
+  await boot(page, { compare: { ...CMP, changes: [...CHANGES, v] } });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al database');
+  await expect(d.getByText('può essere la stessa')).toBeVisible();
+  await expect(d.getByLabel('Seleziona shop.gift_cards')).toBeChecked();
+  const box = d.getByLabel(/^Seleziona .*shop\.totals$/);
+  await expect(box).not.toBeChecked();
+  await box.check();
+  await expect.poll(async () => (await last(page, 'plan_build'))?.selected).toEqual(expect.arrayContaining(['view:shop.totals']));
 });
 
 test('Apply: the selection cannot change until the first plan has unchecked the destructive items', async ({ page }) => {

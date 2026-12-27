@@ -84,11 +84,11 @@ export function bySide(changes: CompareChange[]): { side: Side; title: string; c
   return titles.map(([side, title]) => ({ side, title, changes: changes.filter((c) => c.side === side) })).filter((g) => g.changes.length);
 }
 
-/** Default selection: everything, except (first Sync, no baseline) removals and blocked items. */
+/** Default selection: everything, except (first Sync, no baseline) removals and blocked items; Applica never takes by itself a view that may be the same. */
 export function defaultSelection(changes: CompareChange[], s: Source, first: boolean): Set<string> {
   // First contact: what only one side has is never preselected to be removed (Sync: from the Project; Applica: from the database).
   const removal = (c: CompareChange) => (s === 'db' ? first && c.db === null : c.side === 'TwoWay' && c.project === null);
-  return new Set(items(changes, s).filter((c) => !c.blocked && !removal(c)).map((c) => c.id));
+  return new Set(items(changes, s).filter((c) => !c.blocked && !removal(c) && !(s === 'project' && c.maybe_same)).map((c) => c.id));
 }
 
 /** Path matched by the `ignore` globs (same as `ItemKey::path` in the core). */
