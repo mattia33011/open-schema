@@ -795,3 +795,30 @@ fn a_sequence_written_with_its_owner_is_no_difference() {
     apply_all(&pg, "owned", &format!("{t} CREATE SEQUENCE public.s INCREMENT BY 5;"));
     assert_eq!(owner(), "id", "a change of the sequence keeps its owner");
 }
+
+#[test]
+fn what_a_waiting_change_still_uses_stays() {
+    let Some(pg) = Pg::start(None) else { return };
+    let base = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (id int PRIMARY KEY, m public.m);");
+    let (one, two) = (base("'a'"), base("'a', 'c'"));
+    let c = |r: &str| format!("CREATE TABLE public.c (id int PRIMARY KEY, r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES public.{r} (id));");
+    let u = "CREATE TABLE public.u (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m);";
+    let old = "CREATE TYPE public.old AS ENUM ('z');";
+    let x = |more: &str, own: &str| format!("{more} CREATE TABLE public.x ({own}); {}", c("x"));
+    // The foreign key moves to a table that waits: the one it leaves stays, with all it uses.
+    let moved = format!("{u} {}", c("u"));
+    let xs = |k: &str| format!("CREATE TABLE public.x (id int, n int); {k}");
+    for (name, before, after, waits) in [
+        ("w_type", x(old, "id int PRIMARY KEY, o public.old"), moved.clone(), "type:public.old"),
+        ("w_function", x("CREATE FUNCTION public.g() RETURNS int LANGUAGE sql AS 'select 1';", "id int PRIMARY KEY, o int DEFAULT public.g()"), moved.clone(), "function:public.g"),
+        ("w_sequence", x("CREATE SEQUENCE public.sq;", "id int PRIMARY KEY, o int DEFAULT nextval('public.sq')"), moved.clone(), "sequence:public.sq"),
+        ("w_key", x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("{} {moved}", xs("")), "constraint:public.x:xk"),
+        ("w_index", format!("{} {}", xs("CREATE UNIQUE INDEX xi ON public.x (id);"), c("x")), format!("{} {moved}", xs("")), "index:public.x:xi"),
+        ("w_column", x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("CREATE TABLE public.x (n int); {moved}"), "column:public.x.id"),
+        ("w_retyped", "CREATE DOMAIN public.old AS text; CREATE TABLE public.t (id int, o public.old);".into(), "CREATE TABLE public.t (id int, o public.m DEFAULT 'c'::public.m);".into(), "type:public.old"),
+    ] {
+        // Until the change can be made, the database is as before, with the new value.
+        let left = apply_twice(&pg, name, &format!("{one} {before}"), &format!("{two} {before}"), &format!("{two} {after}"));
+        assert!(left.iter().any(|i| i == waits), "{name}: {left:?}");
+    }
+}

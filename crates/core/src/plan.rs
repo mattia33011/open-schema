@@ -567,6 +567,29 @@ fn default_uses(sql: &str, q: &QName, value: &str) -> bool {
     })
 }
 
+fn still_used(q: &QName) -> String {
+    crate::tr!("{} la usa ancora: applicala dopo", "{} still uses it: apply it afterwards", object_name(q))
+}
+
+/// The definitions the table keeps while the items of `wait` do: all of them when it is the table.
+fn old_texts(t: &Table, wait: &BTreeMap<String, String>) -> Vec<String> {
+    let waits = |p: Part| wait.contains_key(&key(&t.name, p).id());
+    let whole = waits(Part::Table);
+    let columns = t.columns.iter().filter(|c| whole || waits(Part::Column { name: c.name.clone() })).map(column_line);
+    let constraints = t.constraints.iter().filter(|c| whole || waits(Part::Constraint { name: c.name.clone() })).map(constraint_line);
+    let indexes = t.indexes.iter().filter(|i| whole || waits(Part::Index { name: i.name.clone() })).map(|i| i.definition.clone());
+    columns.chain(constraints).chain(indexes).collect()
+}
+
+/// The constraints and indexes of the table that make these columns unique: a foreign key needs one.
+fn unique_parts(t: &Table, columns: &[String]) -> Vec<Part> {
+    let wanted: BTreeSet<&String> = columns.iter().collect();
+    let same = |c: &[String]| c.iter().collect::<BTreeSet<_>>() == wanted;
+    let constraints = t.constraints.iter().filter(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if same(columns))).map(|c| Part::Constraint { name: c.name.clone() });
+    let indexes = t.indexes.iter().filter(|i| i.unique && same(&i.columns)).map(|i| Part::Index { name: i.name.clone() });
+    constraints.chain(indexes).collect()
+}
+
 /// Postgres refuses to use an enum value in the transaction that adds it: the changes that do are
 /// left out, to be applied after it, and so are those that depend on them. `values` are the new
 /// ones, `true` for those of an enum left to the user, which the plan does not add. `dropped`
@@ -639,6 +662,9 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
         gone.insert(key(q, Part::Object { object: kind.clone() }).id(), thing);
     }
     let old = groups(from);
+    // Types, functions and sequences that go away, for the columns that keep their old definition.
+    let new = groups(to);
+    let leaving: Vec<(String, &(String, QName))> = old.keys().filter(|kq| matches!(kq.0.as_str(), "type" | "function" | "sequence") && (!new.contains_key(*kq) || dropped.contains(*kq))).map(|kq| (key(&kq.1, Part::Object { object: kq.0.clone() }).id(), kq)).collect();
     loop {
         let mut more: BTreeMap<String, String> = BTreeMap::new();
         for (item, what) in wait.keys().filter_map(|i| made.get(i).map(|t| (i, t))) {
@@ -667,17 +693,41 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
                     _ => r.uses(what),
                 };
                 if used && !wait.contains_key(other) && steps.iter().any(|(i, _)| *i == other) {
-                    more.entry(other.clone()).or_insert_with(|| crate::tr!("{} la usa ancora: applicala dopo", "{} still uses it: apply it afterwards", object_name(q)));
+                    more.entry(other.clone()).or_insert_with(|| still_used(q));
                 }
             }
         }
-        // A foreign key that stays keeps the table it points at.
+        // So does what waits in a table, or a table that is not dropped yet.
+        for (q, t) in &from.tables {
+            let kept = old_texts(t, &wait);
+            if kept.is_empty() {
+                continue;
+            }
+            for (other, (kind, name)) in leaving.iter().filter(|(i, _)| !wait.contains_key(i) && steps.iter().any(|(s, _)| *s == i)) {
+                let used = |sql: &String| match kind.as_str() {
+                    "function" => calls(sql, name),
+                    _ => mentions(sql, &quote_qname(name)) || (name.schema == "public" && mentions(sql, &quote_ident(&name.name))),
+                };
+                if kept.iter().any(used) {
+                    more.entry(other.clone()).or_insert_with(|| still_used(q));
+                }
+            }
+        }
+        // A foreign key that stays keeps the table it points at, with its key and columns.
         for (q, t) in &from.tables {
             for f in &t.foreign_keys {
                 let stays = wait.contains_key(&key(q, Part::ForeignKey { name: f.name.clone() }).id()) || wait.contains_key(&key(q, Part::Table).id());
                 let other = key(&f.ref_table, Part::Table).id();
-                if stays && gone.contains_key(&other) && !wait.contains_key(&other) && steps.iter().any(|(i, _)| **i == other) {
-                    more.entry(other).or_insert_with(|| crate::tr!("{} la usa ancora: applicala dopo", "{} still uses it: apply it afterwards", object_name(q)));
+                let mut needed = vec![];
+                if gone.contains_key(&other) {
+                    needed.push(other);
+                }
+                if let (Some(target), Some(after)) = (from.tables.get(&f.ref_table), to.tables.get(&f.ref_table)) {
+                    let removed = f.ref_columns.iter().filter(|c| !after.columns.iter().any(|x| x.name == **c)).map(|c| Part::Column { name: c.clone() });
+                    needed.extend(unique_parts(target, &f.ref_columns).into_iter().chain(removed).map(|p| key(&f.ref_table, p).id()));
+                }
+                for other in needed.into_iter().filter(|i| stays && !wait.contains_key(i) && steps.iter().any(|(s, _)| *s == i)) {
+                    more.entry(other).or_insert_with(|| still_used(q));
                 }
             }
         }
