@@ -558,7 +558,8 @@ impl Server {
     pub async fn plan(&self, Parameters(p): Parameters<EnvParams>) -> Result<Json<PlanResult>, String> {
         let (project, mut conn, c) = self.datasource(&p.environment).await?;
         let o = open_schema_core::plan::PlanOptions::default();
-        let plan = open_schema_db::flow::build_plan(&mut conn, &project, &c, &crate::db::default_apply(&c.cmp), &o).await?;
+        let mut plan = open_schema_db::flow::build_plan(&mut conn, &project, &c, &crate::db::default_apply(&c.cmp), &o).await?;
+        plan.excluded.extend(crate::db::left_out(&c.cmp));
         let script = open_schema_core::plan::script(&plan, &c.database, &o);
         Ok(Json(PlanResult { database: c.database, warnings: c.warnings, plan, script }))
     }

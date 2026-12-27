@@ -269,7 +269,12 @@ db: string | null, rename: Rename | null,
 /**
  * Why Applica cannot include it (lint errors in the Project).
  */
-blocked: string | null, };
+blocked: string | null, 
+/**
+ * A view with two different texts and no baseline to tell why: the database writes views again in
+ * its own words, so it may be the same one. Applica never takes it by itself.
+ */
+maybe_same: boolean, };
 
 export type Comparison = { changes: Array<CompareChange>, 
 /**

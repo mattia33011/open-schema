@@ -63,6 +63,9 @@ pub struct Change {
     pub rename: Option<Rename>,
     /// Why Applica cannot include it (lint errors in the Project).
     pub blocked: Option<String>,
+    /// A view with two different texts and no baseline to tell why: the database writes views again in
+    /// its own words, so it may be the same one. Applica never takes it by itself.
+    pub maybe_same: bool,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -538,6 +541,11 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             (!eq(&p, &d) || rename.is_some()).then_some(Side::TwoWay)
         };
         let Some(mut side) = side else { continue };
+        let is_view = matches!(&k.part, Part::Object { object } if object == "view");
+        let maybe_same = is_view && lang.rewrites_views() && rename.is_none() && p.is_some() && d.is_some() && bp.is_none() && bd.is_none();
+        if maybe_same {
+            side = Side::TwoWay;
+        }
         // Guessed renames are a Sync proposal ("è un rename?"), never something to apply.
         if rename.is_some_and(|(r, ..)| r.proposed) && side != Side::Conflict {
             side = Side::Db;
@@ -553,7 +561,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             Some((r, rp, rd)) => (Some(r.clone()), if r.proposed { rp.clone() } else { p.map(|t| t.show) }, if r.proposed { d.map(|t| t.show) } else { rd.clone() }),
             None => (None, p.map(|t| t.show), d.map(|t| t.show)),
         };
-        cmp.changes.push(Change { id: k.id(), key: k, side, project, db, rename, blocked });
+        cmp.changes.push(Change { id: k.id(), key: k, side, project, db, rename, blocked, maybe_same });
     }
     cmp.changes.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(cmp)
