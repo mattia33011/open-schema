@@ -451,3 +451,30 @@ fn a_collation_inside_an_expression_is_left_out() {
     let (pg, notes) = one("CREATE TABLE p (\"collate\" TEXT CHECK (\"collate\" <> 'x COLLATE NOCASE'))", Sqlite);
     assert!(pg.contains("CHECK (\"collate\" <> 'x COLLATE NOCASE')") && notes.is_empty(), "{pg} {notes:?}");
 }
+
+#[test]
+fn the_character_set_in_front_of_a_text_is_left_out() {
+    use SourceDialect::*;
+    for (sql, d, want) in [
+        ("CREATE TABLE p (a varchar(9), CHECK (a <> _utf8mb4'x'))", Mysql, "CHECK (a <> 'x')"),
+        ("CREATE TABLE p (a varchar(9), CHECK (a <> _UTF8MB4 \"x\" COLLATE utf8mb4_bin))", Mysql, "CHECK (a <> 'x')"),
+        ("CREATE TABLE p (a varchar(9), CHECK (a in (_utf8mb4'a',_binary'b')))", Mysql, "CHECK (a IN ('a', 'b'))"),
+        ("CREATE TABLE p (a varchar(9) DEFAULT _latin1'x')", Mariadb, "a varchar(9) DEFAULT 'x'"),
+        ("CREATE TABLE p (a varchar(9), b varchar(20) GENERATED ALWAYS AS (concat(a, _utf8mb4'-')) STORED)", Mysql, "COALESCE('-'::text, '')"),
+        ("CREATE INDEX i ON p ((concat(a, _utf8mb4'x')))", Mysql, "(concat(a, 'x'))"),
+        ("CREATE VIEW v AS SELECT a FROM p WHERE a = _utf8mb4'x'", Mysql, "WHERE a = 'x';"),
+        // Columns that only look like a character set.
+        ("CREATE TABLE p (_utf8mb4 varchar(9), CHECK (_utf8mb4 <> 'x'))", Mysql, "CHECK (_utf8mb4 <> 'x')"),
+        ("CREATE VIEW v AS SELECT _name 'x' FROM p", Mysql, "_name 'x'"),
+    ] {
+        let (pg, notes) = one(sql, d);
+        assert!(pg.contains(want), "{sql}: {pg} {notes:?}");
+        assert!(!notes.iter().any(|n| n.starts_with("Lost")), "{sql}: {notes:?}");
+    }
+    // Bytes that are not this text: said, never guessed.
+    for value in ["_utf8mb4 0x41", "_binary X'41'", "_ucs2'ab'"] {
+        let c = convert(&format!("CREATE TABLE p (a varchar(9), CHECK (a <> {value}))"), Mysql, "public");
+        assert_eq!(c.statements[0].level, Level::Lost, "{value}: {}", c.statements[0].postgres);
+        assert!(!c.statements[0].postgres.contains("CHECK"), "{value}");
+    }
+}
