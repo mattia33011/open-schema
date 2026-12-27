@@ -345,7 +345,7 @@ item: string | null,
  */
 destructive: boolean, note: string | null, 
 /**
- * False for statements Postgres refuses inside a transaction (`CONCURRENTLY`).
+ * False for statements the database refuses inside a transaction (`CONCURRENTLY`).
  */
 transactional: boolean, impact: Impact | null, };
 
