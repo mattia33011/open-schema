@@ -754,12 +754,12 @@ fn type_unused(s: &Schema, q: &QName) -> bool {
 
 /// The columns of `from` that are altered in a way Postgres refuses while a view reads them: another
 /// type or collation, or created again. A view still names a renamed table or column as it was.
-fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames) -> Vec<Thing> {
+fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) -> Vec<Thing> {
     let mut out = vec![];
     for (q, a) in &from.tables {
         let Some(b) = to.tables.get(q) else { continue };
         for c in &a.columns {
-            if b.columns.iter().any(|x| x.name == c.name && (x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x))) {
+            if b.columns.iter().any(|x| x.name == c.name && (x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x, sets))) {
                 let table = renames.tables.iter().find(|(_, new)| new == q).map(|(old, _)| old);
                 let column = renames.columns.iter().find(|(t, _, new)| t == q && *new == c.name).map(|(_, old, _)| old);
                 for t in std::iter::once(q).chain(table) {
@@ -804,12 +804,13 @@ pub(crate) fn commented_view(o: &Opaque) -> Option<QName> {
 }
 
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
-/// to the database's. `renames` are done first, so data stays.
-pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
-    let first = build(from, to, renames, o, roles, &BTreeSet::new());
+/// to the database's. `renames` are done first, so data stays. `version`: see [`super::Language::migrate`].
+pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
+    let sets = sets_expression(version);
+    let first = build(from, to, renames, o, sets, roles, &BTreeSet::new());
     // An enum nothing uses can be dropped and created again: then nothing has to wait for it.
     let again: BTreeSet<QName> = first.waited.iter().filter(|q| type_unused(from, q)).cloned().collect();
-    let built = if again.is_empty() { first } else { build(from, to, renames, o, roles, &again) };
+    let built = if again.is_empty() { first } else { build(from, to, renames, o, sets, roles, &again) };
     (built.steps, built.excluded)
 }
 
@@ -821,7 +822,7 @@ struct Built {
 }
 
 /// [`migrate`], with the enums in `recreate` dropped and created again instead of altered.
-fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: &dyn Fn(&str) -> String, recreate: &BTreeSet<QName>) -> Built {
+fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: bool, roles: &dyn Fn(&str) -> String, recreate: &BTreeSet<QName>) -> Built {
     let mut ph = Phases::default();
     let mut excluded = vec![];
     let mut cur = from.clone();
@@ -863,7 +864,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
 
     for (q, a) in &cur.tables {
         let Some(b) = to.tables.get(q) else { continue };
-        create_again(&mut ph, &mut rebuild, &cur, a, b);
+        create_again(&mut ph, &mut rebuild, &cur, a, b, sets);
     }
 
     // Schemas used by new tables that the database does not have yet.
@@ -909,9 +910,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                 continue;
             };
             let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
-            alter_column(&mut ph.alter_columns, q, old, c, enums, &k);
+            alter_column(&mut ph.alter_columns, q, old, c, enums, sets, &k);
             // A column created again has no comment yet.
-            if old.comment != c.comment || (regenerates(old, c) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
+            if old.comment != c.comment || (regenerates(old, c, sets) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
                 let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
                 ph.props.push(st(format!("COMMENT ON COLUMN {qq}.{qc} IS {v}"), &k));
             }
@@ -1027,7 +1028,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     }
 
     let (ga, gb) = (groups(&cur), groups(to));
-    let rebuilt = views_reading(&retyped_columns(&cur, to, renames), &ga);
+    let rebuilt = views_reading(&retyped_columns(&cur, to, renames, sets), &ga);
 
     // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
@@ -1230,12 +1231,19 @@ fn comments(out: &mut Vec<Step>, a: Option<&Table>, b: &Table, k: &ItemKey) {
     }
 }
 
-/// A generated column added to an existing one, or STORED ↔ VIRTUAL: Postgres cannot alter it, the
-/// column is dropped and added again.
-fn regenerates(a: &Column, b: &Column) -> bool {
+/// Whether the database has `SET EXPRESSION`, which came with version 17. When the version is not known
+/// (`None`) the answer is no: what does without it works on every version.
+fn sets_expression(version: Option<&str>) -> bool {
+    version.and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).is_some_and(|major: u32| major >= 17)
+}
+
+/// A generated column added to an existing one, STORED ↔ VIRTUAL, or another expression where the
+/// database does not have `SET EXPRESSION` (`sets` false): Postgres cannot alter it, the column is
+/// dropped and added again.
+fn regenerates(a: &Column, b: &Column, sets: bool) -> bool {
     match (&a.generated, &b.generated) {
         (None, Some(_)) => true,
-        (Some(x), Some(y)) => x.stored != y.stored,
+        (Some(x), Some(y)) => x.stored != y.stored || (!sets && x.expr != y.expr),
         _ => false,
     }
 }
@@ -1243,10 +1251,10 @@ fn regenerates(a: &Column, b: &Column) -> bool {
 /// Postgres drops with a column the indexes and constraints that use it, and refuses to drop it
 /// while a foreign key points at it: for a column that is created again, those that stay as they are
 /// get dropped before it and added after it.
-fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<String>>, cur: &Schema, a: &Table, b: &Table) {
+fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<String>>, cur: &Schema, a: &Table, b: &Table, sets: bool) {
     let q = &a.name;
     let qq = quote_qname(q);
-    let columns: Vec<&str> = a.columns.iter().filter(|c| b.columns.iter().any(|x| x.name == c.name && regenerates(c, x))).map(|c| c.name.as_str()).collect();
+    let columns: Vec<&str> = a.columns.iter().filter(|c| b.columns.iter().any(|x| x.name == c.name && regenerates(c, x, sets))).map(|c| c.name.as_str()).collect();
     if columns.is_empty() {
         return;
     }
@@ -1295,13 +1303,16 @@ fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<
     }
 }
 
-/// `enums`: whether both types are enums, between which there is no cast.
-fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: bool, k: &ItemKey) {
+/// `enums`: whether both types are enums, between which there is no cast. `sets`: as for [`regenerates`].
+fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
     let pre = format!("ALTER TABLE {} ALTER COLUMN {}", quote_qname(q), quote_ident(&b.name));
     let qq = quote_qname(q);
     let qc = quote_ident(&b.name);
-    if regenerates(a, b) {
-        out.push(destructive(st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k), crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None));
+    if regenerates(a, b, sets) {
+        let drop = st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), k);
+        // Values that an expression gives are computed again: nothing is lost.
+        let computed = a.generated.is_some() && a.generated.as_ref().map(|g| g.stored) == b.generated.as_ref().map(|g| g.stored);
+        out.push(if computed { drop } else { destructive(drop, crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None) });
         out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
         return;
     }
@@ -1374,4 +1385,16 @@ fn identity_word(i: Identity) -> &'static str {
 /// Every column as an `OWNED BY` names it.
 fn columns_of(s: &Schema) -> BTreeSet<String> {
     s.tables.values().flat_map(|t| t.columns.iter().map(|c| format!("{}.{}", quote_qname(&t.name), quote_ident(&c.name)))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_expression_needs_a_known_version_from_17() {
+        for (version, has) in [(Some("18.1"), true), (Some("17.0 (Debian 17.0-1)"), true), (Some("17beta1"), true), (Some("16.4"), false), (Some("9.6.24"), false), (Some(""), false), (Some("x"), false), (None, false)] {
+            assert_eq!(sets_expression(version), has, "{version:?}");
+        }
+    }
 }
