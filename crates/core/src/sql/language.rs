@@ -162,7 +162,7 @@ impl Dialect {
     pub fn language(self) -> Result<&'static dyn Language, String> {
         match self {
             Dialect::Postgres => Ok(&super::postgres::Postgres),
-            d => Err(crate::tr!("il dialetto {d} non è ancora letto", "dialect {d} is not read yet")),
+            d => Err(d.not_read()),
         }
     }
 }

@@ -227,3 +227,19 @@ fn a_dialect_that_is_not_read_yet_has_no_script() {
         assert!(e.contains("sqlite") && e.contains("not read yet"), "{e}");
     }
 }
+
+#[test]
+fn what_a_database_cannot_have_is_not_compared() {
+    let ds = datasource();
+    let sql = "CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'a';\nCOMMENT ON COLUMN s.t.id IS 'b';\nALTER TABLE s.t OWNER TO app;\nGRANT SELECT ON s.t TO reader;";
+    let mut s = pg().read("t.sql", sql).unwrap().0;
+    let o = CompareOptions { manage_grants: true, ..options(&ds) };
+    let left = |s: &Schema| {
+        let p = prepare_project(s, &o);
+        let t = p.tables.values().next().unwrap();
+        (t.comment.is_some(), t.columns[0].comment.is_some(), t.owner.is_some(), p.opaque.iter().any(|x| x.kind == "grant"))
+    };
+    assert_eq!(left(&s), (true, true, true, true));
+    s.dialect = Dialect::Sqlite;
+    assert_eq!(left(&s), (false, false, false, false));
+}

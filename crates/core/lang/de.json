@@ -281,7 +281,7 @@
  "deleted {d}": "gelöscht {d}",
  "dialect {d} not supported yet: only postgres for now": "Dialekt {d} wird noch nicht unterstützt: vorerst nur postgres",
  "dialect {name} is not supported: the supported ones are {list}": "Dialekt {name} wird nicht unterstützt: unterstützt werden {list}",
- "dialect {d} is not read yet": "Dialekt {d} wird noch nicht gelesen",
+ "dialect {self} is not read yet": "Dialekt {self} wird noch nicht gelesen",
  "docs needs --out <file.html>": "docs braucht --out <Datei.html>",
  "empty": "leer",
  "empty CHECK": "leeres CHECK",

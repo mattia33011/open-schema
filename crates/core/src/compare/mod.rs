@@ -128,10 +128,16 @@ fn opaque_kept(o: &Opaque, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) 
 
 fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) -> bool) -> Schema {
     let mut out = Schema { dialect: s.dialect, ..Schema::default() };
+    // What the database cannot have is never a difference: only the Project has it.
+    let (comments, roles) = s.dialect.capabilities().map_or((true, true), |c| (c.comments, c.roles));
     for (q, t) in s.tables.iter().filter(|(q, _)| keep(q)) {
         let mut t = t.clone();
         strip_table(&mut t);
-        t.owner = t.owner.map(|o| role(&o));
+        t.owner = t.owner.filter(|_| roles).map(|o| role(&o));
+        if !comments {
+            t.comment = None;
+            t.columns.iter_mut().for_each(|c| c.comment = None);
+        }
         // Primary key and identity columns are NOT NULL whether the text says it or not.
         let pk: Vec<String> = t.constraints.iter().filter_map(|c| match &c.kind {
             ConstraintKind::PrimaryKey { columns } => Some(columns.clone()),
@@ -145,7 +151,7 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
     let kept = s.opaque.iter().filter(|o| opaque_kept(o, keep, scoped));
     let (gr, rest): (Vec<&Opaque>, Vec<&Opaque>) = kept.partition(|o| o.kind == "grant");
     out.opaque = rest.into_iter().map(|o| Opaque { annotations: vec![], source: None, ..o.clone() }).collect();
-    if let (true, Ok(lang)) = (grants, s.dialect.language()) {
+    if let (true, Ok(lang)) = (grants && roles, s.dialect.language()) {
         out.opaque.extend(grants::normalize_all(lang, &gr, role));
     }
     out
