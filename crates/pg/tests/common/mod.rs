@@ -2,7 +2,7 @@
 //! Project plus config folder pointing at it. Set OPEN_SCHEMA_SKIP_DOCKER=1 to skip them.
 #![allow(dead_code)]
 
-use open_schema_core::datasource::{Datasource, Datasources, Targets};
+use open_schema_core::datasource::{datasources_path, Datasource, Datasources, Targets};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -121,7 +121,8 @@ impl Setup {
         self.project.path()
     }
 
+    /// Where the program looks for it on this system, with `config` as home folder.
     pub fn datasources(&self) -> PathBuf {
-        self.config.path().join("open-schema/datasources.yaml")
+        datasources_path(&|_| Some(self.config.path().to_string_lossy().into())).unwrap()
     }
 }
