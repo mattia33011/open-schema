@@ -402,6 +402,11 @@ fn is_of_type(data_type: &str, q: &QName) -> bool {
     base == quote_qname(q) || (q.schema == "public" && base == quote_ident(&q.name))
 }
 
+/// Whether it is an enum of the schema, or an array of one.
+fn is_enum(s: &Schema, data_type: &str) -> bool {
+    s.opaque.iter().any(|o| o.kind == "type" && o.name.as_ref().is_some_and(|q| is_of_type(data_type, q)) && labels(&[o]).is_some())
+}
+
 /// Whether something that stays in place uses the type `q`, so it cannot be dropped.
 fn type_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
     let name = quote_qname(q);
@@ -960,7 +965,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                 }
                 continue;
             };
-            alter_column(&mut ph.alter_columns, q, old, c, &k);
+            let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
+            alter_column(&mut ph.alter_columns, q, old, c, enums, &k);
             // A column created again has no comment yet.
             if old.comment != c.comment || (regenerates(old, c) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
                 let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
@@ -1346,7 +1352,8 @@ fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<
     }
 }
 
-fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &ItemKey) {
+/// `enums`: whether both types are enums, between which there is no cast.
+fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: bool, k: &ItemKey) {
     let pre = format!("ALTER TABLE {} ALTER COLUMN {}", quote_qname(q), quote_ident(&b.name));
     let qq = quote_qname(q);
     let qc = quote_ident(&b.name);
@@ -1370,7 +1377,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, k: &Item
     }
     if a.data_type != b.data_type || a.collation != b.collation {
         let coll = b.collation.as_ref().map(|c| format!(" COLLATE {c}")).unwrap_or_default();
-        let using = if b.generated.is_some() { String::new() } else { format!(" USING {qc}::{}", b.data_type) };
+        let using = if b.generated.is_some() { String::new() } else { format!(" USING {qc}{}::{}", if enums { "::text" } else { "" }, b.data_type) };
         let s = st(format!("{pre} TYPE {}{coll}{using}", b.data_type), k);
         if widening(&a.data_type, &b.data_type) {
             out.push(s);
