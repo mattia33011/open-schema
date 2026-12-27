@@ -377,3 +377,18 @@ fn a_view_created_again_without_privileges_in_the_project_says_so() {
     let f = inc(&s("bigint", grant), &s("int", grant), true).unwrap();
     assert!(!f[0].sql.contains("are lost"), "{}", f[0].sql);
 }
+
+#[test]
+fn privileges_of_a_view_that_does_not_change() {
+    let v = |g: &str| format!("CREATE TABLE s.t (id int);\nCREATE VIEW s.\"V x\" AS SELECT id FROM s.t;\n{g}");
+    let (none, one, two) = (v(""), v("GRANT SELECT ON TABLE s.\"V x\" TO a;"), v("GRANT SELECT ON TABLE s.\"V x\" TO a;\nGRANT SELECT ON TABLE s.\"V x\" TO b;"));
+    // The file has all of them, and nothing depends on the view being there already.
+    let f = inc(&two, &one, false).unwrap();
+    assert_eq!(names(&f), ["R__80_s.V_x.sql"]);
+    assert!(f[0].sql.contains("TO a;") && f[0].sql.contains("TO b;"), "{}", f[0].sql);
+    assert_eq!(names(&inc(&one, &none, false).unwrap()), ["R__80_s.V_x.sql"]);
+    let f = inc(&one, &two, true).unwrap();
+    assert_eq!(names(&f), ["V202601020304__my_change.sql", "R__80_s.V_x.sql"]);
+    assert!(f[0].sql.contains("IF to_regclass('s.\"V x\"') IS NOT NULL THEN\n    REVOKE SELECT ON TABLE s.\"V x\" FROM b;"), "{}", f[0].sql);
+    assert!(baseline(&sch(&two), TS, "x").iter().any(|f| f.name == "R__80_s.V_x.sql"));
+}
