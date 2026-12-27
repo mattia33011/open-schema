@@ -615,10 +615,9 @@ fn default_uses(sql: &str, q: &QName, value: &str) -> bool {
 
 /// Postgres refuses to use an enum value in the transaction that adds it: the changes that do are
 /// left out, to be applied after it, and so are those that depend on them. `values` are the new
-/// ones, `true` for those of an enum left to the user, which the plan does not add. `dropped` are the objects the plan drops, and
-/// `restored` the views whose unchanged triggers it creates again. Returns the enums with a value
-/// that something waits for.
-fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName, String, bool)], dropped: &BTreeSet<(String, QName)>, restored: &BTreeSet<QName>, excluded: &mut Vec<(String, String)>) -> BTreeSet<QName> {
+/// ones, `true` for those of an enum left to the user, which the plan does not add. `dropped`
+/// are the objects the plan drops. Returns the enums with a value that something waits for.
+fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName, String, bool)], dropped: &BTreeSet<(String, QName)>, excluded: &mut Vec<(String, String)>) -> BTreeSet<QName> {
     let mut wait: BTreeMap<String, String> = BTreeMap::new();
     let mut enums = BTreeSet::new();
     let steps: Vec<(&String, &str)> = [&ph.early_objects, &ph.drop_parts, &ph.create_tables, &ph.alter_columns, &ph.add_constraints, &ph.indexes, &ph.fks, &ph.late_objects, &ph.drop_columns, &ph.drop_tables, &ph.drop_early_objects, &ph.drop_objects, &ph.props, &ph.outside]
@@ -1211,7 +1210,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
     }
 
-    let waited = wait_for_values(&mut ph, &cur, to, &values, &dropped, &restored, &mut excluded);
+    let waited = wait_for_values(&mut ph, &cur, to, &values, &dropped, &mut excluded);
     // A view that waits is not dropped, so it still has its triggers.
     for q in restored.iter().filter(|q| excluded.iter().any(|(i, _)| *i == key(q, Part::Object { object: "view".into() }).id())) {
         let item = Some(key(q, Part::Object { object: "trigger".into() }).id());
