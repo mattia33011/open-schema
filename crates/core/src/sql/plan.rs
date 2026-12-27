@@ -771,6 +771,29 @@ fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) ->
     out
 }
 
+/// The columns that change type or go away while a policy uses them, which PostgreSQL refuses.
+pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
+    let mut out = vec![];
+    for o in from.opaque.iter().filter(|o| o.name.is_none() && o.sql.to_uppercase().contains("POLICY")) {
+        let Ok(parsed) = pg_query::parse(&o.sql, 0) else { continue };
+        let Some(NodeEnum::CreatePolicyStmt(p)) = parsed.protobuf.stmts.first().and_then(|s| s.stmt.as_ref()?.node.clone()) else { continue };
+        let mut used = Refs::default();
+        used.add(&o.sql);
+        for (q, a) in &from.tables {
+            let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
+            let Some(b) = to.tables.get(now).filter(|_| used.relations.contains(q)) else { continue };
+            for c in &a.columns {
+                let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
+                let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x, sets_expression(version)));
+                if changes && used.columns.contains(&c.name) {
+                    out.push((q.clone(), c.name.clone(), p.policy_name.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The views that have to be dropped and created again around those column changes: the ones that
 /// read such a column, and the ones that read them.
 fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaque>>) -> BTreeSet<(String, QName)> {
