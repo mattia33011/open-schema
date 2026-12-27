@@ -1,15 +1,13 @@
 //! The steps every front end (app, CLI, MCP) runs the same way: find the datasource of an
 //! environment, read the database, compare, plan, apply and keep the baseline (SPEC §5).
 
-use crate::connect::ssl_warning;
-use crate::driver::Postgres;
+use crate::apply::{self, Outcome};
+use crate::driver::{Driver, ReadSchema, Reader, Stats, TableRows, TestReport, Writer};
+use crate::secret::{Password, Secrets};
 use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
-use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, Targets};
-use open_schema_db::apply::{self, Outcome};
-use open_schema_db::driver::{Driver, ReadSchema, Reader, Stats, TableRows, TestReport, Writer};
-use open_schema_db::secret::{Password, Secrets};
+use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, SslMode, Targets};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -19,10 +17,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
 
-const DRIVER: &dyn Driver = &Postgres;
-
 /// The connection that reads, with what is needed to open the one that writes.
 pub struct Conn {
+    driver: &'static dyn Driver,
     reader: Box<dyn Reader>,
     /// The datasource as it was when this connection opened: Apply writes there, even if it was
     /// edited since then.
@@ -31,19 +28,20 @@ pub struct Conn {
 }
 
 impl Conn {
-    async fn open(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, String> {
+    async fn open(driver: &'static dyn Driver, ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, String> {
         let password = secrets.password(ds);
-        Ok(Conn { reader: DRIVER.read(ds, password.as_ref()).await?, ds: ds.clone(), password })
+        Ok(Conn { driver, reader: driver.read(ds, password.as_ref()).await?, ds: ds.clone(), password })
     }
 }
 
-pub async fn test_connection(ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, String> {
-    DRIVER.test(ds, secrets.password(ds).as_ref()).await
+pub async fn test_connection(driver: &dyn Driver, ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, String> {
+    driver.test(ds, secrets.password(ds).as_ref()).await
 }
 
-/// Usage statistics, for the databases that give them.
-pub async fn stats(conn: &mut Conn, ds: &Datasource) -> Result<Option<Stats>, String> {
-    conn.reader.stats(ds, &ds.scope).await
+/// Usage statistics; an error for the databases that do not give them, never an empty list.
+pub async fn stats(conn: &mut Conn, ds: &Datasource) -> Result<Stats, String> {
+    let stats = conn.reader.stats(ds, &ds.scope).await?;
+    stats.ok_or_else(|| open_schema_core::tr!("Le statistiche d'uso non sono disponibili per i database {}", "Usage statistics are not available for {} databases", ds.dialect))
 }
 
 /// A datasource with the Project environment it serves.
@@ -98,7 +96,7 @@ pub fn options<'a>(project: &Project, t: &'a Target) -> Result<CompareOptions<'a
 /// Uncommitted changes to the Schema SQL, diagrams or settings (`git status`); empty outside Git.
 pub fn uncommitted(root: &Path) -> Vec<String> {
     let mut cmd = std::process::Command::new("git");
-    for v in open_schema_db::secret::secret_vars() {
+    for v in crate::secret::secret_vars() {
         cmd.env_remove(v);
     }
     let out = cmd.arg("-C").arg(root).args(["status", "--porcelain", "--", "schema", "diagrams", "open-schema.yaml"]).output();
@@ -134,8 +132,8 @@ pub struct SchemaInfo {
 }
 
 /// Connects and lists only the schemas (READ ONLY): the first step of Sync, before the real read.
-pub async fn list_schemas(project: &Project, target: &Target, secrets: &Secrets<'_>) -> Result<Vec<SchemaInfo>, String> {
-    let mut conn = Conn::open(&target.ds, secrets).await?;
+pub async fn list_schemas(driver: &'static dyn Driver, project: &Project, target: &Target, secrets: &Secrets<'_>) -> Result<Vec<SchemaInfo>, String> {
+    let mut conn = Conn::open(driver, &target.ds, secrets).await?;
     let Some(names) = conn.reader.schemas().await? else { return Ok(vec![]) };
     let mut out: std::collections::BTreeMap<String, SchemaInfo> = names.into_iter().map(|(name, n)| (name.clone(), SchemaInfo { name, db_tables: n, project_tables: 0 })).collect();
     for q in project.schema.tables.keys() {
@@ -148,8 +146,24 @@ pub async fn list_schemas(project: &Project, target: &Target, secrets: &Secrets<
 pub const MAX_ROWS: u32 = 1000;
 
 /// Reads up to `limit` rows of `table`, those matching the SQL condition `filter` (may be empty).
-pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, filter: &str, limit: u32) -> Result<TableRows, String> {
-    Conn::open(ds, secrets).await?.reader.rows(table, filter, limit.clamp(1, MAX_ROWS)).await
+pub async fn read_table(driver: &'static dyn Driver, ds: &Datasource, secrets: &Secrets<'_>, table: &QName, filter: &str, limit: u32) -> Result<TableRows, String> {
+    Conn::open(driver, ds, secrets).await?.reader.rows(table, filter, limit.clamp(1, MAX_ROWS)).await
+}
+
+/// A warning when a protected environment is reached without verified encryption.
+fn ssl_warning(ds: &Datasource, protected: bool) -> Option<String> {
+    (protected && matches!(ds.ssl, SslMode::Disable | SslMode::Prefer))
+        .then(|| open_schema_core::tr!("Ambiente protetto con SSL «{}»: la connessione può non essere cifrata. Usa almeno «require».", "Protected environment with SSL “{}”: the connection may not be encrypted. Use at least “require”.", ssl_name(ds.ssl)))
+}
+
+fn ssl_name(m: SslMode) -> &'static str {
+    match m {
+        SslMode::Disable => "disable",
+        SslMode::Prefer => "prefer",
+        SslMode::Require => "require",
+        SslMode::VerifyCa => "verify-ca",
+        SslMode::VerifyFull => "verify-full",
+    }
 }
 
 /// Privileges are always read: the compare hides them when the Project does not manage them, but a
@@ -157,9 +171,9 @@ pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, f
 const GRANTS: bool = true;
 
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
-pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
+pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
     let start = Instant::now();
-    let mut conn = Conn::open(&target.ds, secrets).await?;
+    let mut conn = Conn::open(driver, &target.ds, secrets).await?;
     let ReadSchema { schema: db, mut warnings } = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
     let server = conn.reader.server().clone();
     warnings.extend(ssl_warning(&target.ds, target.protected));
@@ -195,7 +209,7 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
 pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
     // The guard runs first: a refused Apply does not even open the connection that writes.
     open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.reader.server().database, confirm)?;
-    let mut writer = DRIVER.write(&conn.ds, conn.password.as_ref()).await?;
+    let mut writer = conn.driver.write(&conn.ds, conn.password.as_ref()).await?;
     let now = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
     if now.schema != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
@@ -218,4 +232,69 @@ async fn baseline_after_apply(writer: &mut dyn Writer, project: &Project, c: &Co
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
     let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after.schema, &co), &c.cmp, &applied);
     baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::{Answer, Server};
+
+    /// A database without schemas and statistics: only what is mandatory.
+    struct Plain(Server);
+
+    impl Driver for Plain {
+        fn read<'a>(&'a self, _: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, Box<dyn Reader>> {
+            Box::pin(async { Ok(Box::new(Plain(self.0.clone())) as Box<dyn Reader>) })
+        }
+        fn write<'a>(&'a self, _: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, Box<dyn Writer>> {
+            Box::pin(async { Err("no".into()) })
+        }
+        fn test<'a>(&'a self, _: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, TestReport> {
+            Box::pin(async { Err("no".into()) })
+        }
+    }
+
+    impl Reader for Plain {
+        fn server(&self) -> &Server {
+            &self.0
+        }
+        fn schema<'a>(&'a mut self, _: &'a Datasource, _: &'a [String], _: bool) -> Answer<'a, ReadSchema> {
+            Box::pin(async { Ok(ReadSchema { schema: Schema::default(), warnings: vec![] }) })
+        }
+        fn rows<'a>(&'a mut self, _: &'a QName, filter: &'a str, limit: u32) -> Answer<'a, TableRows> {
+            Box::pin(async move { Ok(TableRows { columns: vec![filter.into()], rows: vec![vec![Some(limit.to_string())]] }) })
+        }
+        fn counts<'a>(&'a mut self, _: &'a [String]) -> Answer<'a, Vec<Result<i64, String>>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+    }
+
+    #[tokio::test]
+    async fn what_a_database_does_not_have_is_said() {
+        let driver: &'static dyn Driver = Box::leak(Box::new(Plain(Server { version: "3".into(), database: "f".into() })));
+        let mut ds = crate::secret::sample("x");
+        ds.dialect = open_schema_core::dialect::Dialect::Sqlite;
+        ds.keyring = false;
+        let secrets = Secrets { keyring: &crate::secret::OsKeyring, pgpass: None, env: &|_| None };
+        let mut conn = Conn::open(driver, &ds, &secrets).await.unwrap();
+        assert_eq!(stats(&mut conn, &ds).await.unwrap_err(), "Usage statistics are not available for sqlite databases");
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::create(dir.path(), "x").unwrap();
+        let target = Target { ds: ds.clone(), env: None, protected: true };
+        assert_eq!(list_schemas(driver, &project, &target, &secrets).await.unwrap(), []);
+        // The limit on the rows does not depend on the driver.
+        let rows = read_table(driver, &ds, &secrets, &QName::new("a", "b"), "c", 1_000_000).await.unwrap().rows;
+        assert_eq!(rows, [[Some(MAX_ROWS.to_string())]]);
+    }
+
+    #[test]
+    fn protected_environments_warn_below_require() {
+        let mut d = crate::secret::sample("x");
+        for (m, warn) in [(SslMode::Disable, true), (SslMode::Prefer, true), (SslMode::Require, false), (SslMode::VerifyFull, false)] {
+            d.ssl = m;
+            assert_eq!(ssl_warning(&d, true).is_some(), warn, "{m:?}");
+            assert!(ssl_warning(&d, false).is_none());
+        }
+    }
 }

@@ -24,10 +24,20 @@ impl Dialect {
         ["postgres", "mysql", "mariadb", "mssql", "sqlite"][self as usize]
     }
 
+    /// Whether distributed builds open it.
+    pub fn released(self) -> bool {
+        self == Self::Postgres
+    }
+
     /// Whether this build opens it: unreleased dialects open in tests and development builds
     /// (`cargo run`, `tauri dev`), never in distributed ones, which are built in release.
     pub fn supported(self) -> bool {
-        self == Self::Postgres || cfg!(debug_assertions)
+        self.supported_in(cfg!(debug_assertions))
+    }
+
+    /// [`Dialect::supported`] for a development build or a distributed one.
+    pub fn supported_in(self, development: bool) -> bool {
+        self.released() || development
     }
 }
 

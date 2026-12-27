@@ -16,8 +16,9 @@ use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
 use open_schema_db::apply::{Outcome, Status};
 #[cfg(unix)]
-use open_schema_pg::flow::test_connection;
-use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared, Conn};
+use open_schema_db::flow::test_connection;
+use open_schema_pg::driver::Postgres;
+use open_schema_db::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared, Conn};
 use open_schema_db::secret::{Keyring, Secrets};
 use std::path::Path;
 
@@ -39,7 +40,7 @@ async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<Strin
     let project = Project::open(s.root()).unwrap();
     let all = Datasources::load(&s.datasources()).unwrap();
     let target = by_env(&project, &all, env)?;
-    run_compare(&project, target, &Secrets { keyring: &NoKeyring, pgpass: pgpass.map(Path::to_path_buf), env: vars }).await
+    run_compare(&Postgres, &project, target, &Secrets { keyring: &NoKeyring, pgpass: pgpass.map(Path::to_path_buf), env: vars }).await
 }
 
 async fn compare(s: &Setup, env: &str) -> (Conn, Compared) {
@@ -323,7 +324,7 @@ async fn credentials_never_leak() {
     compare_with(&s, "dev", &var(RIGHT), None).await.unwrap();
     let ds = pg.datasource("dev", "dev");
     let secrets = Secrets { keyring: &NoKeyring, pgpass: None, env: &var(RIGHT) };
-    assert_eq!(test_connection(&ds, &secrets).await.unwrap().database, "dev");
+    assert_eq!(test_connection(&Postgres, &ds, &secrets).await.unwrap().database, "dev");
 
     // Refused: wrong password, no password, a pgpass file others can read.
     write(line(WRONG), 0o600);
@@ -335,7 +336,7 @@ async fn credentials_never_leak() {
     write(line(RIGHT), 0o644);
     errors.push(compare_with(&s, "dev", &none, Some(&pgpass)).await.err().unwrap());
     let wrong_env = Secrets { keyring: &NoKeyring, pgpass: None, env: &var(WRONG) };
-    errors.push(test_connection(&ds, &wrong_env).await.unwrap_err());
+    errors.push(test_connection(&Postgres, &ds, &wrong_env).await.unwrap_err());
     for e in &errors {
         assert!(e.contains("password") || e.contains("autenticazione"), "{e}");
         for pw in [RIGHT, WRONG] {

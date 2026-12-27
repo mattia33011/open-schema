@@ -137,22 +137,6 @@ pub fn tls_connector(ds: &Datasource) -> Result<Option<native_tls::TlsConnector>
     b.build().map(Some).map_err(|e| format!("TLS: {e}"))
 }
 
-/// A warning when a protected environment is reached without verified encryption.
-pub fn ssl_warning(ds: &Datasource, protected: bool) -> Option<String> {
-    (protected && matches!(ds.ssl, SslMode::Disable | SslMode::Prefer))
-        .then(|| open_schema_core::tr!("Ambiente protetto con SSL «{}»: la connessione può non essere cifrata. Usa almeno «require».", "Protected environment with SSL “{}”: the connection may not be encrypted. Use at least “require”.", ssl_name(ds.ssl)))
-}
-
-pub fn ssl_name(m: SslMode) -> &'static str {
-    match m {
-        SslMode::Disable => "disable",
-        SslMode::Prefer => "prefer",
-        SslMode::Require => "require",
-        SslMode::VerifyCa => "verify-ca",
-        SslMode::VerifyFull => "verify-full",
-    }
-}
-
 async fn handshake<S>(cfg: &Config, stream: S, tls: Option<native_tls::TlsConnector>, host: &str) -> Result<Result<Started, tokio_postgres::Error>, tokio::time::error::Elapsed>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -291,15 +275,5 @@ mod tests {
         }
         d.ssl_root_cert = Some("/nonexistent/ca.pem".into());
         assert!(tls_connector(&d).unwrap_err().contains("ca.pem"));
-    }
-
-    #[test]
-    fn protected_environments_warn_below_require() {
-        let mut d = open_schema_db::secret::sample("x");
-        for (m, warn) in [(SslMode::Disable, true), (SslMode::Prefer, true), (SslMode::Require, false), (SslMode::VerifyFull, false)] {
-            d.ssl = m;
-            assert_eq!(ssl_warning(&d, true).is_some(), warn, "{m:?}");
-            assert!(ssl_warning(&d, false).is_none());
-        }
     }
 }
