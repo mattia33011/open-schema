@@ -1154,16 +1154,16 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     // GRANTs, only for objects whose GRANTs the target states.
     for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
         let want = grants::privileges(stmts);
-        // A view created again has none of its privileges yet.
-        let had = ga.get(&(kind.clone(), q.clone())).filter(|_| !again.contains(q));
-        let have = grants::privileges(had.map(Vec::as_slice).unwrap_or(&[]));
+        let have = grants::privileges(ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
         let k = key(q, Part::Grants);
         let qq = quote_qname(q);
         let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
         let roles_all: BTreeSet<&String> = want.keys().chain(have.keys()).collect();
         for r in roles_all {
             let (w, h) = (want.get(r).cloned().unwrap_or_default(), have.get(r).cloned().unwrap_or_default());
-            let add: Vec<String> = w.difference(&h).cloned().collect();
+            // A view created again has none of its privileges yet. It may also wait and stay as it
+            // is: what the Project removes is revoked from what the database has.
+            let add: Vec<String> = if again.contains(q) { w.iter().cloned().collect() } else { w.difference(&h).cloned().collect() };
             let del: Vec<String> = h.difference(&w).cloned().collect();
             if !add.is_empty() {
                 ph.props.push(st(format!("GRANT {} ON TABLE {qq} TO {}", add.join(", "), who(r)), &k));

@@ -623,3 +623,17 @@ fn a_materialized_view_created_again_keeps_its_index() {
     apply(&pg, "mat", &s(""), &s(" WHERE (id > 0)"));
     assert_eq!(pg.value("mat", "SELECT count(*) FROM pg_indexes WHERE indexname = 'z_id'"), "1");
 }
+
+/// The view counts as created again, but stays because a waiting one reads it.
+#[test]
+fn a_privilege_removed_from_a_view_that_stays_is_revoked() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE reader;").unwrap();
+    let views = |y: &str, v: &str, grant: &str| format!("CREATE VIEW public.y AS SELECT id, m FROM public.k{y}; CREATE VIEW public.z AS SELECT id, m FROM public.y; CREATE VIEW public.v AS SELECT id FROM public.z{v}; GRANT {grant} ON TABLE public.z TO reader;");
+    pg.psql("postgres", &format!("{} {}", enum_in_use("'a'"), views("", "", "INSERT, SELECT"))).unwrap();
+    let new = format!("{} {}", enum_in_use("'a', 'c'"), views(" WHERE (id > 0)", " WHERE (m = 'c'::public.m)", "SELECT"));
+    let first = apply_all(&pg, "postgres", &new);
+    assert!(first.excluded.iter().any(|(item, _)| item == "view:public.z"), "{:?}", first.excluded);
+    assert_eq!(pg.value("postgres", "SELECT has_table_privilege('reader', 'public.z', 'INSERT')"), "f");
+    assert_eq!(pg.value("postgres", "SELECT has_table_privilege('reader', 'public.z', 'SELECT')"), "t");
+}
