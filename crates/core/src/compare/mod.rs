@@ -98,7 +98,7 @@ pub struct CompareOptions<'a> {
 }
 
 impl CompareOptions<'_> {
-    fn grants(&self) -> bool {
+    pub(crate) fn grants(&self) -> bool {
         self.manage_grants && !self.ds.ignore_grants
     }
 }

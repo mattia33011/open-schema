@@ -467,7 +467,8 @@ fn function_in_use_with_a_new_signature_is_left_to_the_user() {
         "CREATE TABLE s.t (id int DEFAULT s.f(1));",
         "CREATE TABLE s.t (id int CHECK (s.f(id) > 0));",
         "CREATE TABLE s.t (id int);\nCREATE INDEX i ON s.t (s.f(id));",
-        "CREATE VIEW s.v AS SELECT s.f(1) AS x;",
+        // The view could be created again, the default could not.
+        "CREATE VIEW s.v AS SELECT s.f(1) AS x;\nCREATE TABLE s.t (id int DEFAULT s.f(1));",
     ] {
         let (steps, ex) = mig_full(&format!("{}\n{used}", f("int")), &format!("{}\n{used}", f("bigint")), &Renames::default(), &PlanOptions::default());
         assert!(steps.is_empty(), "{used}: {:?}", steps_sql(&steps));
@@ -480,6 +481,10 @@ fn function_in_use_with_a_new_signature_is_left_to_the_user() {
         let (_, ex) = mig_full(&format!("{}\n{free}", f("int")), &format!("{}\n{free}", f("bigint")), &Renames::default(), &PlanOptions::default());
         assert!(ex.is_empty(), "{free}: {ex:?}");
     }
+    // A view that stays is created again around the function.
+    let view = "CREATE VIEW s.v AS SELECT s.f(1) AS x;";
+    let v = mig(&format!("{}\n{view}", f("int")), &format!("{}\n{view}", f("bigint")));
+    assert!(pos(&v, "DROP VIEW") < pos(&v, "DROP FUNCTION") && pos(&v, "CREATE OR REPLACE FUNCTION") < pos(&v, "CREATE VIEW"), "{v:?}");
     let v = mig(&format!("{}\nCREATE VIEW s.v AS SELECT s.f(1) AS x;", f("int")), &f("bigint"));
     assert!(pos(&v, "DROP VIEW") < pos(&v, "DROP FUNCTION"), "{v:?}");
 }

@@ -348,3 +348,22 @@ async fn credentials_never_leak() {
         assert!(!dbg.contains(RIGHT) && !dbg.contains(WRONG), "{dbg}");
     }
 }
+
+/// Privileges given by hand are no difference, and a view that Apply creates again keeps them.
+#[tokio::test]
+async fn a_view_created_again_keeps_the_privileges_given_by_hand() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    assert!(!Project::open(s.root()).unwrap().config.manage_grants);
+    align(&s, "dev").await;
+    pg.psql("dev", "CREATE ROLE report; GRANT SELECT ON store.v_order_total TO report;").unwrap();
+    assert_clean(&s, "dev").await;
+    let file = s.root().join("schema/store/views/v_order_total.sql");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("AS total"));
+    std::fs::write(&file, text.replacen("AS total", "AS total, count(*) AS n", 1)).unwrap();
+    align(&s, "dev").await;
+    assert_eq!(pg.value("dev", "SELECT count(*) FROM information_schema.columns WHERE table_name = 'v_order_total' AND column_name = 'n'"), "1");
+    assert_eq!(pg.value("dev", "SELECT has_table_privilege('report', 'store.v_order_total', 'SELECT')"), "t");
+    assert_clean(&s, "dev").await;
+}

@@ -7,7 +7,7 @@
 
 use crate::compare::sync::{get_part, set_part, PartValue};
 use crate::compare::{grants, rename_column_in, rename_table_in, normalize_stmt, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
-use crate::datasource::role_to_db;
+use crate::datasource::{role_from_db, role_to_db};
 use crate::ddl::{relations, topo, view_deps};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
@@ -260,18 +260,33 @@ fn calls(sql: &str, q: &QName) -> bool {
     })
 }
 
-/// Whether something that stays in place while the function is dropped depends on it.
-fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
-    let in_tables = s.tables.values().any(|t| {
+/// Whether a default, a generated column, a check or an index calls the function.
+fn called_by_tables(s: &Schema, q: &QName) -> bool {
+    s.tables.values().any(|t| {
         t.columns.iter().any(|c| c.default.iter().chain(c.generated.iter().map(|g| &g.expr)).any(|e| calls(e, q)))
             || t.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::Check { expr } if calls(expr, q)))
             || t.indexes.iter().any(|i| calls(&i.definition, q))
-    });
+    })
+}
+
+/// The functions that change and have to be dropped and created again: `CREATE OR REPLACE` is not
+/// how they are written, or it cannot make the change.
+fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
+    let remade = |(kind, q): &(String, QName), old: &[&Opaque]| {
+        let Some(new) = to.get(&(kind.clone(), q.clone())).filter(|new| kind == "function" && norm_set(old) != norm_set(new)) else { return false };
+        // Same signature: the replacement happens in place (another one would add an overload).
+        !(replaces_in_place(kind, new) && drop_object(kind, q, old) == drop_object(kind, q, new) && keeps_signature(old, new))
+    };
+    from.iter().filter(|(kq, old)| remade(kq, old)).map(|((_, q), _)| q.clone()).collect()
+}
+
+/// Whether something that stays in place while the function is dropped depends on it.
+fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
     // Views and triggers that change are dropped before the function.
     let in_objects = s.opaque.iter().any(|o| {
         !matches!(o.kind.as_str(), "function" | "grant") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
     });
-    in_tables || in_objects
+    called_by_tables(s, q) || in_objects
 }
 
 /// The single `CREATE` statement of a type or a sequence.
@@ -748,8 +763,11 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
     enums
 }
 
-fn groups(s: &Schema) -> BTreeMap<(String, QName), Vec<&Opaque>> {
-    let mut m: BTreeMap<(String, QName), Vec<&Opaque>> = BTreeMap::new();
+/// The statements of each object kept as text, by kind and name.
+type Groups<'a> = BTreeMap<(String, QName), Vec<&'a Opaque>>;
+
+fn groups(s: &Schema) -> Groups<'_> {
+    let mut m = Groups::new();
     for o in &s.opaque {
         if let Some(n) = &o.name {
             let kind = if o.kind == "table-part" { "table" } else { o.kind.as_str() };
@@ -835,7 +853,7 @@ fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaqu
 }
 
 /// The view of a `COMMENT ON [MATERIALIZED] VIEW`: such a statement is kept without a name.
-fn commented_view(o: &Opaque) -> Option<QName> {
+pub(crate) fn commented_view(o: &Opaque) -> Option<QName> {
     let NodeEnum::CommentStmt(c) = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
     if !matches!(ObjectType::try_from(c.objtype), Ok(ObjectType::ObjectView | ObjectType::ObjectMatview)) {
         return None;
@@ -937,7 +955,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
             }
             continue;
         };
-        for c in &b.columns {
+        // A generated column may read any of the others: it goes after them.
+        let (generated, plain): (Vec<&Column>, Vec<&Column>) = b.columns.iter().partition(|c| c.generated.is_some());
+        for c in plain.into_iter().chain(generated) {
             let k = key(q, Part::Column { name: c.name.clone() });
             let qc = quote_ident(&c.name);
             let Some(old) = a.columns.iter().find(|x| x.name == c.name) else {
@@ -1079,6 +1099,19 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     };
     let mut stale: BTreeSet<(String, QName)> = ga.keys().chain(gb.keys()).filter(|kq| ga.get(*kq).map(|v| norm_set(v)) != gb.get(*kq).map(|v| norm_set(v))).cloned().collect();
     stale.extend(rebuilt.iter().cloned());
+    // So are the views and triggers that call a function to be dropped and created again, unless
+    // something else keeps it in place.
+    let remade = remade_functions(&ga, &gb);
+    let mut held: BTreeSet<&QName> = BTreeSet::new();
+    for q in &remade {
+        let mut with_users = stale.clone();
+        with_users.extend(ga.iter().filter(|((k, _), v)| matches!(k.as_str(), "view" | "trigger") && v.iter().any(|o| calls(&o.sql, q))).map(|(kq, _)| kq.clone()));
+        if function_in_use(&cur, q, &with_users) {
+            held.insert(q);
+        } else {
+            stale = with_users;
+        }
+    }
     // A view cannot be dropped while another one reads from it: the readers are rebuilt too.
     loop {
         let more: Vec<(String, QName)> = ga.iter().chain(gb.iter()).filter(|((k, _), _)| k == "view").filter(|(kq, v)| !stale.contains(*kq) && v.iter().flat_map(|o| view_deps(&o.sql)).any(|d| stale.iter().any(|(k, q)| k == "view" && q.to_string() == d))).map(|(kq, _)| kq.clone()).collect();
@@ -1130,20 +1163,21 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                 continue;
             }
         }
-        let d = drop_object(&kq.0, &kq.1, stmts);
-        // Same signature: the replacement happens in place (another one would add an overload).
-        if gb.contains_key(kq) && replaces_in_place(&kq.0, &gb[kq]) && d == drop_object(&kq.0, &kq.1, &gb[kq]) {
-            if keeps_signature(stmts, &gb[kq]) {
+        if kq.0 == "function" && gb.contains_key(kq) {
+            if !remade.contains(&kq.1) {
                 continue;
             }
-            if function_in_use(&cur, &kq.1, &stale) {
+            if held.contains(&kq.1) {
                 manual.insert(kq.clone());
-                excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Funzione {}: cambiano il tipo restituito o i nomi dei parametri e altri oggetti la usano, va ricreata a mano", "Function {}: the return type or the parameter names change and other objects use it, create it again by hand", object_name(&kq.1))));
+                excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Funzione {}: per cambiarla va eliminata e creata di nuovo, ma altri oggetti la usano: va ricreata a mano", "Function {}: the change needs to drop it and create it again, and other objects use it: create it again by hand", object_name(&kq.1))));
                 continue;
             }
-            recreated.insert(kq.clone());
+            // With other parameters it is another function: nothing of the old one was to be kept.
+            if replaces_in_place(&kq.0, &gb[kq]) && drop_object(&kq.0, &kq.1, stmts) == drop_object(&kq.0, &kq.1, &gb[kq]) {
+                recreated.insert(kq.clone());
+            }
         }
-        match d {
+        match drop_object(&kq.0, &kq.1, stmts) {
             Some(d) => drops.push((kq.clone(), d)),
             None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("{} {}: va rimosso a mano", "{} {}: remove it by hand", kq.0, object_name(&kq.1)))),
         }
@@ -1178,9 +1212,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
     for ((kind, q), d) in drops {
         let k = key(&q, Part::Object { object: kind.clone() });
-        // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
-        let into = if EARLY.contains(&kind.as_str()) && kind != "function" && !gb.contains_key(&(kind.clone(), q.clone())) { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
+        // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
+        // A removed function goes last when tables call it: they stop only after their own changes.
+        let last = removed && EARLY.contains(&kind.as_str()) && (kind != "function" || called_by_tables(&cur, &q));
+        let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         for (sql, destr) in d {
             let s = st(sql, &k);
             into.push(if recreated.contains(&(kind.clone(), q.clone())) {
@@ -1384,11 +1420,24 @@ fn identity_word(i: Identity) -> &'static str {
     }
 }
 
+/// The privileges on the views of the database when the Project does not manage them.
+fn unmanaged_view_grants(db: &Schema, prepared: &Schema, co: &CompareOptions) -> Vec<Opaque> {
+    if co.grants() {
+        return vec![];
+    }
+    let views: BTreeSet<&QName> = prepared.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
+    let on_views: Vec<&Opaque> = db.opaque.iter().filter(|o| o.kind == "grant" && o.name.as_ref().is_some_and(|q| views.contains(q))).collect();
+    grants::normalize_all(&on_views, &|r| role_from_db(co.ds, r))
+}
+
 /// The plan for the chosen compare items: target = database with the chosen Project items, renames
 /// declared in the Project done in place. Database-side items, guessed renames and items with lint
 /// errors are left out.
 pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String], o: &PlanOptions, co: &CompareOptions) -> Plan {
-    let (p, d) = (prepare_project(project, co), prepare_db(db, co));
+    let (p, mut d) = (prepare_project(project, co), prepare_db(db, co));
+    // Privileges the Project does not manage are the same before and after, so nothing changes them;
+    // a view that has to be created again gets them back.
+    d.opaque.extend(unmanaged_view_grants(db, &d, co));
     let mut target = d.clone();
     let mut renames = Renames::default();
     let mut excluded = vec![];

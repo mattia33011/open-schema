@@ -637,3 +637,106 @@ fn a_privilege_removed_from_a_view_that_stays_is_revoked() {
     assert_eq!(pg.value("postgres", "SELECT has_table_privilege('reader', 'public.z', 'INSERT')"), "f");
     assert_eq!(pg.value("postgres", "SELECT has_table_privilege('reader', 'public.z', 'SELECT')"), "t");
 }
+
+#[test]
+fn privileges_the_project_does_not_manage_survive_a_view_created_again() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE prod_reader; CREATE ROLE writer;").unwrap();
+    let s = |a: &str| format!("CREATE TABLE public.t (a {a}); CREATE VIEW public.v AS SELECT a FROM public.t; CREATE VIEW public.w AS SELECT a FROM public.v;");
+    pg.psql("postgres", &format!("{} GRANT SELECT ON public.v TO prod_reader; GRANT INSERT, SELECT ON public.w TO writer; GRANT SELECT ON public.w TO PUBLIC; GRANT SELECT ON public.t TO writer;", s("int"))).unwrap();
+    let mut ds = pg.datasource("d1", "postgres");
+    ds.role_map.insert("reader".into(), "prod_reader".into());
+    let o = CompareOptions { ds: &ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let (p, d) = (sch(&s("bigint")), read(&pg, "postgres"));
+    let cmp = compare(&p, &d, None, &o);
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids, ["column:public.t.a"], "privileges are no difference");
+    let sql = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o).steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
+    assert!(!sql.contains("ON TABLE public.t "), "a table keeps its own: {sql}");
+    pg.psql("postgres", &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    let can = |role: &str, what: &str, privilege: &str| pg.value("postgres", &format!("SELECT has_table_privilege('{role}', 'public.{what}', '{privilege}')"));
+    assert_eq!([can("prod_reader", "v", "SELECT"), can("writer", "w", "INSERT"), can("prod_reader", "w", "SELECT")], ["t", "t", "t"]);
+    assert_eq!([can("writer", "v", "SELECT"), can("prod_reader", "w", "INSERT")], ["f", "f"]);
+}
+
+#[test]
+fn a_generated_column_comes_after_the_ones_it_reads() {
+    let Some(pg) = Pg::start(None) else { return };
+    let new = "CREATE TABLE public.t (id int, z bigint, y int, a bigint GENERATED ALWAYS AS (z * 2) STORED, b int GENERATED ALWAYS AS (y + 1) STORED);";
+    // `z` and `y` are new; then `z` changes type and `b` exists already as a plain column.
+    for (name, old) in [("added", "CREATE TABLE public.t (id int);"), ("changed", "CREATE TABLE public.t (id int, z int, b int);")] {
+        assert!(apply_twice(&pg, name, old, old, new).is_empty(), "{name}");
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            pg.psql(&db, "INSERT INTO public.t (id, z, y) VALUES (1, 2, 3);").unwrap();
+            assert_eq!(pg.value(&db, "SELECT a || ',' || b FROM public.t"), "4,4", "{db}");
+        }
+    }
+}
+
+#[test]
+fn a_new_view_with_privileges_and_a_comment() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE reader; CREATE DATABASE first;").unwrap();
+    let t = "CREATE TABLE public.t (id int);";
+    let new = format!("{t} CREATE VIEW public.v AS SELECT id FROM public.t; COMMENT ON VIEW public.v IS 'kept'; GRANT SELECT ON TABLE public.v TO reader; GRANT SELECT ON TABLE public.t TO reader;");
+    assert!(apply_twice(&pg, "new_view", t, t, &new).is_empty());
+    // The first migration of a Project has the same order.
+    for f in baseline(&sch(&new), "202601010000", "x") {
+        pg.psql("first", &format!("BEGIN;\n{}\nCOMMIT;", f.sql)).unwrap_or_else(|e| panic!("{}: {e}\n{}", f.name, f.sql));
+    }
+    for db in ["new_view", "new_view_migrate", "first"] {
+        assert_eq!(pg.value(db, "SELECT has_table_privilege('reader', 'public.v', 'SELECT') AND has_table_privilege('reader', 'public.t', 'SELECT')"), "t", "{db}");
+    }
+    // Compare does not look at the comment of a view: only the first migration writes it.
+    assert_eq!(pg.value("first", "SELECT obj_description('public.v'::regclass)"), "kept");
+}
+
+#[test]
+fn a_function_goes_after_the_tables_that_call_it() {
+    let Some(pg) = Pg::start(None) else { return };
+    let g = "CREATE OR REPLACE FUNCTION public.g() RETURNS int LANGUAGE sql IMMUTABLE AS 'select 1';";
+    let keep = "CREATE TABLE public.k (id int);";
+    for (name, used, unused) in [
+        ("tab", format!("{keep} CREATE TABLE public.x (o int DEFAULT public.g());"), keep.to_string()),
+        ("def", "CREATE TABLE public.x (o int DEFAULT public.g());".into(), "CREATE TABLE public.x (o int);".into()),
+        ("col", "CREATE TABLE public.x (id int, o int DEFAULT public.g());".into(), "CREATE TABLE public.x (id int);".into()),
+        ("chk", "CREATE TABLE public.x (o int, CONSTRAINT c CHECK (o > public.g()));".into(), "CREATE TABLE public.x (o int);".into()),
+        // A function that returns a row of a dropped table still goes before it.
+        ("row", "CREATE TABLE public.x (o int); CREATE OR REPLACE FUNCTION public.r() RETURNS SETOF public.x LANGUAGE sql AS 'select * from public.x';".into(), keep.to_string()),
+    ] {
+        let old = format!("{g} {used}");
+        assert!(apply_twice(&pg, name, &old, &old, &unused).is_empty(), "{name}");
+        assert_eq!(pg.value(name, "SELECT count(*) FROM pg_proc WHERE proname IN ('g', 'r')"), "0", "{name}");
+    }
+}
+
+#[test]
+fn a_function_made_again_takes_its_views_and_triggers_with_it() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE reader;").unwrap();
+    for (prefix, create) in [("plain", "CREATE FUNCTION"), ("replace", "CREATE OR REPLACE FUNCTION")] {
+        let s = |returns: &str| format!("CREATE TABLE public.k (id int); {create} public.g() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+            {create} public.f(a int) RETURNS {returns} LANGUAGE sql AS 'select 1::{returns}';
+            CREATE VIEW public.y AS SELECT public.f(1) AS id FROM public.k; CREATE VIEW public.z AS SELECT id FROM public.y;
+            CREATE TRIGGER t INSTEAD OF INSERT ON public.z FOR EACH ROW EXECUTE FUNCTION public.g(); COMMENT ON VIEW public.z IS 'kept'; GRANT SELECT ON TABLE public.z TO reader;");
+        assert!(apply_twice(&pg, prefix, &s("int"), &s("int"), &s("bigint")).is_empty(), "{prefix}");
+        for db in [prefix.to_string(), format!("{prefix}_migrate")] {
+            assert_eq!(pg.value(&db, "SELECT format_type(atttypid, NULL) FROM pg_attribute WHERE attrelid = 'public.z'::regclass AND attname = 'id'"), "bigint", "{db}");
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_trigger WHERE tgname = 't'"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT obj_description('public.z'::regclass) || has_table_privilege('reader', 'public.z', 'SELECT')"), "kepttrue", "{db}");
+        }
+    }
+    // A trigger function written without `OR REPLACE`: the triggers of the table come back.
+    let s = |body: &str| format!("CREATE TABLE public.k (id int); CREATE FUNCTION public.g() RETURNS trigger LANGUAGE plpgsql AS 'begin {body} return new; end'; CREATE TRIGGER t BEFORE INSERT ON public.k FOR EACH ROW EXECUTE FUNCTION public.g();");
+    assert!(apply_twice(&pg, "trg", &s(""), &s(""), &s("new.id := 7;")).is_empty());
+    for db in ["trg", "trg_migrate"] {
+        pg.psql(db, "INSERT INTO public.k VALUES (1);").unwrap();
+        assert_eq!(pg.value(db, "SELECT id FROM public.k"), "7", "{db}");
+    }
+    // A default keeps the function in place: it is left to the user, and its view stays too.
+    let s = |returns: &str| format!("CREATE FUNCTION public.f(a int) RETURNS {returns} LANGUAGE sql AS 'select 1::{returns}'; CREATE TABLE public.k (id int DEFAULT public.f(1)); CREATE VIEW public.y AS SELECT public.f(1) AS id FROM public.k;");
+    pg.psql("postgres", &s("int")).unwrap();
+    let out = apply_all(&pg, "postgres", &s("bigint"));
+    assert_eq!(out.excluded.iter().map(|(i, _)| i.as_str()).collect::<Vec<_>>(), ["function:public.f"]);
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+}

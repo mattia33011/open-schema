@@ -353,3 +353,25 @@ fn a_view_dropped_for_a_column_type_is_run_again_with_its_privileges_and_comment
     assert!(r.contains("-- open-schema: again 202601020304") && r.contains("COMMENT ON VIEW s.v IS 'kept';") && r.contains("GRANT SELECT ON TABLE s.v TO reader;"), "{r}");
     assert!(get(&out, "R__90_s.v.sql").contains("-- open-schema: again 202601020304"));
 }
+
+#[test]
+fn what_a_new_view_needs_goes_in_its_file() {
+    let t = "CREATE TABLE s.t (id int);";
+    let new = format!("{t}\nCREATE VIEW s.v AS SELECT id FROM s.t;\nGRANT SELECT ON TABLE s.v TO r;\nGRANT SELECT ON TABLE s.t TO r;");
+    let f = inc(&new, t, false).unwrap();
+    let v = f.iter().find(|x| x.name.starts_with('V')).unwrap();
+    assert!(v.sql.contains("ON TABLE s.t TO r") && !v.sql.contains("s.v"), "{}", v.sql);
+    let view = get(&f, "R__10_s.v.sql");
+    assert!(view.find("CREATE VIEW").unwrap() < view.find("ON TABLE s.v TO r").unwrap(), "{view}");
+}
+
+#[test]
+fn a_view_created_again_without_privileges_in_the_project_says_so() {
+    let s = |t: &str, more: &str| format!("CREATE TABLE s.t (id {t});\nCREATE VIEW s.v AS SELECT id FROM s.t;{more}");
+    let lost = "-- The view is created again: privileges that are not in the Project are lost\nDROP VIEW IF EXISTS s.v;";
+    let f = inc(&s("bigint", ""), &s("int", ""), true).unwrap();
+    assert!(f[0].sql.contains(lost), "{}", f[0].sql);
+    let grant = "\nGRANT SELECT ON TABLE s.v TO r;";
+    let f = inc(&s("bigint", grant), &s("int", grant), true).unwrap();
+    assert!(!f[0].sql.contains("are lost"), "{}", f[0].sql);
+}

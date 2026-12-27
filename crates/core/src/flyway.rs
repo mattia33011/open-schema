@@ -15,7 +15,7 @@ use crate::compare::{compare, object_name, CompareOptions, Part};
 use crate::datasource::Datasources;
 use crate::ddl::{full_script, functions_used_by_tables, view_deps};
 use crate::model::*;
-use crate::plan::{drop_object, plan, PlanOptions};
+use crate::plan::{commented_view, drop_object, plan, PlanOptions};
 use crate::project::layout::stmt_rank;
 use crate::sql::write::terminate;
 use std::collections::{BTreeMap, BTreeSet};
@@ -198,6 +198,15 @@ fn repeatables(schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (
     (files.into_iter().map(|(name, sql)| File { name, sql }).collect(), found)
 }
 
+/// Adds a statement that needs the view `name` to the file that creates it.
+fn add_to_view(files: &mut [File], schema: &Schema, from: &str, name: &str, statement: &str) {
+    let view = |o: &Opaque| o.kind == "view" && o.name.as_ref().is_some_and(|q| object_name(q) == name);
+    let its = repeatables(schema, from, &view).0;
+    for f in files.iter_mut().filter(|f| its.iter().any(|v| v.name == f.name)) {
+        f.sql.push_str(&format!("\n{statement}\n"));
+    }
+}
+
 /// Transaction-local: Flyway runs each migration in one, and the setting must not leak to the next.
 const NO_BODY_CHECK: &str = "SET LOCAL check_function_bodies = false;";
 
@@ -225,11 +234,19 @@ pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Vec<File> {
     let early = functions_used_by_tables(schema);
     let pick = picker(&early);
     let mut rest = schema.clone();
-    rest.opaque.retain(|o| o.name.is_none() || !pick(o));
+    // Privileges and comments of a view need it: they go in its file.
+    let views: BTreeSet<&QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
+    let of_view = |o: &Opaque| if o.kind == "grant" { o.name.clone() } else if o.name.is_none() { commented_view(o) } else { None }.filter(|q| views.contains(q));
+    rest.opaque.retain(|o| of_view(o).is_none() && (o.name.is_none() || !pick(o)));
     let script: Vec<String> = full_script(&rest).into_iter().map(|s| if s == "SET check_function_bodies = false;" { NO_BODY_CHECK.to_string() } else { s }).collect();
     let sql = format!("{}\n{}\n", header(from), script.join("\n\n"));
     let mut out = vec![File { name: file_name(ts, "baseline"), sql }];
     out.extend(repeatables(schema, from, &pick).0);
+    for o in &schema.opaque {
+        if let Some(q) = of_view(o) {
+            add_to_view(&mut out, schema, from, &object_name(&q), &terminate(&o.sql));
+        }
+    }
     out
 }
 
@@ -287,15 +304,17 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     }
     let early = functions_used_by_tables(current);
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
-    // Views the versioned file drops, and what their own file gives back to them: privileges, and the
-    // comment, which the Project keeps apart from the view.
+    // Views the versioned file drops, and what goes in the file of a view after it: privileges, and
+    // the comment, which the Project keeps apart from the view.
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     let mut again: Vec<(String, String)> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || s.sql != "SET check_function_bodies = false;") {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
         let mut sql = s.sql.clone();
-        if dropped.contains(name) && (kind == "grants" || sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
+        // A view exists only after its own file: what needs it goes there.
+        let created = dropped.contains(name) || changed.contains(&("view".to_string(), name.to_string()));
+        if created && (kind == "grants" || sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
             again.push((name.to_string(), sql));
             continue;
         }
@@ -305,6 +324,11 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                     dropped.insert(name.to_string());
                 }
                 sql = if_exists(&sql);
+                // The files are written without a database: only its owner knows the other privileges.
+                let has = |k: &str| current.opaque.iter().any(|o| o.kind == k && o.name.as_ref().is_some_and(|q| object_name(q) == name));
+                if kind == "view" && has("view") && !has("grant") {
+                    sql = format!("-- {}\n{sql}", crate::lang::pick("La vista viene ricreata: i permessi che non sono nel Progetto si perdono", "The view is created again: privileges that are not in the Project are lost"));
+                }
             } else if kind != "function" || !early.contains(&name.rsplit('.').next().unwrap_or(name).to_lowercase()) {
                 changed.insert((kind.to_string(), name.to_string()));
                 continue;
@@ -356,13 +380,10 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
         if before.contains(&f) {
             f.sql.push_str(&format!("\n-- open-schema: again {ts}\n"));
         }
-        for (name, statement) in &again {
-            let view = |o: &&Opaque| o.kind == "view" && o.name.as_ref().is_some_and(|q| object_name(q) == *name);
-            if repeatables(current, from, &|o| view(&o)).0.iter().any(|v| v.name == f.name) {
-                f.sql.push_str(&format!("\n{statement}\n"));
-            }
-        }
         out.push(f);
+    }
+    for (name, statement) in &again {
+        add_to_view(&mut out, current, from, name, statement);
     }
     Ok(out)
 }

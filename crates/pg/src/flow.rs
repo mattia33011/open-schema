@@ -150,11 +150,15 @@ pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, f
     Ok(TableRows { columns, rows })
 }
 
+/// Privileges are always read: the compare hides them when the Project does not manage them, but a
+/// view that Apply creates again has to get them back.
+const GRANTS: bool = true;
+
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
 pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
     let start = Instant::now();
     let mut conn = connect(&target.ds, secrets).await?;
-    let (db, mut warnings) = introspect(&mut conn, &target.ds, project.config.manage_grants && !target.ds.ignore_grants).await?;
+    let (db, mut warnings) = introspect(&mut conn, &target.ds, GRANTS).await?;
     warnings.extend(ssl_warning(&target.ds, target.protected));
     // The baseline of another database (the datasource was edited) would show its tables as removed.
     let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
@@ -185,10 +189,9 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
 /// Runs a plan after checking the database did not change since the compare, then reads the
 /// database back and updates the baseline for the items fully applied. `Err` means nothing was run.
 pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
-    let grants = project.config.manage_grants && !c.target.ds.ignore_grants;
     // The guard runs first, before anything touches the database.
     open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.database, confirm)?;
-    let (now, _) = introspect(conn, &c.target.ds, grants).await?;
+    let (now, _) = introspect(conn, &c.target.ds, GRANTS).await?;
     if now != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
@@ -196,7 +199,7 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
     let ids = apply::applied_items(&out);
     // The database has changed: from here on a failure is a warning, never the loss of the outcome.
     if !ids.is_empty()
-        && let Err(e) = baseline_after_apply(conn, project, c, &ids, grants).await
+        && let Err(e) = baseline_after_apply(conn, project, c, &ids).await
     {
         out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
@@ -204,8 +207,8 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
 }
 
 /// Reads the database back and stores the baseline of the applied items.
-async fn baseline_after_apply(conn: &mut Conn, project: &Project, c: &Compared, ids: &[String], grants: bool) -> Result<(), String> {
-    let (after, _) = introspect(conn, &c.target.ds, grants).await?;
+async fn baseline_after_apply(conn: &mut Conn, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
+    let (after, _) = introspect(conn, &c.target.ds, GRANTS).await?;
     let co = options(project, &c.target)?;
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
     let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
