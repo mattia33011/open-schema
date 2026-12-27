@@ -183,7 +183,7 @@ fn wrong_usage_and_unreachable_hosts() {
     let r = cli.run(&["diff", "--env", "test"]);
     assert_eq!(r.code, 3, "{}{}", r.out, r.err);
     // No config folder content at all: the datasource is not found.
-    let r = Cli::new(&s).with("XDG_CONFIG_HOME", s.root().join("empty").to_string_lossy()).run(&["diff", "--env", "dev"]);
+    let r = Cli::new(&s).with("HOME", s.root().join("empty").to_string_lossy()).with("XDG_CONFIG_HOME", s.root().join("empty").to_string_lossy()).run(&["diff", "--env", "dev"]);
     assert_eq!(r.code, 2, "{}", r.err);
 }
 
