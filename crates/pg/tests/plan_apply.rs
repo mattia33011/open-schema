@@ -520,3 +520,30 @@ fn rename_retype_and_generated_column_together() {
         assert_eq!(pg.value(db, "SELECT has_table_privilege('viewer', 'public.v', 'SELECT')"), "t", "{db}");
     }
 }
+
+/// A view dropped to be created again, because it or a view below it changes, keeps what goes with it.
+#[test]
+fn a_view_created_again_keeps_its_triggers_comment_and_privileges() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE reader;").unwrap();
+    let kept = |v: &str| format!("CREATE TRIGGER t INSTEAD OF INSERT ON public.{v} FOR EACH ROW EXECUTE FUNCTION public.g(); COMMENT ON VIEW public.{v} IS 'kept'; GRANT SELECT ON TABLE public.{v} TO reader;");
+    let base = "CREATE TABLE public.k (id int); CREATE FUNCTION public.g() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let views = |w: &str| format!("{base} CREATE VIEW public.y AS SELECT id FROM public.k{w}; CREATE VIEW public.z AS SELECT id FROM public.y; {}", kept("z"));
+    let own = |w: &str| format!("{base} CREATE VIEW public.y AS SELECT id FROM public.k{w}; {}", kept("y"));
+    for (name, old, new, view) in [("above", views(""), views(" WHERE (id > 0)"), "z"), ("own", own(""), own(" WHERE (id > 0)"), "y")] {
+        apply(&pg, name, &old, &new);
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_trigger WHERE tgname = 't'"), "1", "{db}");
+            assert_eq!(pg.value(&db, &format!("SELECT obj_description('public.{view}'::regclass)")), "kept", "{db}");
+            assert_eq!(pg.value(&db, &format!("SELECT has_table_privilege('reader', 'public.{view}', 'SELECT')")), "t", "{db}");
+        }
+    }
+}
+
+#[test]
+fn a_materialized_view_created_again_keeps_its_index() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = |w: &str| format!("CREATE TABLE public.k (id int); CREATE VIEW public.y AS SELECT id FROM public.k{w}; CREATE MATERIALIZED VIEW public.z AS SELECT id FROM public.y; CREATE INDEX z_id ON public.z (id);");
+    apply(&pg, "mat", &s(""), &s(" WHERE (id > 0)"));
+    assert_eq!(pg.value("mat", "SELECT count(*) FROM pg_indexes WHERE indexname = 'z_id'"), "1");
+}
