@@ -144,7 +144,88 @@ pub(crate) fn sequence(stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequ
     Some(Sequence { persistence, data_type, increment, min, max, start: start.unwrap_or(if up { min } else { max }), cache, cycle, owned_by, states_owner, bounded })
 }
 
-/// Opaque statements compare by their deparsed form, so formatting does not count.
+/// The view without the qualifiers that say nothing: `t.id` where `t` is all its SELECT reads from.
+/// PostgreSQL adds them when it gives a view back, up to version 15 everywhere and later only inside a
+/// UNION or a subquery. `None` when there is nothing to take away.
+fn unqualified(sql: &str, parsed: &pg_query::protobuf::ParseResult) -> Option<String> {
+    use serde_json::Value;
+
+    /// What the columns of one SELECT may be qualified with, and the names it gives to something else.
+    struct Scope<'a> {
+        only: Option<&'a str>,
+        taken: Vec<&'a str>,
+    }
+
+    fn last<'a>(column: &'a Value) -> Option<&'a str> {
+        column["fields"].as_array()?.last()?["node"]["String"]["sval"].as_str()
+    }
+
+    fn select<'a>(s: &'a Value, out: &mut Vec<usize>) {
+        if !s["larg"].is_null() {
+            select(&s["larg"], out);
+            select(&s["rarg"], out);
+            return walk(&s["with_clause"], &Scope { only: None, taken: vec![] }, out);
+        }
+        let only = match s["from_clause"].as_array().map(Vec::as_slice) {
+            Some([one]) => one["node"].as_object().and_then(|n| n.values().next()).and_then(|r| r["alias"]["aliasname"].as_str().or(r["relname"].as_str())),
+            _ => None,
+        };
+        // ORDER BY and DISTINCT ON take a bare name as a result first: there `t.id` is not `id` when
+        // the SELECT calls something else `id`.
+        let results = s["target_list"].as_array().into_iter().flatten().map(|t| &t["node"]["ResTarget"]);
+        let taken = results.filter_map(|t| t["name"].as_str().filter(|n| last(&t["val"]["node"]["ColumnRef"]) != Some(*n))).collect();
+        let (all, sorted) = (Scope { only, taken: vec![] }, Scope { only, taken });
+        for (k, v) in s.as_object().into_iter().flatten() {
+            walk(v, if matches!(k.as_str(), "sort_clause" | "distinct_clause") { &sorted } else { &all }, out);
+        }
+    }
+
+    fn walk<'a>(v: &'a Value, scope: &Scope<'a>, out: &mut Vec<usize>) {
+        match v {
+            Value::Object(m) => {
+                if let Some(s) = m.get("SelectStmt") {
+                    select(s, out);
+                } else if let Some(c) = m.get("ColumnRef") {
+                    let fields = c["fields"].as_array().map(Vec::as_slice);
+                    if let (Some([table, _]), Some(name)) = (fields, last(c))
+                        && scope.only.is_some_and(|t| table["node"]["String"]["sval"] == t)
+                        && !scope.taken.contains(&name)
+                    {
+                        out.extend(c["location"].as_u64().map(|l| l as usize));
+                    }
+                } else {
+                    m.values().for_each(|v| walk(v, scope, out));
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|v| walk(v, scope, out)),
+            _ => {}
+        }
+    }
+
+    let [stmt] = parsed.stmts.as_slice() else { return None };
+    let query = match stmt.stmt.as_ref()?.node.as_ref()? {
+        NodeEnum::ViewStmt(v) => v.query.as_ref()?,
+        NodeEnum::CreateTableAsStmt(t) => t.query.as_ref()?,
+        _ => return None,
+    };
+    let mut at = vec![];
+    walk(&serde_json::to_value(query).ok()?, &Scope { only: None, taken: vec![] }, &mut at);
+    if at.is_empty() {
+        return None;
+    }
+    // From the qualifier to the column, dot included.
+    let tokens = pg_query::scan_tokens(sql).ok()?;
+    let mut text = sql.to_string();
+    at.sort_unstable();
+    for start in at.into_iter().rev() {
+        let i = tokens.iter().position(|t| t.start as usize == start)?;
+        text.replace_range(start..tokens.get(i + 2)?.start as usize, "");
+    }
+    Some(text)
+}
+
+/// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
+/// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
     let canon = |mut r: pg_query::ParseResult| {
@@ -157,5 +238,46 @@ pub(crate) fn normalize_stmt(sql: &str) -> String {
         }
         r.deparse(pg_query::DeparseOptions::default())
     };
-    pg_query::parse(sql, 0).and_then(canon).unwrap_or_else(|_| sql.split_whitespace().collect::<Vec<_>>().join(" "))
+    let parsed = pg_query::parse(sql, 0).and_then(|r| match unqualified(sql, &r.protobuf) {
+        Some(bare) => pg_query::parse(&bare, 0),
+        None => Ok(r),
+    });
+    parsed.and_then(canon).unwrap_or_else(|_| sql.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_qualifier_that_says_nothing_does_not_count() {
+        for (a, b) in [
+            ("SELECT id FROM s.t", "SELECT t.id FROM s.t"),
+            ("SELECT x.id FROM s.t x WHERE x.a > 0 ORDER BY x.id", "SELECT id FROM s.t x WHERE a > 0 ORDER BY id"),
+            ("SELECT id FROM t UNION SELECT a FROM t", "SELECT t.id FROM t UNION SELECT t.a FROM t"),
+            ("SELECT id, (SELECT max(a) FROM u) FROM t", "SELECT t.id, (SELECT max(u.a) FROM u) FROM t"),
+            ("WITH w AS (SELECT id FROM t) SELECT id FROM w", "WITH w AS (SELECT t.id FROM t) SELECT w.id FROM w"),
+            ("SELECT \"Tà\" FROM \"T b\"", "SELECT \"T b\" . \"Tà\" FROM \"T b\""),
+            ("SELECT id AS id, a AS b FROM t ORDER BY id", "SELECT t.id, t.a AS b FROM t ORDER BY t.id"),
+        ] {
+            for create in ["CREATE VIEW s.v AS", "CREATE MATERIALIZED VIEW s.v AS"] {
+                assert_eq!(normalize_stmt(&format!("{create} {a}")).replace("id AS id", "id"), normalize_stmt(&format!("{create} {b}")), "{a}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_qualifier_that_chooses_a_column_counts() {
+        for (a, b) in [
+            ("SELECT t.id FROM t, u", "SELECT id FROM t, u"),
+            ("SELECT t.id FROM t JOIN u ON true", "SELECT u.id FROM t JOIN u ON true"),
+            // The one outside, and the one inside.
+            ("SELECT (SELECT max(u.a) FROM u WHERE u.id = t.id) FROM t", "SELECT (SELECT max(u.a) FROM u WHERE u.id = id) FROM t"),
+            // The column, and the result with its name.
+            ("SELECT -id AS id FROM t ORDER BY t.id", "SELECT -id AS id FROM t ORDER BY id"),
+            ("SELECT DISTINCT ON (t.id) -id AS id FROM t", "SELECT DISTINCT ON (id) -id AS id FROM t"),
+        ] {
+            assert_ne!(normalize_stmt(&format!("CREATE VIEW s.v AS {a}")), normalize_stmt(&format!("CREATE VIEW s.v AS {b}")), "{a}");
+        }
+    }
 }
