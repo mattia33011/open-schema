@@ -11,6 +11,7 @@
 pub mod baseline;
 pub mod grants;
 pub mod key;
+pub(crate) mod same;
 pub mod sync;
 
 pub use key::{object_name, ItemKey, Part};
@@ -226,7 +227,8 @@ fn table_text(t: &Table, owner: bool) -> String {
 fn parts(t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
     for c in &t.columns {
-        m.insert(Part::Column { name: c.name.clone() }, Text::same(column_text(&t.name, c)));
+        let norm = column_text(&t.name, &Column { default: same::default_text(c), ..c.clone() });
+        m.insert(Part::Column { name: c.name.clone() }, Text { norm, show: column_text(&t.name, c) });
     }
     for c in &t.constraints {
         m.insert(Part::Constraint { name: c.name.clone() }, Text::same(constraint_line(c)));
@@ -243,8 +245,28 @@ fn parts(t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     m
 }
 
+/// The owning column of the sequences, for the comparison.
+struct Owners {
+    /// Those whose `CREATE` states it: for the others it does not count.
+    counted: BTreeSet<QName>,
+    stated_apart: BTreeMap<QName, String>,
+}
+
+/// A sequence with every option written out.
+fn sequence_as_text(q: &QName, stmts: &[&Opaque], owners: &Owners) -> Option<Text> {
+    let mut s = same::sequence(stmts, owners.stated_apart.get(q))?;
+    let mut show = terminate(&stmts[0].sql);
+    if !owners.counted.contains(q) {
+        s.owned_by = None;
+    } else if let Some(c) = s.owned_by.as_ref().filter(|_| !s.states_owner) {
+        show.push_str(&format!("\n\nALTER SEQUENCE {} OWNED BY {c};", quote_qname(q)));
+    }
+    s.states_owner = false;
+    Some(Text { norm: format!("{s:?}"), show })
+}
+
 /// Groups of opaque statements (and GRANTs per object) by key.
-fn objects(s: &Schema) -> BTreeMap<ItemKey, Text> {
+fn objects(s: &Schema, owners: &Owners) -> BTreeMap<ItemKey, Text> {
     let mut groups: BTreeMap<ItemKey, Vec<&Opaque>> = BTreeMap::new();
     for o in &s.opaque {
         let Some(n) = &o.name else { continue };
@@ -254,6 +276,11 @@ fn objects(s: &Schema) -> BTreeMap<ItemKey, Text> {
     groups
         .into_iter()
         .map(|(k, v)| {
+            if v[0].kind == "sequence"
+                && let Some(t) = sequence_as_text(&k.name, &v, owners)
+            {
+                return (k, t);
+            }
             let mut norm: Vec<String> = v.iter().map(|o| normalize_stmt(&o.sql)).collect();
             norm.sort();
             let show = v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
@@ -453,7 +480,18 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     for side in [&mut s.p, &mut s.d, &mut s.bp, &mut s.bd] {
         side.opaque.retain(|x| !owner_stmt(x) || (!o.ds.ignore_owner && x.name.as_ref().is_some_and(|n| stated.contains(&(group_kind(&x.kind).to_string(), n.clone())))));
     }
-    let objs = [&s.p, &s.d, &s.bp, &s.bd].map(objects);
+    let states = |x: &&Opaque| x.kind == "sequence" && same::sequence(&[*x], None).is_some_and(|s| s.states_owner);
+    let counted: BTreeSet<QName> = s.p.opaque.iter().chain(&s.d.opaque).filter(states).filter_map(|x| x.name.clone()).collect();
+    let objs = [&s.p, &s.d, &s.bp, &s.bd].map(|x| {
+        let mut stated_apart = same::sequence_owners(x);
+        // A baseline written before the owner was compared may not have it: it is not a change.
+        if std::ptr::eq(x, &s.bd) {
+            for (q, c) in same::sequence_owners(&s.d) {
+                stated_apart.entry(q).or_insert(c);
+            }
+        }
+        objects(x, &Owners { counted: counted.clone(), stated_apart })
+    });
     cmp.unnamed = [&s.p, &s.d].iter().map(|x| x.opaque.iter().filter(|o| o.name.is_none()).count() as u32).sum();
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
     for k in okeys {

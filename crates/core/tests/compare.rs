@@ -1092,3 +1092,99 @@ fn a_table_the_baseline_had_in_the_database_is_not_new() {
     let c = run("CREATE TABLE s.a (id int);", "CREATE TABLE s.b (id int);", Some(("CREATE TABLE s.a (id int);", "CREATE TABLE s.a (id int);\nCREATE TABLE s.b (id int);")), &o);
     assert!(c.changes.iter().all(|c| c.rename.is_none()), "{:?}", c.changes);
 }
+
+#[test]
+fn a_default_or_a_sequence_written_in_two_ways() {
+    let ds = ds("");
+    let o = opts(&ds);
+    let t = |d: &str| format!("CREATE TABLE s.t (id int, a text DEFAULT {d});");
+    let short = |more: &str| format!("{} CREATE SEQUENCE s.q {more} OWNED BY s.t.id;", t("'x'"));
+    let full = |d: &str, by: i32, owner: &str| format!("{} CREATE SEQUENCE s.q AS bigint INCREMENT BY {by} MINVALUE 1 MAXVALUE 9223372036854775807 START WITH 1 CACHE 1; ALTER SEQUENCE s.q OWNED BY {owner};", t(d));
+    let db = full("'x'::text", 1, "s.t.id");
+    assert!(run(&short(""), &db, None, &o).changes.is_empty());
+    // Both sides are shown as they are, the owner included.
+    let c = run(&short(""), &full("'y'::text", 1, "s.t.a"), None, &o);
+    assert_eq!(ids(&c), ["column:s.t.a", "sequence:s.q"]);
+    assert!(get(&c, "column:s.t.a").db.as_ref().unwrap().contains("'y'::text"));
+    assert!(get(&c, "sequence:s.q").db.as_ref().unwrap().ends_with("ALTER SEQUENCE s.q OWNED BY s.t.a;"));
+    // With a baseline, each side against its own.
+    let old = short("");
+    assert_eq!(side(&run(&short("INCREMENT BY 5"), &db, Some((&old, &db)), &o), "sequence:s.q"), Side::Project);
+    assert_eq!(side(&run(&old, &full("'x'::text", 1, "s.t.a"), Some((&old, &db)), &o), "sequence:s.q"), Side::Db);
+    // One written before the owner was compared does not have it.
+    let without = db.replace("ALTER SEQUENCE s.q OWNED BY s.t.id;", "");
+    assert_eq!(side(&run(&short("INCREMENT BY 5"), &db, Some((&old, &without)), &o), "sequence:s.q"), Side::Project);
+}
+
+#[test]
+fn which_defaults_say_the_same() {
+    let ds = ds("");
+    let o = opts(&ds);
+    let same = |ty: &str, a: &str, b: &str| {
+        let t = |d: &str| format!("CREATE TABLE s.t (a {ty}{});", if d.is_empty() { String::new() } else { format!(" DEFAULT {d}") });
+        run(&t(a), &t(b), None, &o).changes.is_empty()
+    };
+    for (ty, a, b) in [
+        ("s.m", "'c'", "'c'::s.m"),
+        ("public.m[]", "'{c}'", "'{c}'::public.m[]"),
+        ("varchar(10)", "'it''s'", "'it''s'::character varying"),
+        ("timestamptz", "'infinity'", "'infinity'::timestamp with time zone"),
+        ("int", "-1", "'-1'::integer"),
+        ("int", "'1'", "1"),
+        ("numeric(5,2)", "-1.5", "'-1.5'::numeric"),
+        ("varchar(10)", "NULL", ""),
+        ("varchar(10)", "NULL::character varying", ""),
+    ] {
+        assert!(same(ty, a, b), "{ty}: {a} and {b}");
+    }
+    for (ty, a, b) in [
+        ("s.m", "'c'", "'d'::s.m"),
+        ("s.m", "'c'", "'c'::other.m"),
+        ("varchar(10)", "'abcdef'", "'abcdef'::varchar(3)"),
+        ("text", "'1'", "1"),
+        ("int", "'x'", "'1'::integer"),
+        ("float8", "0.1", "'0.1'::real"),
+        ("text", "lower('A')", "'a'::text"),
+        ("text", "NULL::int::text", ""),
+        ("bit(3)", "B'101'", "B'100'"),
+    ] {
+        assert!(!same(ty, a, b), "{ty}: {a} and {b}");
+    }
+}
+
+#[test]
+fn the_owner_of_a_sequence_stated_in_every_way() {
+    let ds = ds("");
+    let o = opts(&ds);
+    let t = "CREATE TABLE public.t (id int, a int);";
+    let left = |p: &str, d: &str| !run(&format!("{t} CREATE SEQUENCE public.q {p};"), &format!("{t} CREATE SEQUENCE public.q; {d}"), None, &o).changes.is_empty();
+    let to = |c: &str| format!("ALTER SEQUENCE public.q OWNED BY {c};");
+    assert!(!left("OWNED BY t.id", &to("public.t.id")), "`public` is implied");
+    assert!(!left("OWNED BY t.id", "ALTER SEQUENCE q OWNED BY t.id;"));
+    assert!(!left("OWNED BY NONE", ""));
+    assert!(!left("OWNED BY NONE", &format!("{} {}", to("t.id"), to("NONE"))), "the last one counts");
+    assert!(left("OWNED BY NONE", &to("t.id")));
+    assert!(left("OWNED BY t.a", &to("t.id")));
+    assert!(left("OWNED BY t.id", ""));
+    assert!(!left("", &to("t.id")), "not stated in the Project");
+    // Other statements that say `OWNED BY` in some way are not an owner.
+    assert!(left("OWNED BY t.id", "ALTER SEQUENCE public.q CACHE 2 OWNED BY t.id; COMMENT ON TABLE public.t IS 'owned by';"));
+}
+
+#[test]
+fn the_baseline_learns_the_owner_of_a_sequence() {
+    let ds = ds("");
+    let o = opts(&ds);
+    let t = "CREATE TABLE public.t (id int, a int);";
+    let p = |c: &str, by: i32| format!("{t} CREATE SEQUENCE public.q INCREMENT BY {by} OWNED BY public.t.{c};");
+    let d = |c: &str| format!("{t} CREATE SEQUENCE public.q; ALTER SEQUENCE public.q OWNED BY public.t.{c};");
+    let (old, new) = (p("id", 1), p("a", 1));
+    let b = base(&old, &d("id"), &o);
+    let cmp = compare(&sch(&new), &sch(&d("id")), Some(&b), &o);
+    assert_eq!(side(&cmp, "sequence:public.q"), Side::Project);
+    let applied: Vec<&Change> = cmp.changes.iter().collect();
+    let b = base_after_apply(Some(b), &prepare_project(&sch(&new), &o), &prepare_db(&sch(&d("a")), &o), &cmp, &applied);
+    // The next change is one of the Project only: the database is as the Apply left it.
+    let next = compare(&sch(&p("a", 5)), &sch(&d("a")), Some(&b), &o);
+    assert_eq!(side(&next, "sequence:public.q"), Side::Project);
+}
