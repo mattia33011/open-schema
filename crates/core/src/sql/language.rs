@@ -3,7 +3,8 @@
 use super::read::Stmt;
 use crate::dialect::Dialect;
 use crate::model::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// What a `CREATE SEQUENCE` states, with the defaults written out.
 #[derive(Debug)]
@@ -21,6 +22,34 @@ pub struct Sequence {
     pub states_owner: bool,
     /// `MINVALUE` and `MAXVALUE` written, not the default ones.
     pub bounded: (bool, bool),
+}
+
+/// What lint needs from a statement kept as text.
+#[derive(Default)]
+pub struct TextFacts {
+    pub relations: BTreeSet<QName>,
+    /// Tables it attaches as partitions: their keys are the parent's.
+    pub attached: Vec<QName>,
+    /// `CREATE DOMAIN x AS <base>`: the base type.
+    pub domain_base: Option<String>,
+}
+
+/// The types a schema has beyond the ones of its database.
+#[derive(Default)]
+pub struct UserTypes {
+    /// Its own types; every table and view is also a row type.
+    pub names: BTreeSet<QName>,
+    /// Domains, with the type each is made of.
+    pub domains: BTreeMap<QName, String>,
+    pub extensions: BTreeSet<String>,
+}
+
+/// What lint says of a type.
+pub struct TypeIssue {
+    pub message: String,
+    pub fix: Option<String>,
+    /// The type may exist after all: never more than a warning.
+    pub guess: bool,
 }
 
 /// How a dialect reads and writes its schema files. Types and expressions go in and out as text of
@@ -50,6 +79,14 @@ pub trait Language: Sync {
 
     /// Whether an object may have this name: the error says what is allowed.
     fn check_name(&self, name: &str) -> Result<(), String>;
+    /// What lint says of a name that is too long; `what` it names, if it is a table or a column.
+    fn long_name(&self, name: &str, what: Option<&str>) -> Option<String>;
+    /// A plain name that must be quoted only because the language reserves it.
+    fn is_reserved(&self, name: &str) -> bool;
+    /// What is wrong with the type of a column.
+    fn type_issue(&self, data_type: &str, user: &UserTypes) -> Option<TypeIssue>;
+    /// Types of one family can be joined by a foreign key.
+    fn type_family(&self, data_type: &str, user: &UserTypes) -> String;
     /// `COMMENT ON`, for the table or one of its columns.
     fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String;
     fn write_owner(&self, table: &QName, owner: &str) -> String;
@@ -71,6 +108,14 @@ pub trait Language: Sync {
     fn rename_table_in_index(&self, definition: &str, table: &QName) -> Result<String, String>;
     fn expr_uses_column(&self, expr: &str, column: &str) -> bool;
     fn index_uses_column(&self, definition: &str, column: &str) -> bool;
+    /// Whether an index is just its columns: not unique, no condition, order or expression.
+    fn is_plain_index(&self, index: &Index) -> bool;
+    /// What a statement kept as text names. Asked at every edit: the answer is kept.
+    fn facts(&self, sql: &str) -> Arc<TextFacts>;
+    /// The same index under another name.
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
+    /// An object kept as text, with every mention of the renamed tables changed.
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
     /// The trigger with every mention of the table `from` changed to `to`.
     fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String>;
 

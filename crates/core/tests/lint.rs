@@ -307,3 +307,12 @@ fn fk_type_mismatch_follows_the_language() {
     let issue = lint(&schema(sql), &Config::new("t")).into_iter().find(|i| i.code == "fk-type-mismatch").unwrap();
     assert_eq!(issue.message, "FK b_a_id_fkey: a_id is text but public.a.id is bigint");
 }
+
+#[test]
+fn a_dialect_that_is_not_read_yet_has_no_lint() {
+    let mut s = schema("CREATE TABLE public.t (id nope);");
+    assert!(!lint(&s, &Config::new("p")).is_empty());
+    s.dialect = open_schema_core::dialect::Dialect::Sqlite;
+    assert!(lint(&s, &Config::new("p")).is_empty());
+    assert!(usages(&s, &Default::default(), &QName::new("public", "t"), None).is_empty());
+}

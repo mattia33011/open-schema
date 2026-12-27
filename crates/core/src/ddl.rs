@@ -1,10 +1,11 @@
 //! Full creation script in dependency order (SPEC §4). Used by "DDL completo", apply on an empty
 //! database and the Flyway baseline.
 
-use crate::sql::same::owner_apart;
 use crate::model::*;
 use crate::project::layout::stmt_rank;
+use crate::sql::facts::relations;
 use crate::sql::pg::quote_ident;
+use crate::sql::same::owner_apart;
 use crate::sql::write::{comment_statements, create_statement, fk_statement, owner_statement};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -66,29 +67,6 @@ pub(crate) fn view_deps(sql: &str) -> BTreeSet<String> {
         Ok(r) => r.tables().into_iter().map(|t| if t.contains('.') { t } else { format!("public.{t}") }).collect(),
         Err(_) => BTreeSet::new(),
     }
-}
-
-/// Every relation an opaque table names: FK targets, INHERITS, LIKE, PARTITION OF (and itself).
-/// `tables()` does not walk constraints, so the parse tree is searched for `RangeVar`s directly.
-pub(crate) fn relations(sql: &str) -> BTreeSet<QName> {
-    fn walk(v: &serde_json::Value, out: &mut BTreeSet<QName>) {
-        match v {
-            serde_json::Value::Object(m) => {
-                if let Some(rel) = m.get("relname").and_then(|r| r.as_str()) {
-                    let schema = m.get("schemaname").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).unwrap_or("public");
-                    out.insert(QName::new(schema, rel));
-                }
-                m.values().for_each(|v| walk(v, out));
-            }
-            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
-            _ => {}
-        }
-    }
-    let mut out = BTreeSet::new();
-    if let Ok(r) = pg_query::parse(sql, 0) {
-        walk(&serde_json::to_value(&r.protobuf).unwrap_or_default(), &mut out);
-    }
-    out
 }
 
 /// Annotations are Project metadata, not part of what reaches the database.

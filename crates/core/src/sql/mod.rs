@@ -1,6 +1,7 @@
 //! Reading and writing the Schema SQL (SPEC §2).
 
 pub mod assemble;
+pub(crate) mod facts;
 mod grant;
 pub mod language;
 pub mod pg;
