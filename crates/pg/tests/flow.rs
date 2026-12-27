@@ -14,11 +14,10 @@ use open_schema_core::ops::{ColumnUpdate, Edit, ModelOp};
 use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
-use open_schema_pg::apply::{Outcome, Status};
+use open_schema_db::apply::{Outcome, Status};
 #[cfg(unix)]
-use open_schema_pg::connect::test as test_connection;
-use open_schema_pg::connect::Reader;
-use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared};
+use open_schema_pg::flow::test_connection;
+use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared, Conn};
 use open_schema_db::secret::{Keyring, Secrets};
 use std::path::Path;
 
@@ -36,14 +35,14 @@ impl Keyring for NoKeyring {
     }
 }
 
-async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<String> + Sync), pgpass: Option<&Path>) -> Result<(Reader, Compared), String> {
+async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<String> + Sync), pgpass: Option<&Path>) -> Result<(Conn, Compared), String> {
     let project = Project::open(s.root()).unwrap();
     let all = Datasources::load(&s.datasources()).unwrap();
     let target = by_env(&project, &all, env)?;
     run_compare(&project, target, &Secrets { keyring: &NoKeyring, pgpass: pgpass.map(Path::to_path_buf), env: vars }).await
 }
 
-async fn compare(s: &Setup, env: &str) -> (Reader, Compared) {
+async fn compare(s: &Setup, env: &str) -> (Conn, Compared) {
     compare_with(s, env, &|_| None, None).await.unwrap()
 }
 
@@ -51,7 +50,7 @@ fn applicable(c: &Compared) -> Vec<String> {
     c.cmp.changes.iter().filter(|x| matches!(x.side, Side::Project | Side::TwoWay)).map(|x| x.id.clone()).collect()
 }
 
-async fn plan_of(s: &Setup, conn: &mut Reader, c: &Compared, ids: &[String]) -> Plan {
+async fn plan_of(s: &Setup, conn: &mut Conn, c: &Compared, ids: &[String]) -> Plan {
     build_plan(conn, &Project::open(s.root()).unwrap(), c, ids, &PlanOptions::default()).await.unwrap()
 }
 

@@ -2,14 +2,13 @@
 //! with the outcome of every statement. The guard (`read_only`, protected environment confirmed
 //! with the real database name) is checked here, so no caller can skip it.
 
-use crate::connect::{Reader, Writer};
+use crate::driver::{Ran, Reader, Writer};
 use open_schema_core::datasource::{check_apply, Datasource};
 use open_schema_core::plan::{Plan, PlanOptions, Step};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Instant;
-use tokio_postgres::SimpleQueryMessage;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Ok,
     Failed,
@@ -19,7 +18,7 @@ pub enum Status {
     RolledBack,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StepOutcome {
     pub sql: String,
     pub item: Option<String>,
@@ -31,7 +30,7 @@ pub struct StepOutcome {
     pub notices: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outcome {
     pub steps: Vec<StepOutcome>,
     /// Every statement ran and the transaction (if any) was committed.
@@ -47,33 +46,16 @@ fn ms(t: Instant) -> u32 {
 
 /// Runs the impact checks and writes their result into each step's note. Read-only: a failed
 /// check is reported in the note, never fatal.
-pub async fn impacts(c: &mut Reader, plan: &mut Plan) -> Result<(), String> {
-    let mut results = vec![];
-    {
-        let tx = c.read_only().await?;
-        for s in &plan.steps {
-            let Some(i) = &s.impact else {
-                results.push(None);
-                continue;
-            };
-            // A failed check (e.g. on a name a rename in the plan introduces) must not abort the others.
-            let _ = tx.batch_execute("SAVEPOINT impact").await;
-            let r = match tx.query_one(i.sql.as_str(), &[]).await {
-                Ok(row) => Ok(row.get::<_, i64>(0)),
-                Err(e) => Err(crate::connect::error_text(&e)),
-            };
-            let _ = tx.batch_execute(if r.is_ok() { "RELEASE SAVEPOINT impact" } else { "ROLLBACK TO SAVEPOINT impact" }).await;
-            results.push(Some(r));
-        }
-        // A read-only transaction has nothing to keep.
-        let _ = tx.rollback().await;
-    }
-    for (s, r) in plan.steps.iter_mut().zip(results) {
-        let (Some(i), Some(r)) = (&s.impact, r) else { continue };
+pub async fn impacts(c: &mut dyn Reader, plan: &mut Plan) -> Result<(), String> {
+    let queries: Vec<String> = plan.steps.iter().filter_map(|s| s.impact.as_ref()).map(|i| i.sql.clone()).collect();
+    let mut results = c.counts(&queries).await?.into_iter();
+    for s in &mut plan.steps {
+        let Some(i) = &s.impact else { continue };
+        let Some(r) = results.next() else { break };
         let text = match r {
             Ok(0) if !s.destructive => None,
             Ok(n) => Some(impact_text(&i.message, n)),
-            Err(e) => Some(open_schema_core::tr!("controllo non riuscito: {}", "check failed: {}", c.redact(&e))),
+            Err(e) => Some(open_schema_core::tr!("controllo non riuscito: {}", "check failed: {}", e)),
         };
         s.note = match (s.note.take(), text) {
             (Some(a), Some(b)) => Some(format!("{a} — {b}")),
@@ -83,21 +65,9 @@ pub async fn impacts(c: &mut Reader, plan: &mut Plan) -> Result<(), String> {
     Ok(())
 }
 
-async fn run(c: &mut Writer, sql: &str) -> (Result<Option<u64>, String>, u32, Vec<String>) {
-    let t = Instant::now();
-    let r = c.link.simple_query(sql).await;
-    let took = ms(t);
-    // Notices travel on the connection task: give it a moment to deliver them.
-    tokio::task::yield_now().await;
-    let notices = c.link.notices();
-    let r = match r {
-        Ok(msgs) => Ok(msgs.iter().rev().find_map(|m| match m {
-            SimpleQueryMessage::CommandComplete(n) => Some(*n).filter(|n| *n > 0),
-            _ => None,
-        })),
-        Err(e) => Err(c.link.err(&e)),
-    };
-    (r, took, notices)
+/// A driver that cannot even answer counts as a statement that failed.
+async fn run(c: &mut dyn Writer, sql: &str) -> Ran {
+    c.run(sql).await.unwrap_or_else(|e| Ran { result: Err(e), ms: 0, notices: vec![] })
 }
 
 fn outcome(s: &Step, status: Status) -> StepOutcome {
@@ -106,24 +76,23 @@ fn outcome(s: &Step, status: Status) -> StepOutcome {
 
 /// Executes the plan. Refuses a `read_only` datasource and, on a protected environment, anything
 /// but `confirm` equal to the database's real name (SPEC §5.1).
-pub async fn execute(c: &mut Writer, ds: &Datasource, protected: bool, confirm: Option<&str>, plan: &Plan, o: &PlanOptions) -> Result<Outcome, String> {
-    check_apply(ds, protected, &c.database, confirm)?;
+pub async fn execute(c: &mut dyn Writer, ds: &Datasource, protected: bool, confirm: Option<&str>, plan: &Plan, o: &PlanOptions) -> Result<Outcome, String> {
+    check_apply(ds, protected, &c.server().database, confirm)?;
     let start = Instant::now();
     let mut done: Vec<StepOutcome> = vec![];
     let (inside, outside): (Vec<&Step>, Vec<&Step>) = plan.steps.iter().partition(|s| s.transactional);
     let mut failed = false;
     if o.single_transaction {
-        let (r, _, _) = run(c, "BEGIN").await;
-        r?;
+        c.begin().await?;
     }
     for s in &inside {
         if failed {
             done.push(outcome(s, Status::Skipped));
             continue;
         }
-        let (r, took, notices) = run(c, &s.sql).await;
-        let mut out = StepOutcome { ms: took, notices, ..outcome(s, Status::Ok) };
-        match r {
+        let Ran { result, ms, notices } = run(c, &s.sql).await;
+        let mut out = StepOutcome { ms, notices, ..outcome(s, Status::Ok) };
+        match result {
             Ok(rows) => out.rows = rows,
             Err(e) => {
                 out.status = Status::Failed;
@@ -134,7 +103,7 @@ pub async fn execute(c: &mut Writer, ds: &Datasource, protected: bool, confirm: 
         done.push(out);
     }
     if o.single_transaction {
-        let (r, _, _) = run(c, if failed { "ROLLBACK" } else { "COMMIT" }).await;
+        let r = if failed { c.rollback().await } else { c.commit().await };
         if failed {
             done.iter_mut().filter(|d| d.status == Status::Ok).for_each(|d| d.status = Status::RolledBack);
         } else if let Err(e) = r {
@@ -150,9 +119,9 @@ pub async fn execute(c: &mut Writer, ds: &Datasource, protected: bool, confirm: 
             done.push(outcome(s, Status::Skipped));
             continue;
         }
-        let (r, took, notices) = run(c, &s.sql).await;
-        let mut out = StepOutcome { ms: took, notices, ..outcome(s, Status::Ok) };
-        if let Err(e) = r {
+        let Ran { result, ms, notices } = run(c, &s.sql).await;
+        let mut out = StepOutcome { ms, notices, ..outcome(s, Status::Ok) };
+        if let Err(e) = result {
             out.status = Status::Failed;
             out.error = Some(e);
             failed = true;

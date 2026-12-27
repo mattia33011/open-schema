@@ -333,7 +333,7 @@ impl Server {
 
     /// Connects to the datasource of an environment, only if it allows agents (`ai_access: true`).
     /// Credentials are read from the keyring, pgpass or environment and never returned.
-    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::connect::Reader, open_schema_pg::flow::Compared), String> {
+    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::flow::Conn, open_schema_pg::flow::Compared), String> {
         let project = Project::open(&self.root)?;
         let vars = |k: &str| std::env::var(k).ok();
         let all = open_schema_core::datasource::Datasources::load(&open_schema_core::datasource::datasources_path(&vars).ok_or(open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found"))?)?;
@@ -566,7 +566,7 @@ impl Server {
     #[tool(description = "Real usage statistics of an environment's database (read-only): table activity and size, indexes never used, heaviest statements (pg_stat_statements, if installed). Use it to back performance advice.", annotations(read_only_hint = true))]
     pub async fn stats(&self, Parameters(p): Parameters<EnvParams>) -> Result<Json<StatsResult>, String> {
         let (_, mut conn, c) = self.datasource(&p.environment).await?;
-        let st = open_schema_pg::stats::stats(&mut conn, &c.target.ds).await?;
+        let st = open_schema_pg::flow::stats(&mut conn, &c.target.ds).await?;
         Ok(Json(StatsResult { database: c.database, stats: serde_json::to_value(st).map_err(|e| e.to_string())? }))
     }
 

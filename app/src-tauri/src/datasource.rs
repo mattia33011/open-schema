@@ -10,9 +10,9 @@ use open_schema_core::datasource::{add_ignore, datasources_path, password_env_va
 use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
-use open_schema_pg::apply::{log, Outcome};
-use open_schema_pg::connect::{test, Reader, TestReport};
-use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, uncommitted, Compared};
+use open_schema_db::apply::{log, Outcome};
+use open_schema_db::driver::TestReport;
+use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, test_connection, uncommitted, Compared, Conn};
 use open_schema_db::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -21,7 +21,7 @@ use tauri::{AppHandle, State};
 
 /// The last compare, kept with the connection that read it until Sync or Applica uses it.
 pub struct Current {
-    conn: Reader,
+    conn: Conn,
     compared: Compared,
     plan: Option<Planned>,
 }
@@ -172,7 +172,7 @@ pub async fn ds_test(ds: Datasource, password: Option<String>) -> Res<TestReport
         ds.keyring = false;
     }
     let secrets = Secrets { keyring: &OsKeyring, pgpass: if pw.is_some() { None } else { pgpass_path(&vars) }, env: &env };
-    test(&ds, &secrets).await
+    test_connection(&ds, &secrets).await
 }
 
 #[tauri::command(async)]
