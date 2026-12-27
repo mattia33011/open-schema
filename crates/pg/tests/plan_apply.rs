@@ -4,7 +4,7 @@
 mod common;
 
 use common::Pg;
-use open_schema_core::compare::{compare, CompareOptions};
+use open_schema_core::compare::{Baseline, CompareOptions, Comparison};
 use open_schema_core::ddl::full_script;
 use open_schema_core::flyway::{baseline, incremental};
 use open_schema_core::model::Schema;
@@ -14,6 +14,10 @@ use open_schema_db::secret::{Keyring, Secrets};
 use open_schema_pg::connect::connect;
 use open_schema_pg::introspect::introspect;
 use std::collections::{BTreeMap, BTreeSet};
+
+fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOptions) -> Comparison {
+    open_schema_core::compare::compare(project, db, base, o).unwrap()
+}
 
 fn sch(sql: &str) -> Schema {
     assemble(vec![("t.sql".into(), parse_file(sql).unwrap().0)]).0

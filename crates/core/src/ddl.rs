@@ -1,7 +1,7 @@
 //! Full creation script in dependency order (SPEC §4). Used by "DDL completo", apply on an empty
 //! database and the Flyway baseline.
 
-use crate::compare::same::owner_apart;
+use crate::sql::same::owner_apart;
 use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::quote_ident;

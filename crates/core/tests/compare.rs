@@ -12,6 +12,10 @@ use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::fs;
 
+fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOptions) -> Comparison {
+    open_schema_core::compare::compare(project, db, base, o).unwrap()
+}
+
 pub fn sch(sql: &str) -> Schema {
     let (stmts, _) = parse_file(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
     assemble(vec![("t.sql".into(), stmts)]).0
@@ -1081,7 +1085,7 @@ fn a_table_on_both_sides_is_never_a_rename_source() {
 fn grants_not_understood_lose_annotations_and_origin() {
     let mut o = sch("CREATE TABLE s.t (id int);\n-- @flag red\nGRANT SELECT (id) ON s.t TO a;").opaque.remove(0);
     o.source = Some("x.sql".into());
-    let out = grants::normalize_all(&[&o], &|r| r.to_string());
+    let out = grants::normalize_all(&open_schema_core::sql::postgres::Postgres, &[&o], &|r| r.to_string());
     assert!(out[0].annotations.is_empty() && out[0].source.is_none(), "{out:?}");
 }
 

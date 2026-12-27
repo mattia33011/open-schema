@@ -150,7 +150,7 @@ fn read(pg: &Pg, db: &str) -> Schema {
 fn diff(pg: &Pg, a: &str, b: &str) -> Vec<String> {
     let ds = pg.datasource("t", a);
     let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
-    compare(&read(pg, a), &read(pg, b), None, &o).changes.iter().map(|c| c.id.clone()).collect()
+    compare(&read(pg, a), &read(pg, b), None, &o).unwrap().changes.iter().map(|c| c.id.clone()).collect()
 }
 
 fn reference(pg: &Pg, db: &str, root: &Path) {

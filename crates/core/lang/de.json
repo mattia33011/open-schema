@@ -183,6 +183,7 @@
  "SSH tunnel: no answer within 15 s": "SSH-Tunnel: keine Antwort innerhalb von 15 s",
  "SSH user": "SSH-Benutzer",
  "Save": "Speichern",
+ "Schemas of two dialects ({} and {}) cannot be compared": "Schemas zweier Dialekte ({} und {}) können nicht verglichen werden",
  "Start `claude` in the Project folder and approve the open-schema server when it asks (or from /mcp).": "Starte `claude` im Projektordner und genehmige den Server open-schema, wenn es danach fragt (oder über /mcp).",
  "Start `gemini` in the folder and trust it when it asks (or with /trust).": "Starte `gemini` im Ordner und stufe ihn als vertrauenswürdig ein, wenn es danach fragt (oder mit /trust).",
  "Statement kept as text: {reason}": "Anweisung als Text behalten: {reason}",

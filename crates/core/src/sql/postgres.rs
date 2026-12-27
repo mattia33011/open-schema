@@ -1,9 +1,10 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::Language;
+use super::language::{Language, Sequence};
 use super::read::{Item, Stmt};
-use super::{pg, rewrite, write};
+use super::{grant, pg, rewrite, same, write};
 use crate::model::*;
+use std::collections::BTreeSet;
 
 pub struct Postgres;
 
@@ -82,5 +83,48 @@ impl Language for Postgres {
 
     fn index_uses_column(&self, definition: &str, column: &str) -> bool {
         rewrite::index_uses_column(definition, column)
+    }
+    fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String {
+        let q = pg::quote_qname(table);
+        match column {
+            Some(c) => format!("COMMENT ON COLUMN {q}.{} IS {};", pg::quote_ident(c), pg::literal(comment)),
+            None => format!("COMMENT ON TABLE {q} IS {};", pg::literal(comment)),
+        }
+    }
+
+    fn write_owner(&self, table: &QName, owner: &str) -> String {
+        format!("ALTER TABLE {} OWNER TO {};", pg::quote_qname(table), pg::quote_ident(owner))
+    }
+
+    fn write_sequence_owner(&self, sequence: &QName, column: &str) -> String {
+        format!("ALTER SEQUENCE {} OWNED BY {column};", pg::quote_qname(sequence))
+    }
+
+    fn write_grant(&self, object: &QName, privileges: &BTreeSet<String>, role: &str) -> String {
+        grant::statement(object, privileges, role)
+    }
+
+    fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String> {
+        rewrite::rename_in_trigger(definition, from, to)
+    }
+
+    fn comparable_statement(&self, sql: &str) -> String {
+        same::normalize_stmt(sql)
+    }
+
+    fn comparable_default(&self, c: &Column) -> Option<String> {
+        same::default_text(c)
+    }
+
+    fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {
+        same::sequence(stmts, owner)
+    }
+
+    fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)> {
+        same::owner_statement(o)
+    }
+
+    fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {
+        grant::parse(sql)
     }
 }

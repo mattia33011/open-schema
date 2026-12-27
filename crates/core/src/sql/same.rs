@@ -1,12 +1,12 @@
 //! Two ways of writing the same thing: Postgres gives back a default with its type (`'a'::text`) and
 //! a sequence with every option, the Project may leave them out.
 
+use super::language::Sequence;
 use crate::model::*;
 use crate::plan::{created, signature_type, text_of};
 use crate::sql::pg::{literal, quote_ident, quote_qname};
 use pg_query::protobuf::{a_const::Val, DefElem, TypeName};
 use pg_query::{Node, NodeEnum};
-use std::collections::BTreeMap;
 
 /// The expression of a `SELECT` with that only.
 fn expression(sql: &str) -> Option<NodeEnum> {
@@ -101,36 +101,6 @@ pub(crate) fn owner_apart(o: &Opaque) -> Option<(String, String)> {
     Some((parsed.deparse(pg_query::DeparseOptions::default()).ok()?, format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(q))))
 }
 
-/// The owning columns stated apart from the sequences.
-pub(crate) fn sequence_owners(s: &Schema) -> BTreeMap<QName, String> {
-    let mut m = BTreeMap::new();
-    for (q, column) in s.opaque.iter().filter_map(owner_statement) {
-        match column {
-            Some(c) => m.insert(q, c),
-            None => m.remove(&q),
-        };
-    }
-    m
-}
-
-/// What a `CREATE SEQUENCE` states, with the defaults written out.
-#[derive(Debug)]
-pub(crate) struct Sequence {
-    pub persistence: String,
-    pub data_type: String,
-    pub increment: i128,
-    pub min: i128,
-    pub max: i128,
-    pub start: i128,
-    pub cache: i128,
-    pub cycle: bool,
-    pub owned_by: Option<String>,
-    /// Whether the statement itself says who owns the sequence, `NONE` included.
-    pub states_owner: bool,
-    /// `MINVALUE` and `MAXVALUE` written, not the default ones.
-    pub bounded: (bool, bool),
-}
-
 /// `owner`: the column an `ALTER SEQUENCE … OWNED BY` gives it to, for a `CREATE` that does not say.
 pub(crate) fn sequence(stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {
     let NodeEnum::CreateSeqStmt(s) = created(stmts)? else { return None };
@@ -172,4 +142,20 @@ pub(crate) fn sequence(stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequ
     let (min, max) = (min.unwrap_or(dmin), max.unwrap_or(dmax));
     let persistence = s.sequence.map(|r| r.relpersistence).unwrap_or_default();
     Some(Sequence { persistence, data_type, increment, min, max, start: start.unwrap_or(if up { min } else { max }), cache, cycle, owned_by, states_owner, bounded })
+}
+
+/// Opaque statements compare by their deparsed form, so formatting does not count.
+pub(crate) fn normalize_stmt(sql: &str) -> String {
+    // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
+    let canon = |mut r: pg_query::ParseResult| {
+        for st in &mut r.protobuf.stmts {
+            match st.stmt.as_mut().and_then(|n| n.node.as_mut()) {
+                Some(NodeEnum::CreateFunctionStmt(f)) => f.replace = false,
+                Some(NodeEnum::ViewStmt(v)) => v.replace = false,
+                _ => {}
+            }
+        }
+        r.deparse(pg_query::DeparseOptions::default())
+    };
+    pg_query::parse(sql, 0).and_then(canon).unwrap_or_else(|_| sql.split_whitespace().collect::<Vec<_>>().join(" "))
 }

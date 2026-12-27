@@ -3,7 +3,7 @@
 use super::{group_kind, rename_column_in, rename_table_in, Baseline, Change, Comparison, ItemKey, Part};
 use crate::model::*;
 use crate::ops::ModelOp;
-use crate::sql::write::{terminate, write_table};
+use crate::sql::write::terminate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -167,6 +167,7 @@ fn keep_annotations(to: &mut Table, from: &Table) {
 /// `Session::apply`. `project` is the Project as loaded (annotations kept); `db` the prepared
 /// database side the comparison used.
 pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice) -> Result<Vec<ModelOp>, String> {
+    let lang = db.dialect.language()?;
     let db = &with_declared(db, cmp);
     let mut ops = vec![];
     let mut tables: BTreeMap<QName, Option<Table>> = BTreeMap::new();
@@ -251,7 +252,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
     }
     for (q, t) in tables {
         match (t, project.tables.contains_key(&q) || ops.iter().any(|o| matches!(o, ModelOp::RenameTable { new_name, .. } if *new_name == q))) {
-            (Some(t), true) => ops.push(ModelOp::SetTableSql { table: q, sql: write_table(&t) }),
+            (Some(t), true) => ops.push(ModelOp::SetTableSql { table: q, sql: lang.write_table(&t) }),
             (Some(t), false) => ops.push(ModelOp::CreateTable { table: t }),
             (None, true) => ops.push(ModelOp::DropTable { table: q }),
             (None, false) => {}
@@ -268,8 +269,8 @@ use super::Side;
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
     set_part(into, k, get_part(from, k));
     // The owner of a sequence is stated apart, without a name.
-    if object_kind(k) == Some("sequence") {
-        let its = |o: &Opaque| super::same::owner_statement(o).is_some_and(|(q, _)| q == k.name);
+    if let (Some("sequence"), Ok(lang)) = (object_kind(k), from.dialect.language()) {
+        let its = |o: &Opaque| lang.read_sequence_owner(o).is_some_and(|(q, _)| q == k.name);
         into.opaque.retain(|o| !its(o));
         into.opaque.extend(from.opaque.iter().filter(|o| its(o)).cloned());
     }

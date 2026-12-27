@@ -470,7 +470,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                 }
             }
             // GRANTs the compare does not manage (columns, WITH GRANT OPTION, REVOKE) stay as written.
-            let managed = |o: &Opaque| kind != "grant" || crate::compare::grants::parse(&o.sql).is_some();
+            let managed = |o: &Opaque| kind != "grant" || lang.read_grant(&o.sql).is_some();
             s.opaque.retain(|o| !(same_kind(&o.kind) && o.name.as_ref() == Some(&name) && managed(o)));
             s.opaque.extend(new);
         }

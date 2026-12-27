@@ -3,6 +3,25 @@
 use super::read::Stmt;
 use crate::dialect::Dialect;
 use crate::model::*;
+use std::collections::BTreeSet;
+
+/// What a `CREATE SEQUENCE` states, with the defaults written out.
+#[derive(Debug)]
+pub struct Sequence {
+    pub persistence: String,
+    pub data_type: String,
+    pub increment: i128,
+    pub min: i128,
+    pub max: i128,
+    pub start: i128,
+    pub cache: i128,
+    pub cycle: bool,
+    pub owned_by: Option<String>,
+    /// Whether the statement itself says who owns the sequence, `NONE` included.
+    pub states_owner: bool,
+    /// `MINVALUE` and `MAXVALUE` written, not the default ones.
+    pub bounded: (bool, bool),
+}
 
 /// How a dialect reads and writes its schema files. Types and expressions go in and out as text of
 /// the dialect itself.
@@ -31,6 +50,14 @@ pub trait Language: Sync {
 
     /// Whether an object may have this name: the error says what is allowed.
     fn check_name(&self, name: &str) -> Result<(), String>;
+    /// `COMMENT ON`, for the table or one of its columns.
+    fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String;
+    fn write_owner(&self, table: &QName, owner: &str) -> String;
+    /// The statement that gives a sequence to the column that owns it.
+    fn write_sequence_owner(&self, sequence: &QName, column: &str) -> String;
+    /// A `GRANT` with these privileges to one role ([`crate::compare::grants::PUBLIC`] for everyone).
+    fn write_grant(&self, object: &QName, privileges: &BTreeSet<String>, role: &str) -> String;
+
     /// The name, quoted only when it needs to be.
     fn quote(&self, name: &str) -> String;
     /// The canonical spelling of a type. An error means it is not a type.
@@ -44,6 +71,19 @@ pub trait Language: Sync {
     fn rename_table_in_index(&self, definition: &str, table: &QName) -> Result<String, String>;
     fn expr_uses_column(&self, expr: &str, column: &str) -> bool;
     fn index_uses_column(&self, definition: &str, column: &str) -> bool;
+    /// The trigger with every mention of the table `from` changed to `to`.
+    fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String>;
+
+    /// A statement as compared: how it is laid out does not count.
+    fn comparable_statement(&self, sql: &str) -> String;
+    /// The default of a column as compared: what the database adds when it gives it back does not count.
+    fn comparable_default(&self, c: &Column) -> Option<String>;
+    /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
+    fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
+    /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
+    fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
+    /// Privileges and roles of a `GRANT` that Compare manages; `None` for any other statement.
+    fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)>;
 }
 
 impl Dialect {
