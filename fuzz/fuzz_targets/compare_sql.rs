@@ -22,15 +22,15 @@ fuzz_target!(|data: &[u8]| {
     let (Some(p), Some(d)) = (schema(a), schema(b)) else { return };
     let ds = Datasources::parse("datasources: [{id: x, host: h, database: d, user: u}]").unwrap().datasources.remove(0);
     let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() };
-    assert!(compare(&p, &p, None, &o).changes.is_empty(), "a schema differs from itself");
-    let c = compare(&p, &d, None, &o);
+    assert!(compare(&p, &p, None, &o).unwrap().changes.is_empty(), "a schema differs from itself");
+    let c = compare(&p, &d, None, &o).unwrap();
     let mut ids: Vec<&str> = c.changes.iter().map(|x| x.id.as_str()).collect();
     ids.sort();
     let n = ids.len();
     ids.dedup();
     assert_eq!(ids.len(), n, "duplicate ids");
     let base = Baseline { project: d.clone(), db: d.clone() };
-    let _ = compare(&p, &d, Some(&base), &o);
+    let _ = compare(&p, &d, Some(&base), &o).unwrap();
     let all: Vec<String> = c.changes.iter().map(|x| x.id.clone()).collect();
     for s in plan(&p, &d, &c, &all, &PlanOptions::default(), &o).steps {
         assert!(pg_query::parse(&s.sql, 0).is_ok(), "invalid statement: {}", s.sql);

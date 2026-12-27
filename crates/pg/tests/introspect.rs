@@ -100,7 +100,7 @@ fn canonical(mut s: Schema) -> Schema {
 
 fn changes(a: &Schema, b: &Schema, ds: &Datasource) -> usize {
     let o = CompareOptions { ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
-    compare(a, b, None, &o).changes.len()
+    compare(a, b, None, &o).unwrap().changes.len()
 }
 
 async fn round_trip(name: &str) {

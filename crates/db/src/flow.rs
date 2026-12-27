@@ -183,7 +183,7 @@ pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target:
         Some((b, m)) => (Some(b), Some(m)),
         None => (None, None),
     };
-    let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?);
+    let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?)?;
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let c = Compared { version: server.version, database: server.database, source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
     Ok((conn, c))

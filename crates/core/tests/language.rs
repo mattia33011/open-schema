@@ -2,7 +2,7 @@
 
 use open_schema_core::compare::baseline::{self, Meta};
 use open_schema_core::compare::sync::{get_part, set_part};
-use open_schema_core::compare::{compare, prepare_project, Baseline, CompareOptions, ItemKey, Part};
+use open_schema_core::compare::{prepare_project, Baseline, CompareOptions, Comparison, ItemKey, Part};
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::dialect::Dialect;
 use open_schema_core::model::*;
@@ -14,6 +14,10 @@ use open_schema_core::session::{Op, Session};
 use open_schema_core::sql::Language;
 use std::collections::BTreeSet;
 use std::fs;
+
+fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOptions) -> Comparison {
+    open_schema_core::compare::compare(project, db, base, o).unwrap()
+}
 
 const SQL: &str = "CREATE TABLE s.t (id bigint NOT NULL, n text DEFAULT 'x', CONSTRAINT t_pk PRIMARY KEY (id));\n";
 
@@ -181,4 +185,29 @@ fn json_names_native_options_only_when_there_are_some() {
     assert!(!json.contains("native_options"));
     assert_eq!(&serde_json::from_str::<Table>(&json).unwrap(), plain);
     assert_eq!(&serde_json::from_str::<Table>(&serde_json::to_string(with).unwrap()).unwrap(), with);
+}
+
+#[test]
+fn schemas_of_two_dialects_are_not_compared() {
+    let ds = datasource();
+    let (postgres, sqlite) = (schema(), Schema { dialect: Dialect::Sqlite, ..Schema::default() });
+    for (a, b) in [(&postgres, &sqlite), (&sqlite, &postgres)] {
+        let e = open_schema_core::compare::compare(a, b, None, &options(&ds)).unwrap_err();
+        assert_eq!(e, format!("Schemas of two dialects ({} and {}) cannot be compared", a.dialect, b.dialect));
+    }
+    // From one commit to another the dialect may differ too.
+    let e = open_schema_core::flyway::incremental(&postgres, &sqlite, "202601010000", "x", "abc", false).unwrap_err();
+    assert!(e.len() == 1 && e[0].contains("sqlite"), "{e:?}");
+    // The same dialect, not read yet: there is no language to compare with.
+    assert!(open_schema_core::compare::compare(&sqlite, &sqlite, None, &options(&ds)).unwrap_err().contains("not read yet"));
+}
+
+#[test]
+fn postgres_writes_what_compare_shows() {
+    let (l, q) = (pg(), QName::new("s", "T x"));
+    assert_eq!(l.write_comment(&q, None, "it's"), "COMMENT ON TABLE s.\"T x\" IS 'it''s';");
+    assert_eq!(l.write_comment(&q, Some("I"), "a"), "COMMENT ON COLUMN s.\"T x\".\"I\" IS 'a';");
+    assert_eq!(l.write_owner(&q, "App"), "ALTER TABLE s.\"T x\" OWNER TO \"App\";");
+    assert_eq!(l.write_sequence_owner(&q, "s.t.id"), "ALTER SEQUENCE s.\"T x\" OWNED BY s.t.id;");
+    assert_eq!(l.comparable_statement("create or replace  view s.v as select 1"), "CREATE VIEW s.v AS SELECT 1");
 }

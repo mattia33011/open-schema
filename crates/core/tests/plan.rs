@@ -1,11 +1,15 @@
 //! Migration plan (SPEC §5.2): statements, order, destructive marks, impact checks, quoting.
 
-use open_schema_core::compare::{compare, Baseline, CompareOptions, Comparison};
+use open_schema_core::compare::{Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::model::*;
 use open_schema_core::plan::*;
 use open_schema_core::sql::{assemble, parse_file};
 use std::collections::BTreeSet;
+
+fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOptions) -> Comparison {
+    open_schema_core::compare::compare(project, db, base, o).unwrap()
+}
 
 fn sch(sql: &str) -> Schema {
     let (stmts, _) = parse_file(sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));

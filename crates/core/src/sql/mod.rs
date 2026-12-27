@@ -1,11 +1,13 @@
 //! Reading and writing the Schema SQL (SPEC §2).
 
 pub mod assemble;
+mod grant;
 pub mod language;
 pub mod pg;
 pub mod postgres;
 pub mod read;
 pub mod rewrite;
+pub(crate) mod same;
 pub mod write;
 
 pub use assemble::assemble;

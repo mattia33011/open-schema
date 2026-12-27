@@ -290,7 +290,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     let outside_ts = next_ts(ts).map_err(|e| vec![e])?;
     let ds = Datasources::parse("datasources:\n- id: d\n  host: h\n  database: d\n  user: u\n").expect("static datasource").datasources.remove(0);
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
-    let cmp = compare(current, old, None, &co);
+    let cmp = compare(current, old, None, &co).map_err(|e| vec![e])?;
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     let po = PlanOptions { concurrently: true, ..PlanOptions::default() };
     let p = plan(current, old, &cmp, &ids, &po, &co);

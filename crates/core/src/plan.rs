@@ -5,15 +5,17 @@
 //! Every identifier goes through `quote_ident`/`quote_qname` and every string through `literal`;
 //! expressions and index definitions come from the model, i.e. already deparsed by pg_query.
 
-use crate::compare::same::{default_text, owner_apart, sequence, sequence_owners, Sequence};
 use crate::compare::sync::{get_part, set_part, PartValue};
-use crate::compare::{grants, rename_column_in, rename_table_in, normalize_stmt, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
+use crate::compare::{grants, rename_column_in, rename_table_in, sequence_owners, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
 use crate::datasource::{role_from_db, role_to_db};
 use crate::ddl::{relations, topo, view_deps};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
 use crate::sql::rewrite::{expr_uses_column, index_uses_column};
+use crate::sql::language::Sequence;
+use crate::sql::postgres::Postgres;
+use crate::sql::same::{default_text, normalize_stmt, owner_apart, sequence};
 use crate::sql::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
 use pg_query::protobuf::{Node, ObjectType};
@@ -1116,7 +1118,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         stale.extend(more);
     }
     let changed = |kq: &(String, QName)| stale.contains(kq);
-    let owners = (sequence_owners(&cur), sequence_owners(to));
+    let owners = (sequence_owners(&Postgres, &cur), sequence_owners(&Postgres, to));
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
@@ -1184,8 +1186,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     let again: BTreeSet<QName> = dropped.iter().filter(|kq| kq.0 == "view" && gb.contains_key(*kq)).map(|(_, q)| q.clone()).collect();
     // GRANTs, only for objects whose GRANTs the target states.
     for ((kind, q), stmts) in gb.iter().filter(|((k, _), _)| k == "grant") {
-        let want = grants::privileges(stmts);
-        let have = grants::privileges(ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
+        let want = grants::privileges(&Postgres, stmts);
+        let have = grants::privileges(&Postgres, ga.get(&(kind.clone(), q.clone())).map(Vec::as_slice).unwrap_or(&[]));
         let k = key(q, Part::Grants);
         let qq = quote_qname(q);
         let who = |r: &str| if r == grants::PUBLIC { r.to_string() } else { quote_ident(&roles(r)) };
@@ -1440,7 +1442,7 @@ fn unmanaged_view_grants(db: &Schema, prepared: &Schema, co: &CompareOptions) ->
     }
     let views: BTreeSet<&QName> = prepared.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
     let on_views: Vec<&Opaque> = db.opaque.iter().filter(|o| o.kind == "grant" && o.name.as_ref().is_some_and(|q| views.contains(q))).collect();
-    grants::normalize_all(&on_views, &|r| role_from_db(co.ds, r))
+    grants::normalize_all(&Postgres, &on_views, &|r| role_from_db(co.ds, r))
 }
 
 /// The plan for the chosen compare items: target = database with the chosen Project items, renames
