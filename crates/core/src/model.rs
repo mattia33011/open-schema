@@ -3,6 +3,7 @@
 //! Expressions (defaults, checks) and index definitions are kept as canonical SQL text produced by
 //! the Postgres deparser, so two semantically equal sources compare equal.
 
+use crate::dialect::Dialect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -91,6 +92,10 @@ pub struct Column {
     pub generated: Option<Generated>,
     pub collation: Option<String>,
     pub comment: Option<String>,
+    /// What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). Always empty for PostgreSQL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub native_options: Vec<String>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -109,6 +114,10 @@ pub enum ConstraintKind {
 pub struct Constraint {
     pub name: String,
     pub kind: ConstraintKind,
+    /// What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). Always empty for PostgreSQL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub native_options: Vec<String>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -164,6 +173,10 @@ pub struct Table {
     pub indexes: Vec<Index>,
     pub comment: Option<String>,
     pub owner: Option<String>,
+    /// What only the native dialect has, as written in it (e.g. `STRICT`). Always empty for PostgreSQL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
+    pub native_options: Vec<String>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -177,6 +190,7 @@ impl Table {
             indexes: vec![],
             comment: None,
             owner: None,
+            native_options: vec![],
             annotations: vec![],
         }
     }
@@ -230,6 +244,9 @@ pub struct Issue {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schema {
+    /// The dialect it was read with: types and expressions are written in it.
+    #[serde(default)]
+    pub dialect: Dialect,
     pub tables: BTreeMap<QName, Table>,
     pub opaque: Vec<Opaque>,
     /// Project-relative file each table was read from (not part of the model's meaning).

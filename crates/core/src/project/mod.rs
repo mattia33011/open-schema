@@ -5,9 +5,7 @@ pub mod diagram;
 pub mod layout;
 pub(crate) mod moves;
 
-use crate::dialect::Dialect;
 use crate::model::*;
-use crate::sql::{assemble, parse_file};
 pub use config::Config;
 pub use diagram::Diagram;
 use moves::{Leaving, Rendered};
@@ -98,15 +96,12 @@ impl Project {
         let mut sql_files = vec![];
         walk(&root.join("schema"), "sql", &mut sql_files).map_err(|e| e.to_string())?;
         let mut parsed = vec![];
+        // Files are never read in a dialect that is not the Project's.
+        let lang = config.dialect.language();
         for p in sql_files {
             let path = rel(&root, &p);
             let Some(text) = read_text(&p, &path, &mut issues, &mut invalid_files) else { continue };
-            // Only PostgreSQL has a reader: files in another dialect are never read as PostgreSQL.
-            let read = match config.dialect {
-                Dialect::Postgres => parse_file(&text).map_err(|e| e.to_string()),
-                d => Err(crate::tr!("il dialetto {d} non è ancora letto", "dialect {d} is not read yet")),
-            };
-            match read {
+            match lang.clone().and_then(|l| l.parse(&text)) {
                 Ok((stmts, iss)) => {
                     if !stmts.is_empty() {
                         owned.insert(path.clone());
@@ -124,8 +119,12 @@ impl Project {
             }
             on_disk.insert(path, text);
         }
-        let (schema, iss) = assemble(parsed);
-        issues.extend(iss);
+        let mut schema = Schema { dialect: config.dialect, ..Schema::default() };
+        if let Ok(lang) = lang {
+            let (read, iss) = lang.assemble(parsed);
+            schema = read;
+            issues.extend(iss);
+        }
 
         let mut diagram_files = vec![];
         walk(&root.join("diagrams"), "yaml", &mut diagram_files).map_err(|e| e.to_string())?;
@@ -210,7 +209,7 @@ impl Project {
     /// does the rest. A file kept this way still loses the statements of the tables that were dropped.
     pub fn save(&mut self) -> Result<SaveReport, String> {
         let files = self.render();
-        let rendered = Rendered::new(&files);
+        let rendered = Rendered::new(self.schema.dialect, &files);
         let saved = self.save_files(&files, &rendered);
         rendered.note_unwritten(&mut self.moves, &self.on_disk);
         saved
@@ -284,7 +283,7 @@ impl Project {
 
     fn write(&mut self, path: &str, content: &str, report: &mut SaveReport) -> Result<(), String> {
         self.write_text(path, content, report)?;
-        self.moves.written(path, content);
+        self.moves.written(self.schema.dialect, path, content);
         Ok(())
     }
 

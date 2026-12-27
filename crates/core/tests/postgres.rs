@@ -102,6 +102,7 @@ fn hostile_names_and_comments_cannot_inject_sql() {
     let evil = r#"x"; DROP TABLE victim; --"#;
     let mut t = Table::new(QName::new("we\"ird", evil));
     t.columns.push(Column {
+        native_options: vec![],
         name: "a'b\"c".into(),
         data_type: "text".into(),
         not_null: false,
@@ -115,7 +116,7 @@ fn hostile_names_and_comments_cannot_inject_sql() {
     t.comment = Some("it's $$ fine $$ \\ ok".into());
     schema.tables.insert(t.name.clone(), t);
     let mut victim = Table::new(QName::new("public", "victim"));
-    victim.columns.push(Column { name: "id".into(), data_type: "integer".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
+    victim.columns.push(Column { native_options: vec![], name: "id".into(), data_type: "integer".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
     schema.tables.insert(victim.name.clone(), victim);
 
     let Some(pg) = Pg::start() else { return };

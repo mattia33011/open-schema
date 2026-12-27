@@ -9,7 +9,7 @@ use open_schema_core::sql::{assemble, parse_file};
 fn state(text: &str) -> Option<State> {
     let (stmts, _) = parse_file(text).ok()?;
     let (schema, _) = assemble(vec![("f.sql".into(), stmts)]);
-    Some(State { tables: schema.tables, opaque: schema.opaque, diagrams: Default::default() })
+    Some(State { dialect: schema.dialect, tables: schema.tables, opaque: schema.opaque, diagrams: Default::default() })
 }
 
 fuzz_target!(|data: &[u8]| {

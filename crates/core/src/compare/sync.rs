@@ -15,7 +15,7 @@ pub enum PartValue {
     Constraint(Constraint),
     ForeignKey(ForeignKey),
     Index(Index),
-    Props { comment: Option<String>, owner: Option<String> },
+    Props { comment: Option<String>, owner: Option<String>, native_options: Vec<String> },
     Opaque(Vec<Opaque>),
 }
 
@@ -43,7 +43,7 @@ pub fn get_part(s: &Schema, k: &ItemKey) -> Option<PartValue> {
         Part::Constraint { name } => t.constraints.iter().find(|c| &c.name == name).cloned().map(PartValue::Constraint),
         Part::ForeignKey { name } => t.foreign_keys.iter().find(|c| &c.name == name).cloned().map(PartValue::ForeignKey),
         Part::Index { name } => t.indexes.iter().find(|c| &c.name == name).cloned().map(PartValue::Index),
-        Part::Props => Some(PartValue::Props { comment: t.comment.clone(), owner: t.owner.clone() }),
+        Part::Props => Some(PartValue::Props { comment: t.comment.clone(), owner: t.owner.clone(), native_options: t.native_options.clone() }),
         _ => Some(PartValue::Table(t.clone())),
     }
 }
@@ -80,13 +80,15 @@ pub fn set_part(s: &mut Schema, k: &ItemKey, v: Option<PartValue>) {
         (Part::Constraint { name }, v) => put(&mut t.constraints, name, |c| &c.name, v.and_then(|v| if let PartValue::Constraint(c) = v { Some(c) } else { None })),
         (Part::ForeignKey { name }, v) => put(&mut t.foreign_keys, name, |c| &c.name, v.and_then(|v| if let PartValue::ForeignKey(c) = v { Some(c) } else { None })),
         (Part::Index { name }, v) => put(&mut t.indexes, name, |c| &c.name, v.and_then(|v| if let PartValue::Index(c) = v { Some(c) } else { None })),
-        (Part::Props, Some(PartValue::Props { comment, owner })) => {
+        (Part::Props, Some(PartValue::Props { comment, owner, native_options })) => {
             t.comment = comment;
             t.owner = owner;
+            t.native_options = native_options;
         }
         (Part::Props, _) => {
             t.comment = None;
             t.owner = None;
+            t.native_options.clear();
         }
         _ => {}
     }

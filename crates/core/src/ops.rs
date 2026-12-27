@@ -1,11 +1,11 @@
 //! Model operations, shared by the UI and the MCP `edit` tool (SPEC §3.1). A batch applies to a
 //! copy and is committed only if every operation succeeds.
 
+use crate::dialect::Dialect;
 use crate::model::*;
 use crate::project::diagram::{Area, Color, Entity, Note, Show};
 use crate::project::Diagram;
-use crate::sql::rewrite::{canonical_expr, canonical_type, expr_uses_column, index_uses_column, rename_column_in_expr, rename_in_index};
-use crate::sql::{assemble, parse_file};
+use crate::sql::Language;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -101,6 +101,7 @@ pub enum DiagramOp {
 /// Everything an edit can touch: the tables, the objects kept as text and the diagrams.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct State {
+    pub dialect: Dialect,
     pub tables: BTreeMap<QName, Table>,
     pub opaque: Vec<Opaque>,
     pub diagrams: BTreeMap<String, Diagram>,
@@ -132,12 +133,12 @@ fn name_taken(t: &Table, name: &str) -> bool {
     t.constraints.iter().any(|c| c.name == name) || t.foreign_keys.iter().any(|f| f.name == name) || t.indexes.iter().any(|i| i.name == name)
 }
 
-fn canonical_column(mut c: Column) -> Result<Column, String> {
+fn canonical_column(lang: &dyn Language, mut c: Column) -> Result<Column, String> {
     check_name(&c.name)?;
-    c.data_type = canonical_type(&c.data_type)?;
-    c.default = c.default.as_deref().map(canonical_expr).transpose()?;
+    c.data_type = lang.normalize_type(&c.data_type)?;
+    c.default = c.default.as_deref().map(|d| lang.normalize_expr(d)).transpose()?;
     if let Some(g) = c.generated.as_mut() {
-        g.expr = canonical_expr(&g.expr)?;
+        g.expr = lang.normalize_expr(&g.expr)?;
     }
     if c.identity.is_some() && (c.default.is_some() || c.generated.is_some()) {
         return Err(crate::tr!("{}: IDENTITY non può avere DEFAULT o GENERATED", "{}: IDENTITY cannot have DEFAULT or GENERATED", c.name));
@@ -169,6 +170,7 @@ fn check_columns(t: &Table, cols: &[String]) -> R {
 }
 
 pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
+    let lang = s.dialect.language()?;
     match op {
         ModelOp::CreateTable { table: mut t } => {
             check_name(&t.name.schema)?;
@@ -176,7 +178,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             if s.tables.contains_key(&t.name) {
                 return Err(crate::tr!("La tabella {} esiste già", "The table {} already exists", t.name));
             }
-            t.columns = t.columns.into_iter().map(canonical_column).collect::<Result<_, _>>()?;
+            t.columns = t.columns.into_iter().map(|c| canonical_column(lang, c)).collect::<Result<_, _>>()?;
             s.tables.insert(t.name.clone(), t);
         }
         ModelOp::DropTable { table: q } => {
@@ -200,7 +202,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             if q.schema == new_name.schema {
                 record_rename(&mut t.annotations, &q.name, &new_name.name);
             }
-            t.indexes.iter_mut().try_for_each(|i| rename_in_index(&i.definition, Some(&new_name), None).map(|d| i.definition = d))?;
+            t.indexes.iter_mut().try_for_each(|i| lang.rename_table_in_index(&i.definition, &new_name).map(|d| i.definition = d))?;
             t.name = new_name.clone();
             for f in t.foreign_keys.iter_mut().filter(|f| f.ref_table == q) {
                 f.ref_table = new_name.clone(); // self reference
@@ -219,7 +221,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::AddColumn { table: q, column, position } => {
-            let c = canonical_column(column)?;
+            let c = canonical_column(lang, column)?;
             let t = table(s, &q)?;
             if t.columns.iter().any(|x| x.name == c.name) {
                 return Err(crate::tr!("La colonna {} esiste già", "The column {} already exists", c.name));
@@ -246,7 +248,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             if let Some(cm) = update.comment {
                 c.comment = cm.into_option().filter(|c| !c.is_empty());
             }
-            t.columns[i] = canonical_column(c)?;
+            t.columns[i] = canonical_column(lang, c)?;
         }
         ModelOp::DropColumn { table: q, column } => {
             let t = table(s, &q)?;
@@ -256,11 +258,11 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             // As Postgres does: constraints and indexes involving the column go with it.
             t.constraints.retain(|c| match &c.kind {
                 ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => !uses(columns),
-                ConstraintKind::Check { expr } => !expr_uses_column(expr, &column),
+                ConstraintKind::Check { expr } => !lang.expr_uses_column(expr, &column),
             });
             t.foreign_keys.retain(|f| !uses(&f.columns));
-            t.indexes.retain(|ix| !uses(&ix.columns) && !index_uses_column(&ix.definition, &column));
-            if t.columns.iter().any(|c| c.generated.as_ref().is_some_and(|g| expr_uses_column(&g.expr, &column))) {
+            t.indexes.retain(|ix| !uses(&ix.columns) && !lang.index_uses_column(&ix.definition, &column));
+            if t.columns.iter().any(|c| c.generated.as_ref().is_some_and(|g| lang.expr_uses_column(&g.expr, &column))) {
                 return Err(crate::tr!("La colonna {column} è usata da una colonna generata: elimina prima quella", "The column {column} is used by a generated column: delete that one first"));
             }
             let r = q.to_string();
@@ -287,13 +289,13 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             t.columns[i].name = new_name.clone();
             for c in t.columns.iter_mut() {
                 if let Some(g) = c.generated.as_mut() {
-                    g.expr = rename_column_in_expr(&g.expr, &column, &new_name)?;
+                    g.expr = lang.rename_column_in_expr(&g.expr, &column, &new_name)?;
                 }
             }
             for c in t.constraints.iter_mut() {
                 match &mut c.kind {
                     ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => ren(columns),
-                    ConstraintKind::Check { expr } => *expr = rename_column_in_expr(expr, &column, &new_name)?,
+                    ConstraintKind::Check { expr } => *expr = lang.rename_column_in_expr(expr, &column, &new_name)?,
                 }
             }
             for f in t.foreign_keys.iter_mut() {
@@ -303,7 +305,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                 }
             }
             for ix in t.indexes.iter_mut() {
-                ix.definition = rename_in_index(&ix.definition, None, Some((&column, &new_name)))?;
+                ix.definition = lang.rename_column_in_index(&ix.definition, &column, &new_name)?;
                 ren(&mut ix.columns);
             }
             for other in s.tables.values_mut().filter(|o| o.name != q) {
@@ -339,7 +341,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                     check_columns(t, columns)?
                 }
                 ConstraintKind::Unique { columns, .. } => check_columns(t, columns)?,
-                ConstraintKind::Check { expr } => *expr = canonical_expr(expr)?,
+                ConstraintKind::Check { expr } => *expr = lang.normalize_expr(expr)?,
             }
             t.constraints.push(constraint);
         }
@@ -382,13 +384,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             if name_taken(t, &name) {
                 return Err(crate::tr!("Il nome {name} è già usato", "The name {name} is already used"));
             }
-            use crate::sql::pg::{quote_ident, quote_list, quote_qname};
-            let sql = format!("CREATE {}INDEX {} ON {} ({})", if unique { "UNIQUE " } else { "" }, quote_ident(&name), quote_qname(&q), quote_list(&columns));
-            let (stmts, _) = parse_file(&sql)?;
-            match stmts.into_iter().next().map(|s| s.item) {
-                Some(crate::sql::read::Item::Index { index, .. }) => t.indexes.push(index),
-                _ => return Err(crate::lang::pick("indice non valido", "invalid index").into()),
-            }
+            t.indexes.push(lang.new_index(&q, &name, &columns, unique)?);
         }
         ModelOp::DropIndex { table: q, name } => {
             let t = table(s, &q)?;
@@ -423,8 +419,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::SetTableSql { table: q, sql } => {
-            let (stmts, _) = parse_file(&sql)?;
-            let (schema, issues) = assemble(vec![("edit.sql".into(), stmts)]);
+            let (schema, issues) = lang.read("edit.sql", &sql)?;
             if let Some(i) = issues.iter().find(|i| i.severity == Severity::Error) {
                 return Err(i.message.clone());
             }
@@ -441,8 +436,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             s.tables.insert(q, t);
         }
         ModelOp::AddObjects { sql } => {
-            let (stmts, _) = parse_file(&sql)?;
-            let (schema, issues) = assemble(vec![("objects.sql".into(), stmts)]);
+            let (schema, issues) = lang.read("objects.sql", &sql)?;
             if let Some(i) = issues.iter().find(|i| i.severity == Severity::Error) {
                 return Err(i.message.clone());
             }
@@ -467,8 +461,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             let same_kind = |k: &str| k == kind || (kind == "table" && k == "table-part");
             let mut new = vec![];
             if !sql.trim().is_empty() {
-                let (stmts, _) = parse_file(&sql)?;
-                let (schema, issues) = assemble(vec![("objects.sql".into(), stmts)]);
+                let (schema, issues) = lang.read("objects.sql", &sql)?;
                 if let Some(i) = issues.iter().find(|i| i.severity == Severity::Error) {
                     return Err(i.message.clone());
                 }

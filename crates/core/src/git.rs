@@ -589,7 +589,7 @@ pub fn state_at(dir: &Path, rev: Option<&str>) -> Res<State> {
         return Ok(State::default());
     }
     let p = Project::open(tmp.path())?;
-    Ok(State { tables: p.schema.tables, opaque: p.schema.opaque, diagrams: p.diagrams })
+    Ok(State { dialect: p.schema.dialect, tables: p.schema.tables, opaque: p.schema.opaque, diagrams: p.diagrams })
 }
 
 /// What differs between the open Project and a commit or branch.

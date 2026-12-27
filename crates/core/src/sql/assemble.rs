@@ -2,10 +2,11 @@
 //! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
 
 use super::read::{ColumnChange, Item, Stmt};
+use crate::dialect::Dialect;
 use crate::model::*;
 
 pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
-    let mut schema = Schema::default();
+    let mut schema = Schema { dialect: Dialect::Postgres, ..Schema::default() };
     let mut issues = vec![];
     let mut rest = vec![];
 
@@ -148,7 +149,7 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
                 return false;
             }
             column.annotations.extend(annotations.iter().cloned());
-            t.columns.push(column);
+            t.columns.push(*column);
             t.constraints.extend(constraints);
             t.foreign_keys.extend(foreign_keys);
             true

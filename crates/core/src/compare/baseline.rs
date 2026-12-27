@@ -73,7 +73,7 @@ pub fn load(root: &Path, id: &str) -> Result<Option<(Baseline, Meta)>, String> {
 
 fn write_side(dir: &Path, s: &Schema) -> Result<(), String> {
     let mut files = layout::render_schema(s, &BTreeSet::new());
-    files.insert(CONFIG_FILE.into(), Config::new("baseline").to_yaml());
+    files.insert(CONFIG_FILE.into(), Config { dialect: s.dialect, ..Config::new("baseline") }.to_yaml());
     for (path, text) in &files {
         let full = dir.join(path);
         if let Some(p) = full.parent() {

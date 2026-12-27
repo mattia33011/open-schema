@@ -87,15 +87,16 @@ pub struct ReadSchema {
 /// A [`Schema`] has names as keys, which JSON does not: it is written as lists.
 mod schema_lists {
     use super::*;
+    use open_schema_core::dialect::Dialect;
     use open_schema_core::model::{Opaque, Table};
 
     pub fn serialize<S: serde::Serializer>(x: &Schema, s: S) -> Result<S::Ok, S::Error> {
-        (x.tables.iter().collect::<Vec<_>>(), &x.opaque, x.table_sources.iter().collect::<Vec<_>>()).serialize(s)
+        (x.dialect, x.tables.iter().collect::<Vec<_>>(), &x.opaque, x.table_sources.iter().collect::<Vec<_>>()).serialize(s)
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schema, D::Error> {
-        let (tables, opaque, sources) = <(Vec<(QName, Table)>, Vec<Opaque>, Vec<(QName, String)>)>::deserialize(d)?;
-        Ok(Schema { tables: tables.into_iter().collect(), opaque, table_sources: sources.into_iter().collect() })
+        let (dialect, tables, opaque, sources) = <(Dialect, Vec<(QName, Table)>, Vec<Opaque>, Vec<(QName, String)>)>::deserialize(d)?;
+        Ok(Schema { dialect, tables: tables.into_iter().collect(), opaque, table_sources: sources.into_iter().collect() })
     }
 }
 
@@ -183,6 +184,8 @@ mod tests {
         let (schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
         same(ReadSchema { schema, warnings: vec!["w".into()] });
+        #[cfg(debug_assertions)] // Other dialects are read only in development builds.
+        same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, warnings: vec![] });
         same(Server { version: "18.1".into(), database: "shop".into() });
         same(vec![Ran { result: Ok(Some(3)), ms: 2, notices: vec!["NOTICE: n".into()] }, Ran { result: Err("boom".into()), ms: 0, notices: vec![] }]);
         same(TestReport { version: "18.1".into(), latency_ms: 1, database: "d".into(), user: "u".into(), superuser: true, can_create: false, read_only: true, ssl: false });

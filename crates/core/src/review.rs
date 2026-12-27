@@ -251,6 +251,7 @@ impl Props for Table {
     fn with_props(mut self, from: &Table) -> Table {
         self.comment = from.comment.clone();
         self.owner = from.owner.clone();
+        self.native_options = from.native_options.clone();
         self.annotations = from.annotations.clone();
         self
     }
@@ -848,20 +849,20 @@ fn unmarked_parts(s: &State, t: &Target) -> Option<Node> {
 
 /// The Accepted state of a Project seen for the first time: everything unmarked.
 pub fn initial(current: &State) -> State {
-    let mut acc = State::default();
+    let mut acc = State { dialect: current.dialect, ..State::default() };
     sync(&mut acc, &State::default(), current, &Scope::all(), false)
         .expect("inserting into an empty state cannot fail");
     acc
 }
 
 fn render(s: &State, t: &Target) -> Option<String> {
-    use crate::sql::write::{column_line, constraint_line, fk_statement};
+    let lang = || s.dialect.language().ok();
     let yaml = |v: &dyn erased::Yaml| v.yaml();
     Some(match whole(s, t, true)? {
-        Node::Table(x) => crate::sql::write_table(&x),
-        Node::Column(c) => column_line(&c),
-        Node::Constraint(c) => constraint_line(&c),
-        Node::Fk(f) => fk_statement(t.table()?, &f),
+        Node::Table(x) => lang()?.write_table(&x),
+        Node::Column(c) => lang()?.write_column(&c),
+        Node::Constraint(c) => lang()?.write_constraint(&c),
+        Node::Fk(f) => lang()?.write_foreign_key(t.table()?, &f),
         Node::Index(i) => i.definition,
         Node::Object(o) => o.sql,
         Node::Diagram(d) => d.to_yaml(),
@@ -1112,6 +1113,7 @@ pub mod store {
             return Ok(None);
         }
         Ok(Some(State {
+            dialect: p.schema.dialect,
             tables: p.schema.tables,
             opaque: p.schema.opaque,
             diagrams: p.diagrams,
@@ -1145,13 +1147,14 @@ pub mod store {
             fs::write(&ignore, "*\n").map_err(|e| format!(".open-schema/.gitignore: {e}"))?;
         }
         let schema = Schema {
+            dialect: s.dialect,
             tables: s.tables.clone(),
             opaque: s.opaque.clone(),
             table_sources: BTreeMap::new(),
         };
         let mut want = layout::render_schema(&schema, &BTreeSet::new());
         want.extend(s.diagrams.iter().map(|(p, d)| (p.clone(), d.to_yaml())));
-        want.insert(CONFIG_FILE.into(), Config::new("accepted").to_yaml());
+        want.insert(CONFIG_FILE.into(), Config { dialect: s.dialect, ..Config::new("accepted") }.to_yaml());
         let mut have = vec![];
         files(&dir, &dir, &mut have);
         have.retain(|p| !want.contains_key(p));

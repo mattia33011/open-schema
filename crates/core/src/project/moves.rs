@@ -2,9 +2,9 @@
 //! a renamed one, so each table and diagram has an identity, which follows it through the edits and in
 //! the files. What was changed without saying how is in doubt.
 
+use crate::dialect::Dialect;
 use crate::model::{QName, Schema};
 use crate::sql::read::Item;
-use crate::sql::{assemble, parse_file};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -177,9 +177,9 @@ pub(crate) struct Moves {
 
 impl Moves {
     /// `path` was written with `content`, as rendered from the Project.
-    pub fn written(&mut self, path: &str, content: &str) {
+    pub fn written(&mut self, dialect: Dialect, path: &str, content: &str) {
         if path.ends_with(".sql") {
-            self.tables.written(path, objects(content).unwrap_or_default().tables);
+            self.tables.written(path, objects(dialect, content).unwrap_or_default().tables);
         } else {
             self.diagrams.written(path, [path.to_string()]);
         }
@@ -201,7 +201,7 @@ impl Moves {
             |t| schema.tables.contains_key(t),
             |t| {
                 let name = t.name.to_lowercase().replace('"', "\"\"");
-                let has = |(path, sql, tables): &&(&String, String, OnceCell<BTreeSet<QName>>)| sql.contains(&name) && tables.get_or_init(|| objects(&on_disk[*path]).unwrap_or_default().tables).contains(t);
+                let has = |(path, sql, tables): &&(&String, String, OnceCell<BTreeSet<QName>>)| sql.contains(&name) && tables.get_or_init(|| objects(schema.dialect, &on_disk[*path]).unwrap_or_default().tables).contains(t);
                 texts.iter().filter(has).map(|(path, ..)| path.to_string()).collect()
             },
         );
@@ -236,8 +236,8 @@ struct Objects {
     others: BTreeSet<String>,
 }
 
-fn objects(sql: &str) -> Option<Objects> {
-    let (schema, _): (Schema, _) = assemble(vec![(String::new(), parse_file(sql).ok()?.0)]);
+fn objects(dialect: Dialect, sql: &str) -> Option<Objects> {
+    let (schema, _) = dialect.language().ok()?.read("", sql).ok()?;
     // Views, functions and types are known by name, so that editing one does not count.
     let others = schema.opaque.iter().map(|o| match &o.name {
         Some(n) if matches!(o.kind.as_str(), "view" | "function" | "type") => format!("{} {n}", o.kind),
@@ -250,8 +250,9 @@ fn objects(sql: &str) -> Option<Objects> {
 /// `text` without the statements of the tables in it that were dropped, for a file that has to be
 /// kept for its other content. `None` when nothing was dropped or the cut would change anything else.
 pub(super) fn without_dropped(schema: &Schema, moves: &Moves, path: &str, text: &str) -> Option<String> {
-    let (stmts, _) = parse_file(text).ok()?;
-    let mut before = assemble(vec![(String::new(), stmts.clone())]).0;
+    let lang = schema.dialect.language().ok()?;
+    let (stmts, _) = lang.parse(text).ok()?;
+    let mut before = lang.assemble(vec![(String::new(), stmts.clone())]).0;
     let kept_as_text = |t: &QName| schema.opaque.iter().any(|o| o.kind.starts_with("table") && o.name.as_ref() == Some(t));
     let dropped = |t: &QName| {
         let id = moves.tables.on_disk(path, t);
@@ -290,7 +291,7 @@ pub(super) fn without_dropped(schema: &Schema, moves: &Moves, path: &str, text: 
     }
     out.push_str(&text[at..]);
 
-    let after = assemble(vec![(String::new(), parse_file(&out).ok()?.0)]).0;
+    let after = lang.read("", &out).ok()?.0;
     before.tables.retain(|t, _| !gone.contains(t));
     let others = |s: &Schema| s.opaque.iter().map(|o| (o.sql.clone(), o.annotations.clone())).collect::<Vec<_>>();
     (before.tables == after.tables && others(&before) == others(&after)).then_some(out)
@@ -301,21 +302,22 @@ type Homes = (BTreeMap<QName, BTreeSet<String>>, BTreeMap<String, BTreeSet<Strin
 
 /// The files a save renders, and which of them holds each table and object.
 pub(super) struct Rendered<'a> {
+    dialect: Dialect,
     pub files: &'a BTreeMap<String, String>,
     /// Read only when something moves: it means parsing every file.
     homes: OnceCell<Homes>,
 }
 
 impl<'a> Rendered<'a> {
-    pub fn new(files: &'a BTreeMap<String, String>) -> Self {
-        Self { files, homes: OnceCell::new() }
+    pub fn new(dialect: Dialect, files: &'a BTreeMap<String, String>) -> Self {
+        Self { dialect, files, homes: OnceCell::new() }
     }
 
     fn homes(&self) -> &Homes {
         self.homes.get_or_init(|| {
             let (mut tables, mut others) = (BTreeMap::<_, BTreeSet<_>>::new(), BTreeMap::<_, BTreeSet<_>>::new());
             for (path, content) in self.files.iter().filter(|(p, _)| p.ends_with(".sql")) {
-                let found = objects(content).unwrap_or_default();
+                let found = objects(self.dialect, content).unwrap_or_default();
                 found.tables.into_iter().for_each(|t| _ = tables.entry(t).or_default().insert(path.clone()));
                 found.others.into_iter().for_each(|o| _ = others.entry(o).or_default().insert(path.clone()));
             }
@@ -352,7 +354,7 @@ impl<'a> Rendered<'a> {
             }
             return out;
         }
-        let (Some(old), Some(new)) = (objects(old), new.map_or_else(|| Some(Objects::default()), |n| objects(n))) else {
+        let (Some(old), Some(new)) = (objects(self.dialect, old), new.map_or_else(|| Some(Objects::default()), |n| objects(self.dialect, n))) else {
             out.moved(None);
             return out;
         };

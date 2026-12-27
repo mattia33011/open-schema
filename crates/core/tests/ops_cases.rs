@@ -9,7 +9,7 @@ fn q(n: &str) -> QName {
 }
 
 fn col(name: &str, ty: &str) -> Column {
-    Column { name: name.into(), data_type: ty.into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] }
+    Column { native_options: vec![], name: name.into(), data_type: ty.into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] }
 }
 
 fn fk(name: &str, cols: &[&str], to: &str, refs: &[&str]) -> ForeignKey {
@@ -32,7 +32,7 @@ fn state() -> State {
     let mut s = State::default();
     let mut a = Table::new(q("a"));
     a.columns = vec![col("id", "int"), col("x", "text")];
-    a.constraints.push(Constraint { name: "a_pkey".into(), kind: ConstraintKind::PrimaryKey { columns: vec!["id".into()] }, annotations: vec![] });
+    a.constraints.push(Constraint { native_options: vec![], name: "a_pkey".into(), kind: ConstraintKind::PrimaryKey { columns: vec!["id".into()] }, annotations: vec![] });
     let mut b = Table::new(q("b"));
     b.columns = vec![col("id", "int"), col("a_id", "int"), col("parent", "int")];
     b.foreign_keys.push(fk("b_a", &["a_id"], "a", &["id"]));
@@ -130,12 +130,12 @@ fn columns() {
 fn constraints_fks_indexes() {
     let mut s = state();
     let t = q("a");
-    let pk = |n: &str, cols: &[&str]| Constraint { name: n.into(), kind: ConstraintKind::PrimaryKey { columns: cols.iter().map(|c| c.to_string()).collect() }, annotations: vec![] };
+    let pk = |n: &str, cols: &[&str]| Constraint { native_options: vec![], name: n.into(), kind: ConstraintKind::PrimaryKey { columns: cols.iter().map(|c| c.to_string()).collect() }, annotations: vec![] };
     assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("p2", &["x"]) }).contains("primary key"));
     assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("a_pkey", &["x"]) }).contains("already used"));
-    ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "u".into(), kind: ConstraintKind::Unique { columns: vec!["x".into()], nulls_not_distinct: true }, annotations: vec![] } });
-    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "u2".into(), kind: ConstraintKind::Unique { columns: vec![], nulls_not_distinct: false }, annotations: vec![] } }).contains("At least one"));
-    ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { name: "ck".into(), kind: ConstraintKind::Check { expr: "ID  >  0".into() }, annotations: vec![] } });
+    ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { native_options: vec![], name: "u".into(), kind: ConstraintKind::Unique { columns: vec!["x".into()], nulls_not_distinct: true }, annotations: vec![] } });
+    assert!(err(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { native_options: vec![], name: "u2".into(), kind: ConstraintKind::Unique { columns: vec![], nulls_not_distinct: false }, annotations: vec![] } }).contains("At least one"));
+    ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: Constraint { native_options: vec![], name: "ck".into(), kind: ConstraintKind::Check { expr: "ID  >  0".into() }, annotations: vec![] } });
     assert!(s.tables[&t].constraints.iter().any(|c| c.kind == ConstraintKind::Check { expr: "id > 0".into() }));
     ok(&mut s, ModelOp::DropConstraint { table: t.clone(), name: "a_pkey".into() });
     ok(&mut s, ModelOp::AddConstraint { table: t.clone(), constraint: pk("a_pkey", &["id"]) });
@@ -227,9 +227,9 @@ fn renaming_a_table_retargets_only_its_own_self_references() {
 #[test]
 fn dropping_a_column_drops_exactly_what_uses_it() {
     let mut s = state();
-    ok(&mut s, ModelOp::AddConstraint { table: q("a"), constraint: Constraint { name: "a_x_key".into(), kind: ConstraintKind::Unique { columns: vec!["x".into()], nulls_not_distinct: false }, annotations: vec![] } });
+    ok(&mut s, ModelOp::AddConstraint { table: q("a"), constraint: Constraint { native_options: vec![], name: "a_x_key".into(), kind: ConstraintKind::Unique { columns: vec!["x".into()], nulls_not_distinct: false }, annotations: vec![] } });
     for (name, expr) in [("a_x_check", "x <> ''"), ("a_id_check", "id > 0")] {
-        ok(&mut s, ModelOp::AddConstraint { table: q("a"), constraint: Constraint { name: name.into(), kind: ConstraintKind::Check { expr: expr.into() }, annotations: vec![] } });
+        ok(&mut s, ModelOp::AddConstraint { table: q("a"), constraint: Constraint { native_options: vec![], name: name.into(), kind: ConstraintKind::Check { expr: expr.into() }, annotations: vec![] } });
     }
     ok(&mut s, ModelOp::AddIndex { table: q("a"), name: "a_x_ix".into(), columns: vec!["x".into()], unique: false });
     ok(&mut s, ModelOp::AddIndex { table: q("a"), name: "a_id_ix".into(), columns: vec!["id".into()], unique: false });
