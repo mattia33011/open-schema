@@ -17,6 +17,10 @@ pub struct Pg {
 impl Pg {
     /// `None` when Docker tests are skipped. With a password the server requires scram-sha-256.
     pub fn start(password: Option<&str>) -> Option<Self> {
+        Self::start_version(18, password)
+    }
+
+    pub fn start_version(major: u32, password: Option<&str>) -> Option<Self> {
         // Empty counts as unset: CI passes an empty value on Linux.
         if std::env::var("OPEN_SCHEMA_SKIP_DOCKER").is_ok_and(|v| !v.is_empty()) {
             return None;
@@ -26,7 +30,7 @@ impl Pg {
             None => ("x", "trust"),
         };
         let out = Command::new("docker")
-            .args(["run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", &format!("POSTGRES_PASSWORD={pw}"), "-e", &format!("POSTGRES_HOST_AUTH_METHOD={method}"), "postgres:18-alpine"])
+            .args(["run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", &format!("POSTGRES_PASSWORD={pw}"), "-e", &format!("POSTGRES_HOST_AUTH_METHOD={method}"), &format!("postgres:{major}-alpine")])
             .output()
             .expect("docker is required for this test (set OPEN_SCHEMA_SKIP_DOCKER=1 to skip)");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));

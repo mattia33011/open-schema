@@ -167,8 +167,8 @@ impl Language for Postgres {
         script::full_script(schema)
     }
 
-    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, _version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = plan::migrate(from, to, renames, o, roles);
+    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
+        let (steps, excluded) = plan::migrate(from, to, renames, o, version, roles);
         Plan { steps, excluded }
     }
 

@@ -42,7 +42,7 @@ fn apply_with_data(pg: &Pg, name: &str, db: &str, data: &str, project: &str) -> 
     let (p, d) = (sch(project), sch(db));
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
-    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap();
     let steps: Vec<&str> = plan.steps.iter().map(|s| s.sql.as_str()).collect();
     pg.psql(name, &format!("BEGIN;\n{}\nCOMMIT;", steps.join("\n"))).unwrap_or_else(|e| panic!("{name}: {e}\n{}", steps.join("\n")));
     if plan.excluded.is_empty() {
@@ -157,7 +157,7 @@ fn apply_all(pg: &Pg, name: &str, project: &str) -> Plan {
     let (p, d) = (sch(project), read(pg, name));
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
-    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+    let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap();
     let sql = plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
     pg.psql(name, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{name}: {e}\n{sql}"));
     plan
@@ -655,7 +655,7 @@ fn privileges_the_project_does_not_manage_survive_a_view_created_again() {
     let cmp = compare(&p, &d, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     assert_eq!(ids, ["column:public.t.a"], "privileges are no difference");
-    let sql = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
+    let sql = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap().steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
     assert!(!sql.contains("ON TABLE public.t "), "a table keeps its own: {sql}");
     pg.psql("postgres", &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{e}\n{sql}"));
     let can = |role: &str, what: &str, privilege: &str| pg.value("postgres", &format!("SELECT has_table_privilege('{role}', 'public.{what}', '{privilege}')"));
@@ -892,5 +892,35 @@ fn a_column_goes_from_an_enum_to_another() {
     for db in ["enums", "enums_migrate"] {
         pg.psql(db, "INSERT INTO public.t (s) VALUES ('z');").unwrap();
         assert_eq!(pg.value(db, "SELECT string_agg(concat(o, l, s), ' ' ORDER BY s) FROM public.t"), "b{a,b}a cz", "{db}");
+    }
+}
+
+#[test]
+fn another_expression_applies_before_17_too() {
+    let t = |e: &str| {
+        format!(
+            "CREATE TABLE public.t (id int PRIMARY KEY, a int, b int GENERATED ALWAYS AS ({e}) STORED, CONSTRAINT t_u UNIQUE (b), CONSTRAINT t_c CHECK (b > 0));
+             CREATE INDEX t_b ON public.t (b);
+             CREATE VIEW public.v AS SELECT b FROM public.t;"
+        )
+    };
+    let (old, new) = (sch(&t("a * 2")), sch(&t("a * 3")));
+    for major in [16, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let version = pg.value("postgres", "SHOW server_version");
+        let ds = pg.datasource("d1", "x");
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let cmp = compare(&new, &old, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let steps = |version| plan(&new, &old, &cmp, &ids, &PlanOptions::default(), &o, version).unwrap().steps.iter().map(|s| s.sql.clone()).collect::<Vec<_>>().join("\n");
+        let files = incremental(&new, &old, "202601010000", "change", "x", false).unwrap().into_iter().map(|f| f.sql).collect::<Vec<_>>().join("\n");
+        for (db, sql) in [("known", steps(Some(&version))), ("unknown", steps(None)), ("flyway", files)] {
+            pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
+            pg.psql(db, &format!("{}\nINSERT INTO public.t VALUES (1, 1), (2, 2);", t("a * 2"))).unwrap();
+            pg.psql(db, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{major}, {db}: {e}\n{sql}"));
+            assert_eq!(pg.value(db, "SELECT string_agg(b::text, ',' ORDER BY b) FROM public.v"), "3,6", "{major}, {db}");
+            assert_eq!(pg.value(db, "SELECT count(*) FROM pg_constraint WHERE conname IN ('t_u', 't_c')"), "2", "{major}, {db}");
+            assert_eq!(pg.value(db, "SELECT count(*) FROM pg_indexes WHERE indexname = 't_b'"), "1", "{major}, {db}");
+        }
     }
 }

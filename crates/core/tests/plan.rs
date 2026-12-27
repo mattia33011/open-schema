@@ -4,7 +4,7 @@ use open_schema_core::compare::{Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::model::*;
 use open_schema_core::plan::*;
-use open_schema_core::sql::plan::{migrate, widening};
+use open_schema_core::sql::plan::widening;
 use open_schema_core::sql::{assemble, parse_file};
 use std::collections::BTreeSet;
 
@@ -24,6 +24,11 @@ fn q(s: &str, n: &str) -> QName {
 fn ds(extra: &str) -> Datasource {
     let y = format!("datasources:\n- id: d1\n  host: h\n  database: d\n  user: u\n{extra}");
     Datasources::parse(&y).unwrap().datasources.remove(0)
+}
+
+/// On the version that has everything; the others are in the tests that name one.
+fn migrate(from: &Schema, to: &Schema, r: &Renames, o: &PlanOptions, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
+    open_schema_core::sql::plan::migrate(from, to, r, o, Some("18.1"), roles)
 }
 
 fn plain(r: &str) -> String {
@@ -1116,4 +1121,22 @@ fn from_an_enum_to_another_through_text() {
     assert!(using("s.a", "s.b").ends_with("USING c::text::s.b;"));
     assert!(using("s.a[]", "s.b[]").ends_with("USING c::text::s.b[];"));
     assert!(using("int", "s.b").ends_with("USING c::s.b;"));
+}
+
+#[test]
+fn another_expression_creates_the_column_again_before_17() {
+    let t = |e: &str| sch(&format!("CREATE TABLE public.t (a int, b int GENERATED ALWAYS AS ({e}) STORED);\nCREATE INDEX t_b ON public.t (b);\nCREATE VIEW public.v AS SELECT b FROM public.t;\nCOMMENT ON COLUMN public.t.b IS 'c';"));
+    let steps = |version| open_schema_core::sql::plan::migrate(&t("a * 2"), &t("a * 3"), &Renames::default(), &PlanOptions::default(), version, &plain).0;
+    assert_eq!(steps_sql(&steps(Some("17.2"))), ["ALTER TABLE public.t ALTER COLUMN b SET EXPRESSION AS (a * 3);"]);
+    // Without a version (a Flyway migration) as on the oldest one.
+    for version in [Some("16.4"), None] {
+        let s = steps(version);
+        let v = steps_sql(&s);
+        assert!(!v.iter().any(|x| x.contains("SET EXPRESSION")), "{v:#?}");
+        let order = ["DROP VIEW public.v", "ALTER TABLE public.t DROP COLUMN b", "ALTER TABLE public.t ADD COLUMN b integer GENERATED ALWAYS AS (a * 3) STORED", "CREATE INDEX t_b"];
+        assert!(order.windows(2).all(|w| pos(&v, w[0]) < pos(&v, w[1])), "{v:#?}");
+        assert!(pos(&v, "CREATE VIEW public.v") > pos(&v, order[2]) && pos(&v, "COMMENT ON COLUMN public.t.b") > pos(&v, order[2]), "{v:#?}");
+        // The values are computed again: nothing is lost, so nothing asks to be confirmed.
+        assert!(!find(&s, "ALTER TABLE public.t DROP COLUMN b").destructive);
+    }
 }
