@@ -1064,3 +1064,30 @@ fn a_parameter_default_and_a_domain_with_a_new_enum_value_wait() {
     let items: Vec<&str> = excluded.iter().map(|(item, _)| item.as_str()).collect();
     assert_eq!(items, ["function:public.g", "table:public.u", "type:public.d"]);
 }
+
+#[test]
+fn what_a_waiting_change_still_uses_waits_too() {
+    let base = |values: &str| format!("CREATE TYPE s.m AS ENUM ({values}); CREATE TABLE s.k (id int PRIMARY KEY, m s.m);");
+    let c = |r: &str| format!("CREATE TABLE s.c (id int PRIMARY KEY, r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES s.{r} (id));");
+    let moved = format!("CREATE TABLE s.u (id int PRIMARY KEY, m s.m DEFAULT 'c'::s.m); {}", c("u"));
+    let old = "CREATE TYPE public.old AS ENUM ('z');";
+    let x = |more: &str, own: &str| format!("{more} CREATE TABLE s.x ({own}); {}", c("x"));
+    for (before, after, waits) in [
+        (x(old, "id int PRIMARY KEY, o public.old"), moved.clone(), "type:public.old"),
+        (x(old, "id int PRIMARY KEY, o text, CONSTRAINT k CHECK (o <> 'z'::old::text)"), moved.clone(), "type:public.old"),
+        (x("CREATE FUNCTION s.g(a int) RETURNS int LANGUAGE sql AS 'select 1';", "id int PRIMARY KEY); CREATE INDEX i ON s.x (s.g(id)"), moved.clone(), "function:s.g"),
+        (x("CREATE SEQUENCE s.sq;", "id int PRIMARY KEY, o int DEFAULT nextval('s.sq')"), moved.clone(), "sequence:s.sq"),
+        (x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("CREATE TABLE s.x (id int, n int); {moved}"), "constraint:s.x:xk"),
+        (x("", "id int, n int); CREATE UNIQUE INDEX xi ON s.x (id"), format!("CREATE TABLE s.x (id int, n int); {moved}"), "index:s.x:xi"),
+        (x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("CREATE TABLE s.x (n int); {moved}"), "column:s.x.id"),
+        (format!("{old} CREATE TABLE s.t (id int, o public.old);"), "CREATE TABLE s.t (id int, o s.m DEFAULT 'c'::s.m);".into(), "type:public.old"),
+    ] {
+        let (steps, left) = mig_full(&format!("{} {before}", base("'a'")), &format!("{} {after}", base("'a', 'c'")), &Renames::default(), &PlanOptions::default());
+        assert!(left.iter().any(|(i, why)| i == waits && why.contains("still uses it")), "{waits}: {left:?}");
+        assert!(steps_sql(&steps).iter().all(|s| !s.contains("DROP")), "{waits}: {:?}", steps_sql(&steps));
+    }
+    // What nothing uses goes at once.
+    let free = format!("{} CREATE TYPE public.other AS ENUM ('z'); {}", base("'a'"), x("", "id int PRIMARY KEY"));
+    let (steps, _) = mig_full(&free, &format!("{} {moved}", base("'a', 'c'")), &Renames::default(), &PlanOptions::default());
+    assert!(steps_sql(&steps).contains(&"DROP TYPE public.other;".to_string()));
+}
