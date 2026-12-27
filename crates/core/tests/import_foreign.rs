@@ -478,3 +478,26 @@ fn the_character_set_in_front_of_a_text_is_left_out() {
         assert!(!c.statements[0].postgres.contains("CHECK"), "{value}");
     }
 }
+
+/// In Postgres `x'41'` is a bit string: the value is converted where its meaning is known, else said.
+#[test]
+fn hexadecimal_values() {
+    use SourceDialect::*;
+    for d in [Mysql, Mariadb, Mssql, Sqlite] {
+        let one = |body: &str| convert(&format!("CREATE TABLE p ({body})"), d, "public").statements.remove(0);
+        for (body, want) in [
+            ("a varbinary(5) DEFAULT 0x4142", "a bytea DEFAULT '\\x4142'::bytea"),
+            ("a varbinary(5) DEFAULT (X'41')", "a bytea DEFAULT '\\x41'::bytea"),
+            ("a binary(3) DEFAULT 0x141", "a bytea DEFAULT '\\x014100'::bytea"),
+            ("a int DEFAULT 0x0F", "a integer DEFAULT 15"),
+            ("a bigint DEFAULT 0xFFFFFFFF", "a bigint DEFAULT 4294967295"),
+        ] {
+            let s = one(body);
+            assert!(s.postgres.contains(want) && s.level != Level::Lost, "{d:?} {body}: {}", s.postgres);
+        }
+        for body in ["a varchar(9) DEFAULT 0x41", "a int DEFAULT 0xFFFFFFFF", "a varchar(9), CHECK (a <> 0x41)", "a varbinary(9), CHECK (a <> X'41')"] {
+            let s = one(body);
+            assert!(s.level == Level::Lost && !s.postgres.contains("41'") && !s.postgres.contains("DEFAULT"), "{d:?} {body}: {}", s.postgres);
+        }
+    }
+}
