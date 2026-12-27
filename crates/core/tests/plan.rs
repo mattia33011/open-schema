@@ -1091,3 +1091,15 @@ fn what_a_waiting_change_still_uses_waits_too() {
     let (steps, _) = mig_full(&free, &format!("{} {moved}", base("'a', 'c'")), &Renames::default(), &PlanOptions::default());
     assert!(steps_sql(&steps).contains(&"DROP TYPE public.other;".to_string()));
 }
+
+#[test]
+fn a_sequence_is_created_before_its_owner_and_not_dropped_after_it() {
+    let new = "CREATE TABLE s.t (id int DEFAULT nextval('s.q'::regclass));\nCREATE SEQUENCE s.q INCREMENT BY 2 OWNED BY s.t.id;";
+    let v = mig("CREATE SCHEMA s;", &format!("CREATE SCHEMA s;\n{new}"));
+    assert!(pos(&v, "CREATE SEQUENCE s.q") < pos(&v, "CREATE TABLE s.t") && pos(&v, "CREATE TABLE s.t") < pos(&v, "ALTER SEQUENCE s.q OWNED BY s.t.id;"), "{v:?}");
+    let old = "CREATE SEQUENCE s.q; CREATE TABLE s.t (id int, x int); ALTER SEQUENCE s.q OWNED BY s.t.x;";
+    let drop = |to: &str| mig(old, to).into_iter().find(|s| s.starts_with("DROP SEQUENCE")).unwrap();
+    assert_eq!(drop(""), "DROP SEQUENCE IF EXISTS s.q;");
+    assert_eq!(drop("CREATE TABLE s.t (id int);"), "DROP SEQUENCE IF EXISTS s.q;");
+    assert_eq!(drop("CREATE TABLE s.t (id int, x int);"), "DROP SEQUENCE s.q;");
+}
