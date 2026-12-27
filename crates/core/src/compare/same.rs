@@ -3,7 +3,7 @@
 
 use crate::model::*;
 use crate::plan::{created, signature_type, text_of};
-use crate::sql::pg::{literal, quote_ident};
+use crate::sql::pg::{literal, quote_ident, quote_qname};
 use pg_query::protobuf::{a_const::Val, DefElem, TypeName};
 use pg_query::{Node, NodeEnum};
 use std::collections::BTreeMap;
@@ -87,6 +87,18 @@ pub(crate) fn owner_statement(o: &Opaque) -> Option<(QName, Option<String>)> {
     let [Node { node: Some(NodeEnum::DefElem(d)) }] = s.options.as_slice() else { return None };
     let schema = if r.schemaname.is_empty() { "public" } else { &r.schemaname };
     (d.defname == "owned_by").then(|| owning_column(d)).flatten().map(|c| (QName::new(schema, &r.relname), c))
+}
+
+/// A `CREATE SEQUENCE … OWNED BY` in two statements: the column may be created between them, with a
+/// default that reads the sequence.
+pub(crate) fn owner_apart(o: &Opaque) -> Option<(String, String)> {
+    let q = o.name.as_ref().filter(|_| o.kind == "sequence")?;
+    let mut parsed = pg_query::parse(&o.sql, 0).ok()?;
+    let NodeEnum::CreateSeqStmt(s) = parsed.protobuf.stmts.first_mut()?.stmt.as_mut()?.node.as_mut()? else { return None };
+    let at = s.options.iter().position(|n| matches!(&n.node, Some(NodeEnum::DefElem(d)) if d.defname == "owned_by"))?;
+    let Some(NodeEnum::DefElem(d)) = s.options.remove(at).node else { return None };
+    let owner = owning_column(&d)??;
+    Some((parsed.deparse(pg_query::DeparseOptions::default()).ok()?, format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(q))))
 }
 
 /// The owning columns stated apart from the sequences.

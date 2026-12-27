@@ -5,7 +5,7 @@
 //! Every identifier goes through `quote_ident`/`quote_qname` and every string through `literal`;
 //! expressions and index definitions come from the model, i.e. already deparsed by pg_query.
 
-use crate::compare::same::{default_text, sequence, sequence_owners, Sequence};
+use crate::compare::same::{default_text, owner_apart, sequence, sequence_owners, Sequence};
 use crate::compare::sync::{get_part, set_part, PartValue};
 use crate::compare::{grants, rename_column_in, rename_table_in, normalize_stmt, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
 use crate::datasource::{role_from_db, role_to_db};
@@ -1208,8 +1208,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         // A removed function goes last when tables call it: they stop only after their own changes.
         let last = removed && EARLY.contains(&kind.as_str()) && (kind != "function" || called_by_tables(&cur, &q));
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
+        // Postgres drops a sequence with the column that owns it.
+        let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
+        let with_column = owner.is_some_and(|o| !columns_of(to).contains(&o));
         for (sql, destr) in d {
-            let s = st(sql, &k);
+            let s = st(if with_column { sql.replacen("DROP SEQUENCE ", "DROP SEQUENCE IF EXISTS ", 1) } else { sql }, &k);
             into.push(if recreated.contains(&(kind.clone(), q.clone())) {
                 destructive(s, crate::lang::pick("La funzione viene eliminata e creata di nuovo: perde i permessi e il proprietario", "The function is dropped and created again: it loses its privileges and owner"), None)
             } else if destr || removed {
@@ -1229,6 +1232,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));
+        // The column that owns a new sequence may be new too.
+        if let [Some((create, owner))] = v.iter().map(|o| owner_apart(o)).collect::<Vec<_>>().as_slice() {
+            ph.early_objects.push(st(create.clone(), &k));
+            ph.late_objects.push(st(owner.clone(), &k));
+            continue;
+        }
         let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
     }
@@ -1410,6 +1419,11 @@ fn identity_word(i: Identity) -> &'static str {
         Identity::Always => "ALWAYS",
         Identity::ByDefault => "BY DEFAULT",
     }
+}
+
+/// Every column as an `OWNED BY` names it.
+fn columns_of(s: &Schema) -> BTreeSet<String> {
+    s.tables.values().flat_map(|t| t.columns.iter().map(|c| format!("{}.{}", quote_qname(&t.name), quote_ident(&c.name)))).collect()
 }
 
 /// The privileges on the views of the database when the Project does not manage them.

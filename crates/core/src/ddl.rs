@@ -1,6 +1,7 @@
 //! Full creation script in dependency order (SPEC §4). Used by "DDL completo", apply on an empty
 //! database and the Flyway baseline.
 
+use crate::compare::same::owner_apart;
 use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::quote_ident;
@@ -125,8 +126,17 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
         out.push(format!("CREATE SCHEMA {};", quote_ident(s)));
     }
     out.extend(of_kind("type").map(|o| stmt(&o.sql)));
-    let owned_seq = |o: &&Opaque| o.sql.to_uppercase().contains("OWNED BY");
-    out.extend(of_kind("sequence").filter(|o| !owned_seq(o)).map(|o| stmt(&o.sql)));
+    // Their owners are given after the tables, whose defaults may read them.
+    let mut owned = vec![];
+    for o in of_kind("sequence") {
+        match owner_apart(o) {
+            Some((create, owner)) => {
+                out.push(stmt(&create));
+                owned.push(stmt(&owner));
+            }
+            None => out.push(stmt(&o.sql)),
+        }
+    }
 
     let early = functions_used_by_tables(schema);
     let is_early = |o: &&Opaque| o.name.as_ref().is_some_and(|q| early.contains(&q.name.to_lowercase()));
@@ -174,7 +184,7 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
     }
     out.extend(of_kind("table-part").map(|o| stmt(&o.sql)));
     out.extend(deferred);
-    out.extend(of_kind("sequence").filter(owned_seq).map(|o| stmt(&o.sql)));
+    out.extend(owned);
 
     out.extend(of_kind("function").filter(|o| !is_early(o)).map(|o| stmt(&o.sql)));
 
