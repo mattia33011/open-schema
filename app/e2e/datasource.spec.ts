@@ -346,6 +346,7 @@ test('Apply by schema: one checkbox per schema, blocked items excluded', async (
   const d = dialog(page, 'Applica al database');
   const shop = d.getByRole('region', { name: 'Schema shop' });
   const all = shop.getByLabel('Seleziona tutto lo schema shop');
+  await expect(all).toBeEnabled(); // The first plan has settled the selection.
   await all.check();
   await expect(shop.getByLabel('Seleziona shop.gift_cards')).toBeChecked();
   await all.uncheck();
@@ -412,4 +413,28 @@ test('Leggi dati from the table menu on the canvas; absent without a datasource'
   await page.getByRole('menuitemradio', { name: 'staging' }).click();
   await page.locator('.tnode').first().click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: 'Leggi dati…' })).toHaveCount(0);
+});
+
+test('Apply: the selection cannot change until the first plan has unchecked the destructive items', async ({ page }) => {
+  await boot(page, { planDelay: 1500 });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const shop = dialog(page, 'Applica al database').getByRole('region', { name: 'Schema shop' });
+  const all = shop.getByLabel('Seleziona tutto lo schema shop'), card = shop.getByLabel('Seleziona shop.gift_cards');
+  await expect(all).toBeChecked();
+  await expect(all).toBeDisabled();
+  await expect(card).toBeDisabled();
+  // The first plan arrives: the destructive item is out, and now a click does what it shows.
+  await expect(all).toBeEnabled();
+  await expect(shop.getByLabel('Seleziona colonna legacy_points')).not.toBeChecked();
+  await all.check();
+  await all.uncheck();
+  await expect(card).not.toBeChecked();
+});
+
+test('Apply: when the first plan fails the selection can still change', async ({ page }) => {
+  await boot(page, { planError: 'boom' });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al database');
+  await expect(d.getByRole('alert')).toContainText('boom');
+  await d.getByLabel('Seleziona shop.gift_cards').uncheck();
 });

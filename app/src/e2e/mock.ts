@@ -39,6 +39,9 @@ export interface E2EState {
   /** What `schemas_list` returns (default: the schemas of `compare`). */
   schemas?: SchemaView[];
   steps?: Step[];
+  /** Milliseconds `plan_build` takes, and an error it fails with. */
+  planDelay?: number;
+  planError?: string;
   /** Id of the step that fails when Applica runs (the others before it succeed). */
   failAt?: string;
   /** Something that fails after Applica has changed the database. */
@@ -245,12 +248,14 @@ export function installMock() {
       }
       case 'sync_import': return { patch: { ...empty(), tables: (args as { choice: SyncChoice }).choice.import.length ? [state.view.tables[0]] : [] }, can_undo: true, can_redo: false } satisfies ApplyResult;
       case 'plan_build': {
+        if (state.planError) throw state.planError;
         const { selected } = args as { selected: string[]; options: PlanOptions };
         const steps = (state.steps ?? []).filter((x) => x.item && selected.includes(x.item));
         planned = { steps, excluded: [] };
         const body = steps.map((x) => `${x.note ? `\n-- ${x.destructive ? 'DISTRUTTIVA: ' : ''}${x.note}` : ''}\n${x.sql}\n`).join('');
         const c = state.compare as CompareView;
-        return { token: ++token, plan: planned, script: `-- progetto → ${c.database}\nBEGIN;\n${body}\nCOMMIT;\n`, database: c.database, protected: c.protected, read_only: c.read_only };
+        const built = { token: ++token, plan: planned, script: `-- progetto → ${c.database}\nBEGIN;\n${body}\nCOMMIT;\n`, database: c.database, protected: c.protected, read_only: c.read_only };
+        return state.planDelay ? new Promise((ok) => setTimeout(() => ok(built), state.planDelay)) : built;
       }
       case 'apply_run': {
         const c = state.compare as CompareView, a = args as { token: number; confirm: string | null; destructive: boolean };

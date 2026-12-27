@@ -61,6 +61,9 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
   const clashes = cv ? conflictsOf(cv.changes) : [];
   const notes = (item: string) => pv?.plan.steps.filter((s) => s.item === item && s.note && !s.destructive).map((s) => s.note!) ?? [];
   const building = builtFor !== inputsKey(selected, picks, options);
+  // The first plan unchecks the destructive items: a click in that moment would do the opposite of
+  // what the box shows. When it fails the selection is free, to leave out what makes it fail.
+  const settling = !pv && !error;
   const ok = !!cv && !!pv && !busy && !building && canRun({ steps: pv.plan.steps.length, readOnly: cv.read_only, protected: cv.protected, typed, database: cv.database, destructive: danger.length > 0, confirmed: confirmedFor === dkey });
 
   const take = async (itemId: string) => {
@@ -139,13 +142,13 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
               const ids = sc.changes.filter((c) => !c.blocked).map((c) => c.id);
               const picked = ids.filter((i) => selected.has(i)).length;
               return (
-                <SchemaSection key={sc.schema} schema={sc.schema} total={ids.length} picked={picked}
+                <SchemaSection key={sc.schema} schema={sc.schema} total={ids.length} picked={picked} disabled={settling}
                   onAll={(on) => setSelected((cur) => { const n = new Set(cur); for (const i of ids) { if (on) n.add(i); else n.delete(i); } return n; })}>
                   {groups(sc.changes, 'project').map((g) => (
                     <section key={g.key} aria-label={g.title}>
                       <div className="group-h">{g.title}</div>
                       {g.changes.map((c) => (
-                        <ChangeRow key={c.id} c={c} s="project" full={!g.key.startsWith('table:')} checked={selected.has(c.id) && !c.blocked} disabled={!!c.blocked} reason={c.blocked} onCheck={(on) => toggle(c.id, on)}>
+                        <ChangeRow key={c.id} c={c} s="project" full={!g.key.startsWith('table:')} checked={selected.has(c.id) && !c.blocked} disabled={!!c.blocked || settling} reason={c.blocked} onCheck={(on) => toggle(c.id, on)}>
                           {notes(c.id).map((n) => <span key={n} className="muted">{n}</span>)}
                         </ChangeRow>
                       ))}
