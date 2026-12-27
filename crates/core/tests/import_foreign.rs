@@ -423,3 +423,31 @@ fn the_collation_of_a_table_counts_for_its_text_columns() {
     assert!(warnings("CREATE TABLE t (n int, d date) COLLATE=utf8mb4_0900_ai_ci").is_empty());
     assert!(warnings(&format!("CREATE TABLE t ({columns}) COLLATE=utf8mb4_bin")).is_empty());
 }
+
+/// Postgres has none of these collations: a `COLLATE` left inside an expression makes the script fail.
+#[test]
+fn a_collation_inside_an_expression_is_left_out() {
+    use SourceDialect::*;
+    for (sql, d, want, level) in [
+        ("CREATE UNIQUE INDEX i ON p (code COLLATE NOCASE DESC)", Sqlite, "ON public.p (code DESC);", Level::Warning),
+        ("CREATE INDEX i ON p (lower(code) COLLATE BINARY)", Sqlite, "ON public.p ((lower(code)));", Level::Info),
+        ("CREATE INDEX i ON p (code) WHERE code COLLATE NOCASE <> 'a'", Sqlite, "WHERE code <> 'a';", Level::Warning),
+        ("CREATE TABLE p (code TEXT CHECK (code COLLATE NOCASE <> 'a'))", Sqlite, "CHECK (code <> 'a')", Level::Warning),
+        ("CREATE TABLE p (a TEXT, b INTEGER GENERATED ALWAYS AS (a = 'x' COLLATE NOCASE) STORED)", Sqlite, "AS (a = 'x') STORED", Level::Warning),
+        ("CREATE TABLE p (code TEXT, UNIQUE (code COLLATE NOCASE))", Sqlite, "CONSTRAINT p_code_key UNIQUE (code)", Level::Warning),
+        ("CREATE TABLE p (a TEXT, b TEXT, PRIMARY KEY (a COLLATE NOCASE, b))", Sqlite, "PRIMARY KEY (a, b)", Level::Warning),
+        ("CREATE VIEW v AS SELECT code FROM p ORDER BY code COLLATE NOCASE", Sqlite, "ORDER BY code;", Level::Warning),
+        ("CREATE TABLE p (a varchar(9), CHECK (a COLLATE utf8mb4_bin <> 'a'))", Mysql, "CHECK (a <> 'a')", Level::Info),
+        ("CREATE TABLE p (a varchar(9), KEY i ((a COLLATE utf8mb4_general_ci)))", Mysql, "CREATE INDEX i ON public.p (a);", Level::Warning),
+        ("CREATE TABLE p (a nvarchar(9), CHECK (a COLLATE Latin1_General_CI_AS <> 'a'))", Mssql, "CHECK (a <> 'a')", Level::Warning),
+    ] {
+        let c = convert(sql, d, "public");
+        let s = &c.statements[0];
+        assert!(s.postgres.contains(want) && !s.postgres.contains("COLLATE"), "{sql}: {}", s.postgres);
+        assert_eq!(s.level, level, "{sql}: {:?}", s.notes);
+        assert_eq!(s.notes.iter().filter(|n| n.message.contains("COLLATE")).count(), 1, "{sql}: {:?}", s.notes);
+    }
+    // Neither a text nor a column of that name is a collation.
+    let (pg, notes) = one("CREATE TABLE p (\"collate\" TEXT CHECK (\"collate\" <> 'x COLLATE NOCASE'))", Sqlite);
+    assert!(pg.contains("CHECK (\"collate\" <> 'x COLLATE NOCASE')") && notes.is_empty(), "{pg} {notes:?}");
+}

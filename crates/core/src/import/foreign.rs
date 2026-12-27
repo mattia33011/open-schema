@@ -415,7 +415,7 @@ impl Cx {
                 out.note(Level::Info, crate::lang::pick("istruzione non di schema ignorata", "statement that is not about the schema, ignored"))
             }
             Statement::CreateDatabase { .. } | Statement::CreateSchema { .. } => out.note(Level::Info, crate::lang::pick("database o schema ignorato: le tabelle vanno nello schema scelto", "database or schema ignored: the tables go into the chosen schema")),
-            Statement::CreateView(_) => match self.rewrite_statement(&st.to_string()) {
+            Statement::CreateView(v) => match self.rewrite_statement(&st.to_string(), &self.table_name(&v.name).name, out) {
                 Ok(sql) => {
                     out.note(Level::Warning, crate::lang::pick("vista tradotta parola per parola: verificarne la query", "view translated word for word: check its query"));
                     out.sql.push(format!("{sql};"));
@@ -488,7 +488,7 @@ impl Cx {
                         };
                         let columns: Vec<String> = ct.columns.iter().filter(|c| text(c) && !own(c)).map(|c| ident(self.style, &c.name)).collect();
                         if !columns.is_empty() {
-                            out.note(Level::Warning, case_note(&columns.join(", "), &value.to_string()));
+                            collation_note(&columns.join(", "), &value.to_string(), out);
                         }
                     }
                     ignored.push(other.to_string());
@@ -522,7 +522,7 @@ impl Cx {
             match &o.option {
                 ColumnOption::Null => {}
                 ColumnOption::NotNull => not_null = true,
-                ColumnOption::Default(e) => match self.expr(e, ty.boolean) {
+                ColumnOption::Default(e) => match self.expr(e, ty.boolean, out) {
                     Ok(x) if x.eq_ignore_ascii_case("null") => {}
                     Ok(x) if x.starts_with("'0000-00-00") => out.note(Level::Warning, crate::tr!("{name}: la data zero di MySQL non esiste in Postgres: DEFAULT tolto", "{name}: MySQL's zero date does not exist in Postgres: DEFAULT removed")),
                     Ok(x) if ty.set && x.starts_with('\'') => {
@@ -551,7 +551,7 @@ impl Cx {
                         after.push(s);
                     }
                 }
-                ColumnOption::Check(chk) => match self.expr(&chk.expr, false) {
+                ColumnOption::Check(chk) => match self.expr(&chk.expr, false, out) {
                     Ok(x) => checks.push(format!("CHECK ({x})")),
                     Err(e) => out.note(Level::Lost, crate::tr!("{name}: CHECK non convertito ({e})", "{name}: CHECK not converted ({e})")),
                 },
@@ -564,8 +564,7 @@ impl Cx {
                     }
                 }
                 ColumnOption::CharacterSet(cs) => out.note(Level::Info, crate::tr!("{name}: CHARACTER SET {cs} ignorato (Postgres usa la codifica del database)", "{name}: CHARACTER SET {cs} ignored (Postgres uses the database encoding)")),
-                ColumnOption::Collation(co) if ignores_case(&co.to_string()) => out.note(Level::Warning, case_note(&name, &co.to_string())),
-                ColumnOption::Collation(co) => out.note(Level::Info, crate::tr!("{name}: COLLATE {co} ignorato", "{name}: COLLATE {co} ignored")),
+                ColumnOption::Collation(co) => collation_note(&name, &co.to_string(), out),
                 ColumnOption::Comment(text) => after.push(format!("COMMENT ON COLUMN {}.{} IS {};", quote_qname(q), quote_ident(&name), literal(text))),
                 ColumnOption::OnUpdate(e) => {
                     out.note(Level::Lost, crate::tr!("{name}: ON UPDATE {e} non esiste in Postgres", "{name}: ON UPDATE {e} does not exist in Postgres"));
@@ -634,7 +633,7 @@ impl Cx {
                     after.push(s);
                 }
             }
-            TableConstraint::Check(c) => match self.expr(&c.expr, false) {
+            TableConstraint::Check(c) => match self.expr(&c.expr, false, out) {
                 Ok(x) if is_json_valid(&x) => out.note(Level::Info, crate::lang::pick("CHECK json_valid tolto: jsonb è sempre JSON valido", "CHECK json_valid removed: jsonb is always valid JSON")),
                 Ok(x) => {
                     let n = c.name.as_ref().map(|i| ident(self.style, i)).map(|n| self.name(out, q, Some(n), String::new(), false));
@@ -659,7 +658,7 @@ impl Cx {
                 let n = f.opt_index_name.as_ref().map(|i| ident(self.style, i)).unwrap_or_else(|| format!("{}_fts", q.name));
                 if f.fulltext {
                     out.note(Level::Lost, crate::tr!("FULLTEXT {n} non esiste in Postgres", "FULLTEXT {n} does not exist in Postgres"));
-                    let doc = f.columns.iter().map(|c| format!("coalesce({}, '')", self.expr(&c.column.expr, false).unwrap_or_default())).collect::<Vec<_>>().join(" || ' ' || ");
+                    let doc = f.columns.iter().map(|c| format!("coalesce({}, '')", self.expr(&c.column.expr, false, out).unwrap_or_default())).collect::<Vec<_>>().join(" || ' ' || ");
                     out.alternatives.push(Alternative {
                         message: crate::tr!("Indice GIN su to_tsvector al posto di FULLTEXT {n}", "GIN index on to_tsvector in place of FULLTEXT {n}"),
                         sql: format!("CREATE INDEX {} ON {} USING gin (to_tsvector('simple', {doc}));", quote_ident(&n), quote_qname(q)),
@@ -713,7 +712,7 @@ impl Cx {
         let include = if ci.include.is_empty() { String::new() } else { format!(" INCLUDE ({})", ci.include.iter().map(|i| quote_ident(&ident(self.style, i))).collect::<Vec<_>>().join(", ")) };
         let mut s = format!("CREATE {unique}INDEX {} ON {}{using} ({cols}){include}", quote_ident(&n), quote_qname(&q));
         if let Some(p) = &ci.predicate {
-            match self.expr(p, false) {
+            match self.expr(p, false, out) {
                 Ok(x) => s.push_str(&format!(" WHERE {x}")),
                 Err(e) => {
                     out.note(Level::Lost, crate::tr!("condizione dell'indice non convertita ({e})", "index condition not converted ({e})"));
@@ -727,18 +726,29 @@ impl Cx {
         out.sql.push(format!("{s};"));
     }
 
+    /// How a note names an indexed expression.
+    fn shown(&self, e: &Expr) -> String {
+        match e {
+            Expr::Identifier(i) => ident(self.style, i),
+            other => other.to_string(),
+        }
+    }
+
     /// Index columns; MySQL prefix lengths (`name(10)`) are dropped.
     fn index_columns(&self, cols: &[IndexColumn], out: &mut Out) -> String {
         cols.iter()
             .map(|c| {
-                let base = match &c.column.expr {
+                let mut dropped = vec![];
+                let key = uncollated(&c.column.expr, &mut dropped);
+                dropped.iter().for_each(|co| collation_note(&self.shown(key), co, out));
+                let base = match key {
                     Expr::Identifier(i) => quote_ident(&ident(self.style, i)),
                     Expr::Function(f) if self.dialect != SourceDialect::Mssql && f.args.to_string().trim_matches(['(', ')']).parse::<u32>().is_ok() => {
                         let n = parts(self.style, &f.name).join(".");
                         out.note(Level::Warning, crate::tr!("lunghezza di prefisso su {n} ignorata: l'indice usa il valore intero", "prefix length on {n} ignored: the index uses the whole value"));
                         quote_ident(&n)
                     }
-                    e => match self.expr(e, false) {
+                    e => match self.expr(e, false, out) {
                         Ok(x) => format!("({x})"),
                         Err(_) => e.to_string(),
                     },
@@ -916,7 +926,7 @@ impl Cx {
 
     /// An expression in Postgres terms: identifiers requoted, common functions renamed, then
     /// checked and normalized by the Postgres parser.
-    fn expr(&self, e: &Expr, boolean: bool) -> Result<String, String> {
+    fn expr(&self, e: &Expr, boolean: bool, out: &mut Out) -> Result<String, String> {
         let mut text = e.to_string();
         // MSSQL wraps defaults in parentheses: ((0)).
         while text.starts_with('(') && text.ends_with(')') && balanced(&text[1..text.len() - 1]) {
@@ -929,7 +939,7 @@ impl Cx {
                 _ => {}
             }
         }
-        let pg = self.rewrite_tokens(&text)?;
+        let pg = self.rewrite_tokens(&text, &text, out)?;
         canonical_expr(&pg)
     }
 
@@ -947,26 +957,28 @@ impl Cx {
             let args: Result<Vec<String>, String> = list
                 .iter()
                 .map(|a| match a {
-                    sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(x)) => self.expr(x, false).map(|x| format!("coalesce(({x})::text, '')")),
+                    sqlparser::ast::FunctionArg::Unnamed(sqlparser::ast::FunctionArgExpr::Expr(x)) => self.expr(x, false, out).map(|x| format!("coalesce(({x})::text, '')")),
                     other => Err(crate::tr!("argomento non supportato: {other}", "argument not supported: {other}")),
                 })
                 .collect();
             out.note(Level::Warning, crate::tr!("{col}: CONCAT convertito in || (concat non è IMMUTABLE in Postgres)", "{col}: CONCAT converted to || (concat is not IMMUTABLE in Postgres)"));
             return canonical_expr(&args?.join(" || "));
         }
-        let x = self.expr(e, false)?;
+        let x = self.expr(e, false, out)?;
         if x.to_ascii_lowercase().contains("concat(") {
             out.note(Level::Warning, crate::tr!("{col}: concat non è IMMUTABLE in Postgres: la colonna generata va riscritta", "{col}: concat is not IMMUTABLE in Postgres: the generated column must be rewritten"));
         }
         Ok(x)
     }
 
-    fn rewrite_statement(&self, text: &str) -> Result<String, String> {
-        let pg = self.rewrite_tokens(text)?;
+    fn rewrite_statement(&self, text: &str, subject: &str, out: &mut Out) -> Result<String, String> {
+        let pg = self.rewrite_tokens(text, subject, out)?;
         crate::sql::parse_file(&format!("{pg};")).map(|_| pg)
     }
 
-    fn rewrite_tokens(&self, text: &str) -> Result<String, String> {
+    /// Source text in Postgres terms, token by token. Collations are left out, with a note about
+    /// `subject`: Postgres does not have those of other databases.
+    fn rewrite_tokens(&self, text: &str, subject: &str, notes: &mut Out) -> Result<String, String> {
         let d = self.dialect.parser();
         let tokens = Tokenizer::new(&*d, text).tokenize().map_err(|e| e.to_string())?;
         let significant = |from: usize| tokens[from..].iter().position(|t| !matches!(t, Token::Whitespace(_))).map(|p| p + from);
@@ -977,6 +989,12 @@ impl Cx {
             i += 1;
             let call = significant(i).filter(|&j| tokens[j] == Token::LParen);
             match t {
+                Token::Word(w) if w.quote_style.is_none() && w.keyword == sqlparser::keywords::Keyword::COLLATE && significant(i).is_some_and(|j| is_name(&tokens[j])) => {
+                    let j = significant(i).unwrap_or(i);
+                    collation_note(subject, &tokens[j].to_string(), notes);
+                    out.truncate(out.trim_end().len());
+                    i = j + 1;
+                }
                 Token::Word(w) if w.quote_style.is_some() => out.push_str(&quote_ident(&self.style.apply(&w.value))),
                 Token::Word(w) if call.is_some() => {
                     // Functions without arguments whose Postgres form has no parentheses.
@@ -1024,8 +1042,34 @@ fn ignores_case(collation: &str) -> bool {
     name == "nocase" || name.split('_').any(|part| part == "ci")
 }
 
-fn case_note(columns: &str, collation: &str) -> String {
-    crate::tr!("{columns}: COLLATE {collation} ignorato: non distingue maiuscole e minuscole, Postgres sì", "{columns}: COLLATE {collation} ignored: it does not tell upper case from lower case, Postgres does")
+/// Says that a collation is left out of `name`, a column or an expression: the result is not exact when
+/// the collation ignores case.
+fn collation_note(name: &str, collation: &str, out: &mut Out) {
+    if ignores_case(collation) {
+        out.note(Level::Warning, crate::tr!("{name}: COLLATE {collation} ignorato: non distingue maiuscole e minuscole, Postgres sì", "{name}: COLLATE {collation} ignored: it does not tell upper case from lower case, Postgres does"));
+    } else {
+        out.note(Level::Info, crate::tr!("{name}: COLLATE {collation} ignorato", "{name}: COLLATE {collation} ignored"));
+    }
+}
+
+fn is_name(t: &Token) -> bool {
+    matches!(t, Token::Word(_) | Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))
+}
+
+/// An indexed expression without the collations around it, which go to `dropped`.
+fn uncollated<'a>(e: &'a Expr, dropped: &mut Vec<String>) -> &'a Expr {
+    match e {
+        Expr::Collate { expr, collation } => {
+            dropped.push(collation.to_string());
+            uncollated(expr, dropped)
+        }
+        Expr::Nested(inner) => {
+            let before = dropped.len();
+            let bare = uncollated(inner, dropped);
+            if dropped.len() > before { bare } else { e }
+        }
+        _ => e,
+    }
 }
 
 fn balanced(s: &str) -> bool {
@@ -1061,9 +1105,11 @@ fn sqlparser_strings(args: &str) -> Vec<String> {
 
 /// PRIMARY KEY / UNIQUE columns: plain names (SQL Server's `ASC` has no meaning there).
 fn key_columns(style: NameStyle, cols: &[IndexColumn], out: &mut Out) -> Option<String> {
-    let names: Option<Vec<String>> = cols.iter().map(|c| match &c.column.expr {
-        Expr::Identifier(i) => Some(quote_ident(&ident(style, i))),
-        _ => None,
+    let names: Option<Vec<String>> = cols.iter().map(|c| {
+        let mut dropped = vec![];
+        let Expr::Identifier(i) = uncollated(&c.column.expr, &mut dropped) else { return None };
+        dropped.iter().for_each(|co| collation_note(&ident(style, i), co, out));
+        Some(quote_ident(&ident(style, i)))
     }).collect();
     if names.is_none() {
         out.note(Level::Lost, crate::lang::pick("chiave su espressioni o prefissi: usa un indice UNIQUE", "key on expressions or prefixes: use a UNIQUE index"));
@@ -1073,7 +1119,7 @@ fn key_columns(style: NameStyle, cols: &[IndexColumn], out: &mut Out) -> Option<
 
 fn plain_cols(style: NameStyle, cols: &[IndexColumn]) -> String {
     cols.iter()
-        .map(|c| match &c.column.expr {
+        .map(|c| match uncollated(&c.column.expr, &mut vec![]) {
             Expr::Identifier(i) => ident(style, i),
             Expr::Function(f) => parts(style, &f.name).join("_"),
             _ => "expr".into(),
