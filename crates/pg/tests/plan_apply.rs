@@ -521,6 +521,82 @@ fn rename_retype_and_generated_column_together() {
     }
 }
 
+/// The enum `m` with `values`, used by a table.
+fn enum_in_use(values: &str) -> String {
+    format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (id int PRIMARY KEY, m public.m);")
+}
+
+/// [`apply_twice`] from `old` to `new`, the enum getting the value `c` in between.
+fn with_a_new_value(pg: &Pg, name: &str, old: &str, new: &str) -> Vec<String> {
+    let (a, b) = (enum_in_use("'a'"), enum_in_use("'a', 'c'"));
+    apply_twice(pg, name, &format!("{a} {old}"), &format!("{b} {old}"), &format!("{b} {new}"))
+}
+
+#[test]
+fn a_function_a_waiting_view_calls_is_not_dropped() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = |t: &str| format!("CREATE OR REPLACE FUNCTION public.f(a int) RETURNS {t} LANGUAGE sql AS 'select 1::{t}';");
+    let old = format!("{} CREATE VIEW public.v AS SELECT public.f(1) AS x FROM public.k;", f("int"));
+    let new = format!("{} CREATE VIEW public.v AS SELECT public.f(1) AS x FROM public.k WHERE (m = 'c'::public.m);", f("bigint"));
+    assert_eq!(with_a_new_value(&pg, "called", &old, &new), ["function:public.f", "view:public.v"]);
+}
+
+#[test]
+fn a_table_a_waiting_foreign_key_references_is_not_dropped() {
+    let Some(pg) = Pg::start(None) else { return };
+    let c = |r: &str| format!("CREATE TABLE public.c (id int PRIMARY KEY, r int, CONSTRAINT f FOREIGN KEY (r) REFERENCES public.{r} (id));");
+    let old = format!("CREATE TABLE public.x (id int PRIMARY KEY); {}", c("x"));
+    let new = format!("CREATE TABLE public.u (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m); {}", c("u"));
+    assert_eq!(with_a_new_value(&pg, "moved", &old, &new), ["fk:public.c:f", "table:public.u", "table:public.x"]);
+}
+
+#[test]
+fn a_view_a_waiting_view_reads_is_not_rebuilt() {
+    let Some(pg) = Pg::start(None) else { return };
+    let views = |y: &str, v: &str| format!("CREATE VIEW public.y AS SELECT id, m FROM public.k{y}; CREATE VIEW public.z AS SELECT id, m FROM public.y; CREATE VIEW public.v AS SELECT id FROM public.z{v};");
+    let new = views(" WHERE (id > 0)", " WHERE (m = 'c'::public.m)");
+    assert_eq!(with_a_new_value(&pg, "read", &views("", ""), &new), ["view:public.v", "view:public.y", "view:public.z"]);
+}
+
+/// Without the cast, which the database adds when it prints the view: compared as text, it differs.
+#[test]
+fn a_view_on_a_partitioned_table_waits_for_the_new_value() {
+    let Some(pg) = Pg::start(None) else { return };
+    let p = "CREATE TABLE public.p (d date, m public.m) PARTITION BY RANGE (d);";
+    pg.psql("postgres", &format!("{} {p}", enum_in_use("'a'"))).unwrap();
+    let new = format!("{} {p} CREATE VIEW public.v AS SELECT d FROM public.p WHERE (m = 'c');", enum_in_use("'a', 'c'"));
+    let first = apply_all(&pg, "postgres", &new);
+    assert!(first.excluded.iter().any(|(item, _)| item == "view:public.v"), "{:?}", first.excluded);
+    let second = apply_all(&pg, "postgres", &new);
+    assert!(second.excluded.is_empty(), "{:?}", second.excluded);
+    assert_eq!(pg.value("postgres", "SELECT count(*) FROM pg_views WHERE viewname = 'v'"), "1");
+}
+
+#[test]
+fn what_needs_a_value_of_an_enum_left_to_the_user_is_left_out() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE TYPE public.m AS ENUM ('a', 'b'); CREATE TABLE public.t (id int PRIMARY KEY, m public.m);").unwrap();
+    let new = "CREATE TYPE public.m AS ENUM ('b', 'c'); CREATE TABLE public.t (id int PRIMARY KEY, m public.m DEFAULT 'c'::public.m, n int);";
+    let out = apply_all(&pg, "postgres", new);
+    let mut left: Vec<String> = out.excluded.into_iter().map(|(item, _)| item).collect();
+    left.sort();
+    assert_eq!(left, ["column:public.t.m", "type:public.m"]);
+    assert_eq!(pg.value("postgres", "SELECT count(*) FROM information_schema.columns WHERE table_name = 't' AND column_name = 'n'"), "1");
+}
+
+/// The view is to be rebuilt for a column type, and stays because a waiting one reads it.
+#[test]
+fn a_rebuilt_view_that_stays_keeps_its_trigger() {
+    let Some(pg) = Pg::start(None) else { return };
+    let new_of = |n: &str, v: &str| format!("CREATE TABLE public.n (n {n}, m public.m);
+        CREATE FUNCTION public.g() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+        CREATE VIEW public.z AS SELECT n, m FROM public.n; CREATE TRIGGER t INSTEAD OF INSERT ON public.z FOR EACH ROW EXECUTE FUNCTION public.g();
+        CREATE VIEW public.v AS SELECT n FROM public.z{v};");
+    let left = with_a_new_value(&pg, "trig", &new_of("integer", ""), &new_of("bigint", " WHERE (m = 'c'::public.m)"));
+    assert_eq!(left, ["column:public.n.n", "view:public.v", "view:public.z"]);
+    assert_eq!(pg.value("trig", "SELECT count(*) FROM pg_trigger WHERE tgname = 't'"), "1");
+}
+
 /// A view dropped to be created again, because it or a view below it changes, keeps what goes with it.
 #[test]
 fn a_view_created_again_keeps_its_triggers_comment_and_privileges() {
