@@ -1,10 +1,11 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::{Language, Sequence};
+use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{grant, pg, rewrite, same, write};
+use super::{facts, grant, pg, rewrite, same, write};
 use crate::model::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub struct Postgres;
 
@@ -126,5 +127,39 @@ impl Language for Postgres {
 
     fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {
         grant::parse(sql)
+    }
+    fn long_name(&self, name: &str, what: Option<&str>) -> Option<String> {
+        (name.len() > 63).then(|| match what {
+            Some(what) => crate::tr!("Nome di {what} oltre 63 byte: Postgres lo tronca", "Name of the {what} over 63 bytes: Postgres truncates it"),
+            None => crate::tr!("{name}: nome oltre 63 byte", "{name}: name over 63 bytes"),
+        })
+    }
+
+    fn is_reserved(&self, name: &str) -> bool {
+        pg::quote_ident(name) != name && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') && pg::is_reserved(name)
+    }
+
+    fn type_issue(&self, data_type: &str, user: &UserTypes) -> Option<TypeIssue> {
+        facts::type_issue(data_type, user)
+    }
+
+    fn type_family(&self, data_type: &str, user: &UserTypes) -> String {
+        facts::family(data_type, user, 0)
+    }
+
+    fn is_plain_index(&self, index: &Index) -> bool {
+        facts::plain_columns(index)
+    }
+
+    fn facts(&self, sql: &str) -> Arc<TextFacts> {
+        facts::facts(sql)
+    }
+
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
+        rewrite::rename_index(definition, name)
+    }
+
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
+        rewrite::rename_tables_in(sql, renamed)
     }
 }

@@ -5,11 +5,6 @@ use crate::model::{ConstraintKind, Opaque, QName, Schema, Table};
 use crate::ops::{DiagramOp, ModelOp};
 use crate::project::diagram::Entity;
 use crate::session::Op;
-use crate::sql::pg::quote_ident;
-use crate::sql::rewrite::rename_in_index;
-use crate::sql::{assemble, parse_file, write_opaque, write_table};
-use pg_query::protobuf::{KeywordKind, Token};
-use pg_query::NodeEnum;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,66 +82,12 @@ fn free(taken: &mut BTreeSet<QName>, schema: &str, base: &str) -> String {
     name
 }
 
-/// The same index definition under another name.
-fn rename_index(definition: &str, name: &str) -> Result<String, String> {
-    let mut parsed = pg_query::parse(definition, 0).map_err(|e| e.to_string())?;
-    let stmt = parsed.protobuf.stmts.first_mut().and_then(|s| s.stmt.as_mut()).and_then(|n| n.node.as_mut());
-    match stmt {
-        Some(NodeEnum::IndexStmt(ix)) => {
-            ix.idxname = name.to_string();
-            // As the reader does for its canonical form: the default method is not written.
-            if ix.access_method == "btree" {
-                ix.access_method.clear();
-            }
-        }
-        _ => return Err(crate::tr!("indice non valido: {definition}", "invalid index: {definition}")),
-    }
-    pg_query::deparse(&parsed.protobuf, pg_query::DeparseOptions::default()).map_err(|e| e.to_string())
-}
-
-/// Text of a view, trigger or comment with renamed tables replaced: every name token equal to an
-/// old table name, unqualified or qualified with its schema (`users`, `public.users`, `users.id`).
-/// shortcut: a column that has exactly the old table's name is renamed too; upgrade to an AST
-/// rewrite if that ever matters.
-fn rename_tables_in(sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
-    let Ok(tokens) = pg_query::scan_tokens(sql) else { return sql.to_string() };
-    let text = |t: &pg_query::protobuf::ScanToken| &sql[t.start as usize..t.end as usize];
-    let name_of = |t: &pg_query::protobuf::ScanToken| {
-        let is_name = t.token == Token::Ident as i32 || matches!(KeywordKind::try_from(t.keyword_kind), Ok(KeywordKind::UnreservedKeyword | KeywordKind::ColNameKeyword));
-        is_name.then(|| {
-            let raw = text(t);
-            if raw.starts_with('"') { raw.trim_matches('"').replace("\"\"", "\"") } else { raw.to_lowercase() }
-        })
-    };
-    let mut edits = vec![];
-    for (i, t) in tokens.iter().enumerate() {
-        let Some(name) = name_of(t) else { continue };
-        let qualifier = (i >= 2 && text(&tokens[i - 1]) == ".").then(|| name_of(&tokens[i - 2])).flatten();
-        for (old, new) in renamed {
-            // `public.users`, `public.users.id`, `users.id`, `users`; but not `o.users`, where
-            // `o` is an alias and `users` a column.
-            let hit = name == old.name
-                && match &qualifier {
-                    Some(s) => *s == old.schema,
-                    None => i == 0 || text(&tokens[i - 1]) != ".",
-                };
-            if hit {
-                edits.push((t.start as usize, t.end as usize, quote_ident(&new.name)));
-            }
-        }
-    }
-    let mut out = sql.to_string();
-    for (start, end, with) in edits.into_iter().rev() {
-        out.replace_range(start..end, &with);
-    }
-    out
-}
-
-/// `sql`: the accepted Postgres statements. `resolutions` is keyed by `schema.table`; a conflict
+/// `sql`: the accepted statements, in the dialect of the Project. `resolutions` is keyed by `schema.table`; a conflict
 /// without an entry is renamed.
 pub fn plan(existing: &Schema, sql: &str, resolutions: &BTreeMap<String, Resolution>, placement: Option<&Placement>) -> Result<Plan, String> {
-    let (stmts, _) = parse_file(sql)?;
-    let (imported, issues) = assemble(vec![("import.sql".into(), stmts)]);
+    let lang = existing.dialect.language()?;
+    let (stmts, _) = lang.parse(sql)?;
+    let (imported, issues) = lang.assemble(vec![("import.sql".into(), stmts)]);
     if let Some(i) = issues.iter().find(|i| i.severity == crate::model::Severity::Error) {
         return Err(i.message.clone());
     }
@@ -175,13 +116,13 @@ pub fn plan(existing: &Schema, sql: &str, resolutions: &BTreeMap<String, Resolut
             (Some(_), Resolution::Rename) => {
                 let new = renamed[&q].clone();
                 for i in t.indexes.iter_mut() {
-                    i.definition = rename_in_index(&i.definition, Some(&new), None)?;
+                    i.definition = lang.rename_table_in_index(&i.definition, &new)?;
                 }
                 t.name = new;
                 true
             }
             (Some(_), Resolution::Replace) => {
-                plan.ops.push(Op::Model(ModelOp::SetTableSql { table: q.clone(), sql: write_table(&t) }));
+                plan.ops.push(Op::Model(ModelOp::SetTableSql { table: q.clone(), sql: lang.write_table(&t) }));
                 false
             }
             (Some(current), Resolution::Merge) => {
@@ -209,7 +150,7 @@ pub fn plan(existing: &Schema, sql: &str, resolutions: &BTreeMap<String, Resolut
         for i in t.indexes.iter_mut() {
             if !taken.insert(QName::new(&schema, &i.name)) {
                 i.name = free(&mut taken, &schema, &rename_from(&i.name, &t.name.name));
-                i.definition = rename_index(&i.definition, &i.name)?;
+                i.definition = lang.rename_index(&i.definition, &i.name)?;
             }
         }
         placed.push(t.name.clone());
@@ -229,7 +170,7 @@ pub fn plan(existing: &Schema, sql: &str, resolutions: &BTreeMap<String, Resolut
             plan.skipped.push(label);
             continue;
         }
-        objects.push(rename_tables_in(&write_opaque(o), &renamed));
+        objects.push(lang.rename_tables(&lang.write_opaque(o), &renamed));
     }
     if !objects.is_empty() {
         plan.ops.push(Op::Model(ModelOp::AddObjects { sql: objects.join("\n") }));

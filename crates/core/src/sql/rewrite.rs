@@ -1,10 +1,11 @@
 //! Canonicalising user input and renaming inside SQL fragments, through the Postgres AST (never by
 //! text replacement).
 
-use super::pg::{deparse_expr, deparse_type};
+use super::pg::{deparse_expr, deparse_type, quote_ident};
 use crate::model::QName;
-use pg_query::protobuf::Node;
+use pg_query::protobuf::{KeywordKind, Node, Token};
 use pg_query::{DeparseOptions, NodeEnum, NodeMut};
+use std::collections::BTreeMap;
 
 fn first_stmt(sql: &str) -> Result<NodeEnum, String> {
     let r = pg_query::parse(sql, 0).map_err(|e| e.to_string())?;
@@ -131,6 +132,44 @@ pub fn rename_index(def: &str, name: &str) -> Result<String, String> {
     let NodeEnum::IndexStmt(mut ix) = first_stmt(def)? else { return Err(crate::lang::pick("definizione di indice non valida", "invalid index definition").into()) };
     ix.idxname = name.to_string();
     deparse_index(NodeEnum::IndexStmt(ix))
+}
+
+/// Text of a view, trigger or comment with renamed tables replaced: every name token equal to an
+/// old table name, unqualified or qualified with its schema (`users`, `public.users`, `users.id`).
+/// shortcut: a column that has exactly the old table's name is renamed too; upgrade to an AST
+/// rewrite if that ever matters.
+pub fn rename_tables_in(sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
+    let Ok(tokens) = pg_query::scan_tokens(sql) else { return sql.to_string() };
+    let text = |t: &pg_query::protobuf::ScanToken| &sql[t.start as usize..t.end as usize];
+    let name_of = |t: &pg_query::protobuf::ScanToken| {
+        let is_name = t.token == Token::Ident as i32 || matches!(KeywordKind::try_from(t.keyword_kind), Ok(KeywordKind::UnreservedKeyword | KeywordKind::ColNameKeyword));
+        is_name.then(|| {
+            let raw = text(t);
+            if raw.starts_with('"') { raw.trim_matches('"').replace("\"\"", "\"") } else { raw.to_lowercase() }
+        })
+    };
+    let mut edits = vec![];
+    for (i, t) in tokens.iter().enumerate() {
+        let Some(name) = name_of(t) else { continue };
+        let qualifier = (i >= 2 && text(&tokens[i - 1]) == ".").then(|| name_of(&tokens[i - 2])).flatten();
+        for (old, new) in renamed {
+            // `public.users`, `public.users.id`, `users.id`, `users`; but not `o.users`, where
+            // `o` is an alias and `users` a column.
+            let hit = name == old.name
+                && match &qualifier {
+                    Some(s) => *s == old.schema,
+                    None => i == 0 || text(&tokens[i - 1]) != ".",
+                };
+            if hit {
+                edits.push((t.start as usize, t.end as usize, quote_ident(&new.name)));
+            }
+        }
+    }
+    let mut out = sql.to_string();
+    for (start, end, with) in edits.into_iter().rev() {
+        out.replace_range(start..end, &with);
+    }
+    out
 }
 
 #[cfg(test)]

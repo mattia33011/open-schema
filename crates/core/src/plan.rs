@@ -8,11 +8,12 @@
 use crate::compare::sync::{get_part, set_part, PartValue};
 use crate::compare::{grants, rename_column_in, rename_table_in, sequence_owners, object_name, prepare_db, prepare_project, Comparison, CompareOptions, ItemKey, Part, Side};
 use crate::datasource::{role_from_db, role_to_db};
-use crate::ddl::{relations, topo, view_deps};
+use crate::ddl::{topo, view_deps};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
 use crate::sql::pg::{deparse_type, literal, quote_ident, quote_qname};
 use crate::sql::rewrite::{expr_uses_column, index_uses_column};
+use crate::sql::facts::relations;
 use crate::sql::language::Sequence;
 use crate::sql::postgres::Postgres;
 use crate::sql::same::{default_text, normalize_stmt, owner_apart, sequence};
