@@ -4,14 +4,14 @@ import { schemaColor } from '../lib/model';
 import { tr } from '../lib/lang';
 
 /** A schema of a comparison: collapsible, with its counter and (when `onAll` is set) a checkbox that selects/deselects every item inside. */
-export function SchemaSection({ schema, total, picked, onAll, children }: { schema: string; total: number; picked?: number; onAll?: (on: boolean) => void; children: ReactNode }) {
+export function SchemaSection({ schema, total, picked, onAll, disabled, children }: { schema: string; total: number; picked?: number; onAll?: (on: boolean) => void; disabled?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(true);
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => { if (box.current && picked !== undefined) box.current.indeterminate = picked > 0 && picked < total; }, [picked, total]);
   return (
     <section aria-label={`Schema ${schema}`} className="schema">
       <div className="schema-h">
-        {onAll && <input ref={box} type="checkbox" className="check schema-check" aria-label={tr('Seleziona tutto lo schema {0}', 'Select the whole schema {0}', schema)} checked={picked === total && total > 0} disabled={total === 0} onChange={(e) => onAll(e.target.checked)} />}
+        {onAll && <input ref={box} type="checkbox" className="check schema-check" aria-label={tr('Seleziona tutto lo schema {0}', 'Select the whole schema {0}', schema)} checked={picked === total && total > 0} disabled={disabled || total === 0} onChange={(e) => onAll(e.target.checked)} />}
         <button className="link schema-name" aria-expanded={open} aria-label={tr('{0} lo schema {1}', '{0} schema {1}', open ? tr('Comprimi', 'Collapse') : tr('Espandi', 'Expand'), schema)} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}<span className="mono">{schema}</span>
         </button>

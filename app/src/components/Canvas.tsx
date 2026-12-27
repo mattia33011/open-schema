@@ -257,7 +257,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
   const [pickedOn, setPickedOn] = useState<{ path: string; keys: string[] }>({ path, keys: [] });
   const picked = useMemo(() => (pickedOn.path === path ? pickedOn.keys : []), [pickedOn, path]);
   const setPicked = (f: string[] | ((p: string[]) => string[])) => setPickedOn({ path, keys: typeof f === 'function' ? f(picked) : f });
-  const d = (op: Record<string, unknown>) => ({ kind: 'Diagram', path, ...op }) as unknown as Op;
+  const d = useCallback((op: Record<string, unknown>) => ({ kind: 'Diagram', path, ...op }) as unknown as Op, [path]);
   const [hoverEdge, setHoverEdge] = useState<string>();
   const [ctx, setCtx] = useState<{ x: number; y: number; label: string; items: MenuItem[] }>();
   const closeCtx = useCallback(() => setCtx(undefined), []);
@@ -445,7 +445,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       });
     }
     return { nodes, edges };
-  }, [tables, layout, dragging, bad, review, reading, reviewAt, selected, hoverEdge, ghosts, diagram, entities, show, path, onDiagramOps, onAskName, picked]);
+  }, [tables, layout, dragging, bad, review, reading, reviewAt, selected, hoverEdge, ghosts, diagram, entities, show, d, onDiagramOps, onAskName, picked]);
 
   // Positions as saved, not the ones of a drag in progress: names do not jump around while a table moves.
   const sketchItems = useMemo((): SketchItem[] => [
