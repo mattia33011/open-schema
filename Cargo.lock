@@ -3159,7 +3159,7 @@ dependencies = [
  "open-schema-cli",
  "open-schema-core",
  "open-schema-db",
- "open-schema-pg",
+ "open-schema-drivers",
  "portable-pty",
  "serde",
  "serde_json",
@@ -3178,6 +3178,7 @@ version = "0.1.4"
 dependencies = [
  "open-schema-core",
  "open-schema-db",
+ "open-schema-drivers",
  "open-schema-pg",
  "rmcp",
  "schemars 1.2.3",
@@ -3216,6 +3217,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "open-schema-drivers"
+version = "0.1.4"
+dependencies = [
+ "open-schema-core",
+ "open-schema-db",
+ "open-schema-pg",
 ]
 
 [[package]]

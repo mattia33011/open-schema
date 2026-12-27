@@ -12,7 +12,8 @@ use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
 use open_schema_db::apply::{log, Outcome};
 use open_schema_db::driver::TestReport;
-use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, test_connection, uncommitted, Compared, Conn};
+use open_schema_db::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, test_connection, uncommitted, Compared, Conn};
+use open_schema_drivers::driver;
 use open_schema_db::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -172,7 +173,7 @@ pub async fn ds_test(ds: Datasource, password: Option<String>) -> Res<TestReport
         ds.keyring = false;
     }
     let secrets = Secrets { keyring: &OsKeyring, pgpass: if pw.is_some() { None } else { pgpass_path(&vars) }, env: &env };
-    test_connection(&ds, &secrets).await
+    test_connection(driver(ds.dialect)?, &ds, &secrets).await
 }
 
 #[tauri::command(async)]
@@ -218,7 +219,7 @@ pub async fn schemas_list(state: State<'_, AppState>, id: String) -> Res<Vec<Sch
     let all = Datasources::load(&ds_path()?)?;
     let target = by_id(&project, &all, &id)?;
     let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
-    let list = list_schemas(&project, &target, &secrets).await?;
+    let list = list_schemas(driver(target.ds.dialect)?, &project, &target, &secrets).await?;
     Ok(list.into_iter().map(|s| SchemaView { name: s.name, db_tables: s.db_tables, project_tables: s.project_tables }).collect())
 }
 
@@ -235,7 +236,7 @@ pub async fn table_read(state: State<'_, AppState>, id: String, schema: String, 
     let all = Datasources::load(&ds_path()?)?;
     let target = by_id(&project, &all, &id)?;
     let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
-    let r = read_table(&target.ds, &secrets, &open_schema_core::model::QName::new(&schema, &name), &filter, limit).await?;
+    let r = read_table(driver(target.ds.dialect)?, &target.ds, &secrets, &open_schema_core::model::QName::new(&schema, &name), &filter, limit).await?;
     Ok(RowsView { columns: r.columns, rows: r.rows })
 }
 
@@ -247,7 +248,7 @@ pub async fn compare_run(state: State<'_, AppState>, pending: State<'_, Pending>
     let mut target = by_id(&project, &all, &id)?;
     target.ds.scope = schemas;
     let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
-    let (conn, c) = run_compare(&project, target, &secrets).await?;
+    let (conn, c) = run_compare(driver(target.ds.dialect)?, &project, target, &secrets).await?;
     let v = CompareView {
         id: c.target.ds.id.clone(),
         name: c.target.ds.label().to_string(),

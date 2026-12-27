@@ -333,17 +333,17 @@ impl Server {
 
     /// Connects to the datasource of an environment, only if it allows agents (`ai_access: true`).
     /// Credentials are read from the keyring, pgpass or environment and never returned.
-    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::flow::Conn, open_schema_pg::flow::Compared), String> {
+    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_db::flow::Conn, open_schema_db::flow::Compared), String> {
         let project = Project::open(&self.root)?;
         let vars = |k: &str| std::env::var(k).ok();
         let all = open_schema_core::datasource::Datasources::load(&open_schema_core::datasource::datasources_path(&vars).ok_or(open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found"))?)?;
-        let target = open_schema_pg::flow::by_env(&project, &all, env)?;
+        let target = open_schema_db::flow::by_env(&project, &all, env)?;
         if !target.ds.ai_access {
             return Err(open_schema_core::tr!("Il datasource dell'ambiente {env} non consente l'accesso agli agent (ai_access: false). Solo l'utente può abilitarlo.", "The datasource of the environment {env} does not allow access to agents (ai_access: false). Only the user can enable it."));
         }
         let keyring = open_schema_db::secret::OsKeyring;
         let secrets = open_schema_db::secret::Secrets { keyring: &keyring, pgpass: open_schema_db::secret::pgpass_path(&vars), env: &vars };
-        let (conn, c) = open_schema_pg::flow::run_compare(&project, target, &secrets).await?;
+        let (conn, c) = open_schema_db::flow::run_compare(open_schema_drivers::driver(target.ds.dialect)?, &project, target, &secrets).await?;
         Ok((project, conn, c))
     }
 
@@ -558,7 +558,7 @@ impl Server {
     pub async fn plan(&self, Parameters(p): Parameters<EnvParams>) -> Result<Json<PlanResult>, String> {
         let (project, mut conn, c) = self.datasource(&p.environment).await?;
         let o = open_schema_core::plan::PlanOptions::default();
-        let plan = open_schema_pg::flow::build_plan(&mut conn, &project, &c, &crate::db::default_apply(&c.cmp), &o).await?;
+        let plan = open_schema_db::flow::build_plan(&mut conn, &project, &c, &crate::db::default_apply(&c.cmp), &o).await?;
         let script = open_schema_core::plan::script(&plan, &c.database, &o);
         Ok(Json(PlanResult { database: c.database, warnings: c.warnings, plan, script }))
     }
@@ -566,7 +566,7 @@ impl Server {
     #[tool(description = "Real usage statistics of an environment's database (read-only): table activity and size, indexes never used, heaviest statements (pg_stat_statements, if installed). Use it to back performance advice.", annotations(read_only_hint = true))]
     pub async fn stats(&self, Parameters(p): Parameters<EnvParams>) -> Result<Json<StatsResult>, String> {
         let (_, mut conn, c) = self.datasource(&p.environment).await?;
-        let st = open_schema_pg::flow::stats(&mut conn, &c.target.ds).await?;
+        let st = open_schema_db::flow::stats(&mut conn, &c.target.ds).await?;
         Ok(Json(StatsResult { database: c.database, stats: serde_json::to_value(st).map_err(|e| e.to_string())? }))
     }
 

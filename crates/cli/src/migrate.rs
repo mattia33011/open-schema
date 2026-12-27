@@ -8,7 +8,7 @@ use open_schema_core::flyway::{self, File};
 use open_schema_core::git;
 use open_schema_core::model::Schema;
 use open_schema_core::project::Project;
-use open_schema_pg::flow::{by_env, options, run_compare};
+use open_schema_db::flow::{by_env, options, run_compare};
 use open_schema_db::secret::{pgpass_path, OsKeyring, Secrets};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -77,10 +77,11 @@ fn env_schema(project: &Project, name: &str, env: &(dyn Fn(&str) -> Option<Strin
     let path = datasources_path(env).ok_or((3, open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found").to_string()))?;
     let all = Datasources::load(&path).map_err(|e| (3, e))?;
     let target = by_env(project, &all, name).map_err(|e| (2, e))?;
+    let driver = open_schema_drivers::driver(target.ds.dialect).map_err(|e| (3, e))?;
     let keyring = OsKeyring;
     let secrets = Secrets { keyring: &keyring, pgpass: pgpass_path(env), env };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(io)?;
-    let (_, c) = rt.block_on(run_compare(project, target, &secrets)).map_err(|e| (3, e))?;
+    let (_, c) = rt.block_on(run_compare(driver, project, target, &secrets)).map_err(|e| (3, e))?;
     Ok(prepare_db(&c.db, &options(project, &c.target).map_err(|e| (3, e))?))
 }
 

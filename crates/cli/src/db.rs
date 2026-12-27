@@ -10,7 +10,7 @@ use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
 use open_schema_db::apply::log;
-use open_schema_pg::flow::{build_plan, by_env, finish_sync, run_apply, run_compare, uncommitted, Compared};
+use open_schema_db::flow::{build_plan, by_env, finish_sync, run_apply, run_compare, uncommitted, Compared};
 use open_schema_db::secret::{pgpass_path, OsKeyring, Secrets};
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -78,11 +78,12 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
     let all = Datasources::load(&path).map_err(|e| (3, e))?;
     let project = Project::open(root).map_err(|e| (3, e))?;
     let target = by_env(&project, &all, env_name).map_err(|e| (2, e))?;
+    let driver = open_schema_drivers::driver(target.ds.dialect).map_err(|e| (3, e))?;
     let keyring = OsKeyring;
     let secrets = Secrets { keyring: &keyring, pgpass: pgpass_path(env), env };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| (3, e.to_string()))?;
     rt.block_on(async {
-        let (mut conn, mut c) = run_compare(&project, target, &secrets).await.map_err(|e| (3, e))?;
+        let (mut conn, mut c) = run_compare(driver, &project, target, &secrets).await.map_err(|e| (3, e))?;
         let dirty = uncommitted(root);
         if c.target.protected && !dirty.is_empty() && matches!(cmd, "plan" | "apply") {
             c.warnings.push(open_schema_core::tr!("Modifiche non committate nel Progetto: {}", "Uncommitted changes in the Project: {}", dirty.join(", ")));
@@ -156,7 +157,7 @@ fn print_plan(out: &mut dyn Write, c: &Compared, p: &Plan, o: &PlanOptions, json
 fn sync(project: Project, c: &Compared, json: bool, out: &mut dyn Write) -> R {
     let choice = SyncChoice { import: default_sync(&c.cmp), ..SyncChoice::default() };
     let conflicts: Vec<&str> = c.cmp.changes.iter().filter(|x| x.side == Side::Conflict).map(|x| x.id.as_str()).collect();
-    let prepared = open_schema_core::compare::prepare_db(&c.db, &open_schema_pg::flow::options(&project, &c.target).map_err(|e| (3, e))?);
+    let prepared = open_schema_core::compare::prepare_db(&c.db, &open_schema_db::flow::options(&project, &c.target).map_err(|e| (3, e))?);
     let ops = sync_ops(&project.schema, &prepared, &c.cmp, &choice).map_err(|e| (3, e))?;
     let mut s = Session::with_review(project).map_err(|e| (3, e))?;
     if !ops.is_empty() {
@@ -186,7 +187,7 @@ mod tests {
     use super::*;
     use open_schema_core::compare::{ItemKey, Part, Rename};
     use open_schema_core::model::QName;
-    use open_schema_pg::flow::Target;
+    use open_schema_db::flow::Target;
 
     fn ch(id: &str, side: Side, project: Option<&str>, db: Option<&str>, rename: Option<Rename>) -> Change {
         Change { id: id.into(), key: ItemKey::new(QName::new("s", id), Part::Table), side, project: project.map(String::from), db: db.map(String::from), rename, blocked: None }

@@ -4,6 +4,5 @@
 
 pub mod connect;
 pub mod driver;
-pub mod flow;
 pub mod introspect;
 pub mod stats;

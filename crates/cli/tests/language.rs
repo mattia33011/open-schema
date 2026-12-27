@@ -57,7 +57,7 @@ fn messages_follow_the_language() {
 fn every_text_has_its_translations() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut source = String::new();
-    let mut dirs: Vec<_> = ["crates/core/src", "crates/db/src", "crates/pg/src", "crates/cli/src", "app/src-tauri/src"].iter().map(|d| root.join(d)).collect();
+    let mut dirs: Vec<_> = ["crates/core/src", "crates/db/src", "crates/pg/src", "crates/drivers/src", "crates/cli/src", "app/src-tauri/src"].iter().map(|d| root.join(d)).collect();
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(d).unwrap() {
             let p = e.unwrap().path();

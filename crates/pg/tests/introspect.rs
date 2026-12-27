@@ -7,6 +7,7 @@ use open_schema_core::ddl::full_script;
 use open_schema_core::model::{Schema, Severity};
 use open_schema_core::project::Project;
 use open_schema_pg::connect::{connect, Reader};
+use open_schema_pg::driver::Postgres;
 use open_schema_pg::introspect::introspect;
 use open_schema_db::secret::{Keyring, Secrets};
 use std::collections::BTreeSet;
@@ -199,17 +200,17 @@ async fn filters_grants_and_read_only() {
     let env = |_: &str| None;
     let secrets = Secrets { keyring: &NoKr, pgpass: None, env: &env };
     let t2 = open_schema_core::model::QName::new("a", "t2");
-    let all = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "", 2).await.unwrap();
+    let all = open_schema_db::flow::read_table(&Postgres, &ds, &secrets, &t2, "", 2).await.unwrap();
     assert_eq!((all.columns.clone(), all.rows.len()), (vec!["id".to_string()], 2));
-    let some = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "id >= 2 -- trailing comment", 10).await.unwrap();
+    let some = open_schema_db::flow::read_table(&Postgres, &ds, &secrets, &t2, "id >= 2 -- trailing comment", 10).await.unwrap();
     assert_eq!(some.rows, [[Some("2".to_string())], [Some("3".to_string())]]);
-    let nulls = open_schema_pg::flow::read_table(&ds, &secrets, &t2, "id IS NULL", 5).await.unwrap();
+    let nulls = open_schema_db::flow::read_table(&Postgres, &ds, &secrets, &t2, "id IS NULL", 5).await.unwrap();
     assert_eq!(nulls.rows, [[None]]);
     for bad in ["1=1); DELETE FROM a.t2; --", "id IN (SELECT 1) OR (SELECT count(*) FROM (DELETE FROM a.t2 RETURNING 1) x) > 0", "nope = 1"] {
-        assert!(open_schema_pg::flow::read_table(&ds, &secrets, &t2, bad, 5).await.is_err(), "{bad}");
+        assert!(open_schema_db::flow::read_table(&Postgres, &ds, &secrets, &t2, bad, 5).await.is_err(), "{bad}");
     }
     assert_eq!(pg.psql("postgres", "SELECT count(*) FROM a.t2").unwrap().trim(), "4");
-    assert!(open_schema_pg::flow::read_table(&ds, &secrets, &open_schema_core::model::QName::new("a", "missing"), "", 5).await.is_err());
+    assert!(open_schema_db::flow::read_table(&Postgres, &ds, &secrets, &open_schema_core::model::QName::new("a", "missing"), "", 5).await.is_err());
 
     // The transaction is read-only and repeatable read.
     let tx = c.read_only().await.unwrap();

@@ -1,0 +1,12 @@
+[package]
+name = "open-schema-drivers"
+version = "0.1.4"
+description = "open-schema datasources: the list of database drivers"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+open-schema-core = { path = "../core" }
+open-schema-db = { path = "../db" }
+open-schema-pg = { path = "../pg" }

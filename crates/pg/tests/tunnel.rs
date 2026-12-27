@@ -10,7 +10,8 @@ use open_schema_core::datasource::{Datasources, SshTunnel};
 use open_schema_core::plan::PlanOptions;
 use open_schema_core::project::Project;
 use open_schema_pg::connect::connect;
-use open_schema_pg::flow::{build_plan, by_env, run_apply, run_compare};
+use open_schema_pg::driver::Postgres;
+use open_schema_db::flow::{build_plan, by_env, run_apply, run_compare};
 use open_schema_db::secret::{Keyring, Secrets};
 use std::os::unix::fs::PermissionsExt;
 
@@ -91,7 +92,7 @@ async fn tunnel_uses_a_private_socket_and_cleans_up() {
     let s = Setup::new(&pg, &["dev"], |d| d.ssh = ds.ssh.clone());
     let project = Project::open(s.root()).unwrap();
     let target = by_env(&project, &Datasources::load(&s.datasources()).unwrap(), "dev").unwrap();
-    let (mut conn, c) = run_compare(&project, target, &secrets).await.unwrap();
+    let (mut conn, c) = run_compare(&Postgres, &project, target, &secrets).await.unwrap();
     let reading = socket();
     let ids: Vec<String> = c.cmp.changes.iter().map(|x| x.id.clone()).collect();
     let o = PlanOptions::default();

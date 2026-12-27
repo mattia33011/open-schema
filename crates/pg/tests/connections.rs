@@ -10,7 +10,8 @@ use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_db::secret::{Keyring, Secrets};
 use open_schema_pg::connect::{connect, Reader};
-use open_schema_pg::flow::{build_plan, by_env, read_table, run_apply, run_compare, test_connection as test, Compared, Conn};
+use open_schema_pg::driver::Postgres;
+use open_schema_db::flow::{build_plan, by_env, read_table, run_apply, run_compare, test_connection as test, Compared, Conn};
 
 struct NoKeyring;
 
@@ -58,19 +59,19 @@ async fn the_reading_session_refuses_to_write() {
     let e = refused_outside(&mut c, writes[0]).await;
     assert!(e.contains("read-only transaction"), "{e}");
 
-    let e = read_table(&ds, &SECRETS, &QName::new("public", "t"), "w()", 5).await.unwrap_err();
+    let e = read_table(&Postgres, &ds, &SECRETS, &QName::new("public", "t"), "w()", 5).await.unwrap_err();
     assert!(e.contains("read-only transaction"), "{e}");
     assert_eq!(pg.value("postgres", "SELECT count(*) FROM t"), "1");
 
     // Test connection tells what the server does, not what this session asked for.
-    assert!(!test(&ds, &SECRETS).await.unwrap().read_only);
+    assert!(!test(&Postgres, &ds, &SECRETS).await.unwrap().read_only);
     pg.psql("postgres", "ALTER DATABASE postgres SET default_transaction_read_only = on").unwrap();
-    assert!(test(&ds, &SECRETS).await.unwrap().read_only);
+    assert!(test(&Postgres, &ds, &SECRETS).await.unwrap().read_only);
 }
 
 async fn planned(s: &Setup, project: &Project, env: &str) -> (Conn, Compared, Plan) {
     let target = by_env(project, &Datasources::load(&s.datasources()).unwrap(), env).unwrap();
-    let (mut conn, c) = run_compare(project, target, &SECRETS).await.unwrap();
+    let (mut conn, c) = run_compare(&Postgres, project, target, &SECRETS).await.unwrap();
     let ids: Vec<String> = c.cmp.changes.iter().map(|x| x.id.clone()).collect();
     let p = build_plan(&mut conn, project, &c, &ids, &PlanOptions::default()).await.unwrap();
     assert!(!p.steps.is_empty());
