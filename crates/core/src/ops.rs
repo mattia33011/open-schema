@@ -120,21 +120,13 @@ fn column_index(t: &Table, c: &str) -> Result<usize, String> {
     t.columns.iter().position(|x| x.name == c).ok_or_else(|| crate::tr!("Colonna {}.{c} inesistente", "Column {}.{c} does not exist", t.name))
 }
 
-fn check_name(name: &str) -> R {
-    if name.is_empty() || name.len() > 63 || name.contains('\0') {
-        Err(crate::tr!("Nome non valido: {name:?} (1-63 byte)", "Invalid name: {name:?} (1-63 bytes)"))
-    } else {
-        Ok(())
-    }
-}
-
 /// Names of constraints and indexes share one namespace per schema in Postgres; checked per table.
 fn name_taken(t: &Table, name: &str) -> bool {
     t.constraints.iter().any(|c| c.name == name) || t.foreign_keys.iter().any(|f| f.name == name) || t.indexes.iter().any(|i| i.name == name)
 }
 
 fn canonical_column(lang: &dyn Language, mut c: Column) -> Result<Column, String> {
-    check_name(&c.name)?;
+    lang.check_name(&c.name)?;
     c.data_type = lang.normalize_type(&c.data_type)?;
     c.default = c.default.as_deref().map(|d| lang.normalize_expr(d)).transpose()?;
     if let Some(g) = c.generated.as_mut() {
@@ -173,8 +165,8 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
     let lang = s.dialect.language()?;
     match op {
         ModelOp::CreateTable { table: mut t } => {
-            check_name(&t.name.schema)?;
-            check_name(&t.name.name)?;
+            lang.check_name(&t.name.schema)?;
+            lang.check_name(&t.name.name)?;
             if s.tables.contains_key(&t.name) {
                 return Err(crate::tr!("La tabella {} esiste già", "The table {} already exists", t.name));
             }
@@ -193,8 +185,8 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::RenameTable { table: q, new_name } => {
-            check_name(&new_name.schema)?;
-            check_name(&new_name.name)?;
+            lang.check_name(&new_name.schema)?;
+            lang.check_name(&new_name.name)?;
             if s.tables.contains_key(&new_name) {
                 return Err(crate::tr!("La tabella {new_name} esiste già", "The table {new_name} already exists"));
             }
@@ -278,7 +270,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::RenameColumn { table: q, column, new_name } => {
-            check_name(&new_name)?;
+            lang.check_name(&new_name)?;
             let t = table(s, &q)?;
             let i = column_index(t, &column)?;
             if t.columns.iter().any(|c| c.name == new_name) {
@@ -328,7 +320,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             t.columns.insert(at, c);
         }
         ModelOp::AddConstraint { table: q, mut constraint } => {
-            check_name(&constraint.name)?;
+            lang.check_name(&constraint.name)?;
             let t = table(s, &q)?;
             if name_taken(t, &constraint.name) {
                 return Err(crate::tr!("Il nome {} è già usato", "The name {} is already used", constraint.name));
@@ -354,7 +346,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::AddForeignKey { table: q, foreign_key: fk } => {
-            check_name(&fk.name)?;
+            lang.check_name(&fk.name)?;
             let target = s.tables.get(&fk.ref_table).ok_or_else(|| crate::tr!("Tabella referenziata {} inesistente", "Referenced table {} does not exist", fk.ref_table))?.clone();
             if !fk.ref_columns.is_empty() {
                 check_columns(&target, &fk.ref_columns)?;
@@ -378,7 +370,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
         }
         ModelOp::AddIndex { table: q, name, columns, unique } => {
-            check_name(&name)?;
+            lang.check_name(&name)?;
             let t = table(s, &q)?;
             check_columns(t, &columns)?;
             if name_taken(t, &name) {

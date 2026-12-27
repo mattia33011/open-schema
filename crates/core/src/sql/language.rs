@@ -29,6 +29,8 @@ pub trait Language: Sync {
     /// An index on plain columns, as reading its statement would give it.
     fn new_index(&self, table: &QName, name: &str, columns: &[String], unique: bool) -> Result<Index, String>;
 
+    /// Whether an object may have this name: the error says what is allowed.
+    fn check_name(&self, name: &str) -> Result<(), String>;
     /// The name, quoted only when it needs to be.
     fn quote(&self, name: &str) -> String;
     /// The canonical spelling of a type. An error means it is not a type.

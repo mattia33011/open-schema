@@ -44,6 +44,14 @@ impl Language for Postgres {
         }
     }
 
+    fn check_name(&self, name: &str) -> Result<(), String> {
+        if name.is_empty() || name.len() > 63 || name.contains('\0') {
+            Err(crate::tr!("Nome non valido: {name:?} (1-63 byte)", "Invalid name: {name:?} (1-63 bytes)"))
+        } else {
+            Ok(())
+        }
+    }
+
     fn quote(&self, name: &str) -> String {
         pg::quote_ident(name)
     }
