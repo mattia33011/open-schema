@@ -815,7 +815,7 @@ fn what_a_waiting_change_still_uses_stays() {
         ("w_key", x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("{} {moved}", xs("")), "constraint:public.x:xk"),
         ("w_index", format!("{} {}", xs("CREATE UNIQUE INDEX xi ON public.x (id);"), c("x")), format!("{} {moved}", xs("")), "index:public.x:xi"),
         ("w_column", x("", "id int, n int, CONSTRAINT xk UNIQUE (id)"), format!("CREATE TABLE public.x (n int); {moved}"), "column:public.x.id"),
-        ("w_retyped", format!("CREATE DOMAIN public.old AS text; CREATE TABLE public.t (id int, o public.old);"), "CREATE TABLE public.t (id int, o public.m DEFAULT 'c'::public.m);".into(), "type:public.old"),
+        ("w_retyped", "CREATE DOMAIN public.old AS text; CREATE TABLE public.t (id int, o public.old);".into(), "CREATE TABLE public.t (id int, o public.m DEFAULT 'c'::public.m);".into(), "type:public.old"),
     ] {
         // Until the change can be made, the database is as before, with the new value.
         let left = apply_twice(&pg, name, &format!("{one} {before}"), &format!("{two} {before}"), &format!("{two} {after}"));
