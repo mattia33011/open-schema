@@ -522,7 +522,7 @@ impl Cx {
             match &o.option {
                 ColumnOption::Null => {}
                 ColumnOption::NotNull => not_null = true,
-                ColumnOption::Default(e) => match self.expr(e, ty.boolean, out) {
+                ColumnOption::Default(e) => match hexadecimal_default(e, &c.data_type.to_string(), &ty.sql).map_or_else(|| self.expr(e, ty.boolean, out), Ok) {
                     Ok(x) if x.eq_ignore_ascii_case("null") => {}
                     Ok(x) if x.starts_with("'0000-00-00") => out.note(Level::Warning, crate::tr!("{name}: la data zero di MySQL non esiste in Postgres: DEFAULT tolto", "{name}: MySQL's zero date does not exist in Postgres: DEFAULT removed")),
                     Ok(x) if ty.set && x.starts_with('\'') => {
@@ -1002,8 +1002,9 @@ impl Cx {
                     out.truncate(out.trim_end().len());
                     i = j + 1;
                 }
-                // MySQL's `_utf8mb4'x'`: the text alone. Before a hexadecimal value the prefix stays, and
-                // Postgres refuses the expression: without it the value would become a bit string.
+                // Text, a number or bytes, depending on what is around it; in Postgres, a bit string.
+                Token::HexStringLiteral(_) => return Err(t.to_string()),
+                // MySQL's `_utf8mb4'x'`: the text alone.
                 Token::Word(w) if self.is_charset_prefix(w) && significant(i).is_some_and(|j| matches!(tokens[j], Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))) => {
                     let j = significant(i).unwrap_or(i);
                     if WIDE_CHARSETS.contains(&w.value[1..].to_ascii_lowercase().as_str()) {
@@ -1065,6 +1066,31 @@ const WIDE_CHARSETS: [&str; 5] = ["swe7", "ucs2", "utf16", "utf16le", "utf32"];
 fn ignores_case(collation: &str) -> bool {
     let name = collation.trim_matches(['\'', '"', '`', '[', ']']).to_ascii_lowercase();
     name == "nocase" || name.split('_').any(|part| part == "ci")
+}
+
+/// The default `0x41` or `X'41'` of a binary or whole-number column: there its meaning is known.
+fn hexadecimal_default(e: &Expr, source: &str, target: &str) -> Option<String> {
+    let digits = match e {
+        Expr::Nested(e) => return hexadecimal_default(e, source, target),
+        Expr::Value(v) => match &v.value {
+            sqlparser::ast::Value::HexStringLiteral(d) if !d.is_empty() && d.bytes().all(|b| b.is_ascii_hexdigit()) => d,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let max = match target {
+        "bytea" => {
+            let bytes = format!("{}{digits}", if digits.len() % 2 == 1 { "0" } else { "" });
+            // `BINARY(4)` fills the value with zeros on the right.
+            let size = source.to_ascii_uppercase().strip_prefix("BINARY(").and_then(|s| s.strip_suffix(')')?.parse::<usize>().ok()).unwrap_or(0);
+            return Some(format!("'\\x{bytes:0<width$}'::bytea", width = size * 2));
+        }
+        "smallint" => i64::from(i16::MAX),
+        "integer" => i64::from(i32::MAX),
+        "bigint" => i64::MAX,
+        _ => return None,
+    };
+    i64::from_str_radix(digits, 16).ok().filter(|n| *n <= max).map(|n| n.to_string())
 }
 
 /// Says that a collation is left out of `name`, a column or an expression: the result is not exact when
