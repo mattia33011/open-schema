@@ -118,6 +118,8 @@ does the same on request. Only packages signed with the project's key are instal
   condition: read-only too.
 - GRANTs are managed only with `manage_grants: true`, and only on tables that have `GRANT` lines:
   a removed one becomes a `REVOKE`, confirmed like any destructive step.
+  Without it they are never a difference, and a view that Apply has to create again gets its own back.
+  `open-schema migrate` cannot know them: its file says which views lose them.
 
 ## Coding agents
 
