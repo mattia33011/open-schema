@@ -164,10 +164,16 @@ fn flatten(v: &mut Value) {
     }).collect();
 }
 
+/// The order of the fields depends on how `serde_json` is built: here it is always the same.
+fn text(mut v: Value) -> String {
+    v.sort_all_objects();
+    v.to_string()
+}
+
 fn key(sql: &str, types: &Types) -> Option<String> {
     let mut v = serde_json::to_value(pg_query::parse(sql, 0).ok()?.protobuf.stmts).ok()?;
     simplify(&mut v, types);
-    Some(v.to_string())
+    Some(text(v))
 }
 
 /// `text[][]` and `text[3]` are `text[]`: PostgreSQL does not keep the dimensions.
@@ -236,7 +242,7 @@ pub(crate) fn object(sql: &str) -> Option<String> {
         _ => return None,
     }
     simplify(&mut v, &vec![]);
-    Some(v.to_string())
+    Some(text(v))
 }
 
 #[cfg(test)]
