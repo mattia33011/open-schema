@@ -3212,6 +3212,8 @@ version = "0.1.4"
 dependencies = [
  "keyring",
  "open-schema-core",
+ "serde",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

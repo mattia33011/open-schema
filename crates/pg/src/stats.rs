@@ -4,43 +4,7 @@
 use crate::connect::Reader;
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::QName;
-use serde::Serialize;
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct TableStats {
-    pub table: String,
-    pub live_rows: i64,
-    pub dead_rows: i64,
-    pub seq_scans: i64,
-    pub seq_rows_read: i64,
-    pub index_scans: i64,
-    pub size_bytes: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct UnusedIndex {
-    pub table: String,
-    pub index: String,
-    pub size_bytes: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct StatementStats {
-    /// Normalized by pg_stat_statements (constants replaced by `$n`).
-    pub query: String,
-    pub calls: i64,
-    pub total_ms: f64,
-    pub mean_ms: f64,
-    pub rows: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Stats {
-    pub tables: Vec<TableStats>,
-    pub unused_indexes: Vec<UnusedIndex>,
-    /// `None` when the extension is not installed.
-    pub statements: Option<Vec<StatementStats>>,
-}
+use open_schema_db::driver::{StatementStats, Stats, TableStats, UnusedIndex};
 
 const TABLES: &str = "SELECT schemaname::text, relname::text, n_live_tup, n_dead_tup, seq_scan, seq_tup_read, coalesce(idx_scan, 0), pg_total_relation_size(relid) \
 FROM pg_stat_user_tables ORDER BY seq_tup_read DESC, relname LIMIT 500";

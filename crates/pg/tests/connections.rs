@@ -9,8 +9,8 @@ use open_schema_core::model::QName;
 use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_db::secret::{Keyring, Secrets};
-use open_schema_pg::connect::{connect, test, Reader};
-use open_schema_pg::flow::{build_plan, by_env, read_table, run_apply, run_compare, Compared};
+use open_schema_pg::connect::{connect, Reader};
+use open_schema_pg::flow::{build_plan, by_env, read_table, run_apply, run_compare, test_connection as test, Compared, Conn};
 
 struct NoKeyring;
 
@@ -68,7 +68,7 @@ async fn the_reading_session_refuses_to_write() {
     assert!(test(&ds, &SECRETS).await.unwrap().read_only);
 }
 
-async fn planned(s: &Setup, project: &Project, env: &str) -> (Reader, Compared, Plan) {
+async fn planned(s: &Setup, project: &Project, env: &str) -> (Conn, Compared, Plan) {
     let target = by_env(project, &Datasources::load(&s.datasources()).unwrap(), env).unwrap();
     let (mut conn, c) = run_compare(project, target, &SECRETS).await.unwrap();
     let ids: Vec<String> = c.cmp.changes.iter().map(|x| x.id.clone()).collect();

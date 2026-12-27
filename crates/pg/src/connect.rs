@@ -2,9 +2,10 @@
 //! password from [`Secrets`]. Every error leaving this module is redacted.
 //!
 //! Two connections: a [`Reader`], whose session PostgreSQL itself keeps read-only, for everything up
-//! to the plan; a [`Writer`], opened from it only when Apply runs.
+//! to the plan; a [`Writer`], opened only when Apply runs.
 
 use open_schema_core::datasource::{Datasource, SslMode};
+use open_schema_db::driver::{Server, TestReport};
 use open_schema_db::secret::{redact, Password, Secrets};
 use open_schema_db::tunnel::{Endpoint, Tunnel};
 use std::time::{Duration, Instant};
@@ -28,12 +29,7 @@ pub(crate) struct Link {
 /// The connection that reads: compare, impact checks, rows, statistics.
 pub struct Reader {
     link: Link,
-    /// The datasource as it was when this connection opened: Apply writes there.
-    ds: Datasource,
-    /// `server_version`, e.g. `18.1`.
-    pub version: String,
-    /// `current_database()`: what a protected environment's confirmation must match.
-    pub database: String,
+    pub(crate) server: Server,
     /// Read-only already before this session was made so (`default_transaction_read_only` or a standby).
     server_read_only: bool,
 }
@@ -41,7 +37,7 @@ pub struct Reader {
 /// The connection that writes: open only while Apply runs.
 pub struct Writer {
     pub(crate) link: Link,
-    pub(crate) database: String,
+    pub(crate) server: Server,
 }
 
 impl Drop for Link {
@@ -76,16 +72,9 @@ impl Reader {
         &mut self.link
     }
 
+    /// The error of a query run in [`Reader::read_only`].
     pub(crate) fn redact(&self, msg: &str) -> String {
         self.link.redact(msg)
-    }
-
-    /// Opens the connection that writes, to the same database with the same password: a datasource
-    /// edited since then does not change where Apply goes.
-    pub(crate) async fn writer(&self) -> Result<Writer, String> {
-        let link = open(&self.ds, self.link.password.as_ref().map(|p| Password::new(p.expose()))).await?;
-        let row = link.client.query_one("SELECT current_database()", &[]).await.map_err(|e| link.err(&e))?;
-        Ok(Writer { database: row.get(0), link })
     }
 }
 
@@ -198,19 +187,32 @@ where
     Ok((client, rx, task))
 }
 
-/// Connects for reading. The session is read-only for the server too, not only its transactions.
+/// [`connect_reader`] with the password that `secrets` finds.
 pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Reader, String> {
-    let link = open(ds, secrets.password(ds)).await?;
+    connect_reader(ds, secrets.password(ds).as_ref()).await
+}
+
+/// Connects for writing: only Apply does.
+pub(crate) async fn connect_writer(ds: &Datasource, password: Option<&Password>) -> Result<Writer, String> {
+    let link = open(ds, password).await?;
+    let row = link.client.query_one("SELECT current_setting('server_version'), current_database()", &[]).await.map_err(|e| link.err(&e))?;
+    Ok(Writer { server: Server { version: row.get(0), database: row.get(1) }, link })
+}
+
+/// Connects for reading. The session is read-only for the server too, not only its transactions.
+pub(crate) async fn connect_reader(ds: &Datasource, password: Option<&Password>) -> Result<Reader, String> {
+    let link = open(ds, password).await?;
     let row = link
         .client
         .query_one("SELECT current_setting('server_version'), current_database(), current_setting('default_transaction_read_only') = 'on' OR pg_is_in_recovery()", &[])
         .await
         .map_err(|e| link.err(&e))?;
     link.client.batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY").await.map_err(|e| link.err(&e))?;
-    Ok(Reader { ds: ds.clone(), version: row.get(0), database: row.get(1), server_read_only: row.get(2), link })
+    Ok(Reader { server: Server { version: row.get(0), database: row.get(1) }, server_read_only: row.get(2), link })
 }
 
-async fn open(ds: &Datasource, password: Option<Password>) -> Result<Link, String> {
+async fn open(ds: &Datasource, password: Option<&Password>) -> Result<Link, String> {
+    let password = password.map(|p| Password::new(p.expose()));
     let red = |m: String| redact(&m, password.as_ref());
     let tls = tls_connector(ds)?;
     let tunnel = match &ds.ssh {
@@ -254,24 +256,9 @@ async fn open(ds: &Datasource, password: Option<Password>) -> Result<Link, Strin
     Ok(Link { client, notices, password, task, _tunnel: tunnel })
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub struct TestReport {
-    pub version: String,
-    pub latency_ms: u32,
-    pub database: String,
-    pub user: String,
-    pub superuser: bool,
-    /// May create schemas in the database.
-    pub can_create: bool,
-    /// The server gives read-only sessions (`default_transaction_read_only` or a standby).
-    pub read_only: bool,
-    /// The connection is encrypted.
-    pub ssl: bool,
-}
-
 /// "Test connessione": version, latency, what the user may do, and the server's error if any.
-pub async fn test(ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, String> {
-    let c = connect(ds, secrets).await?;
+pub(crate) async fn test(ds: &Datasource, password: Option<&Password>) -> Result<TestReport, String> {
+    let c = connect_reader(ds, password).await?;
     let t = Instant::now();
     c.link.simple_query("SELECT 1").await.map_err(|e| c.link.err(&e))?;
     let latency_ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
@@ -286,7 +273,7 @@ pub async fn test(ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, 
         )
         .await
         .map_err(|e| c.link.err(&e))?;
-    Ok(TestReport { version: c.version.clone(), latency_ms, database: c.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: c.server_read_only, ssl: row.get(3) })
+    Ok(TestReport { version: c.server.version.clone(), latency_ms, database: c.server.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: c.server_read_only, ssl: row.get(3) })
 }
 
 #[cfg(test)]

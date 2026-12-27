@@ -1,14 +1,15 @@
 //! The steps every front end (app, CLI, MCP) runs the same way: find the datasource of an
 //! environment, read the database, compare, plan, apply and keep the baseline (SPEC §5).
 
-use crate::apply::{self, Outcome};
-use crate::connect::{connect, ssl_warning, Reader, Writer};
-use crate::introspect::{introspect, read_schema, schema_names};
+use crate::connect::ssl_warning;
+use crate::driver::Postgres;
 use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, Targets};
-use open_schema_db::secret::Secrets;
+use open_schema_db::apply::{self, Outcome};
+use open_schema_db::driver::{Driver, ReadSchema, Reader, Stats, TableRows, TestReport, Writer};
+use open_schema_db::secret::{Password, Secrets};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -17,6 +18,33 @@ use open_schema_core::session::Session;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::{Instant, SystemTime};
+
+const DRIVER: &dyn Driver = &Postgres;
+
+/// The connection that reads, with what is needed to open the one that writes.
+pub struct Conn {
+    reader: Box<dyn Reader>,
+    /// The datasource as it was when this connection opened: Apply writes there, even if it was
+    /// edited since then.
+    ds: Datasource,
+    password: Option<Password>,
+}
+
+impl Conn {
+    async fn open(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, String> {
+        let password = secrets.password(ds);
+        Ok(Conn { reader: DRIVER.read(ds, password.as_ref()).await?, ds: ds.clone(), password })
+    }
+}
+
+pub async fn test_connection(ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, String> {
+    DRIVER.test(ds, secrets.password(ds).as_ref()).await
+}
+
+/// Usage statistics, for the databases that give them.
+pub async fn stats(conn: &mut Conn, ds: &Datasource) -> Result<Option<Stats>, String> {
+    conn.reader.stats(ds, &ds.scope).await
+}
 
 /// A datasource with the Project environment it serves.
 #[derive(Clone, Debug)]
@@ -107,47 +135,21 @@ pub struct SchemaInfo {
 
 /// Connects and lists only the schemas (READ ONLY): the first step of Sync, before the real read.
 pub async fn list_schemas(project: &Project, target: &Target, secrets: &Secrets<'_>) -> Result<Vec<SchemaInfo>, String> {
-    let mut conn = connect(&target.ds, secrets).await?;
-    let mut out: std::collections::BTreeMap<String, SchemaInfo> = schema_names(&mut conn).await?.into_iter().map(|(name, n)| (name.clone(), SchemaInfo { name, db_tables: n, project_tables: 0 })).collect();
+    let mut conn = Conn::open(&target.ds, secrets).await?;
+    let Some(names) = conn.reader.schemas().await? else { return Ok(vec![]) };
+    let mut out: std::collections::BTreeMap<String, SchemaInfo> = names.into_iter().map(|(name, n)| (name.clone(), SchemaInfo { name, db_tables: n, project_tables: 0 })).collect();
     for q in project.schema.tables.keys() {
         out.entry(q.schema.clone()).or_insert_with(|| SchemaInfo { name: q.schema.clone(), db_tables: 0, project_tables: 0 }).project_tables += 1;
     }
     Ok(out.into_values().collect())
 }
 
-/// Rows of one table, every value as text (`None` = NULL).
-#[derive(Clone, Debug, PartialEq)]
-pub struct TableRows {
-    pub columns: Vec<String>,
-    pub rows: Vec<Vec<Option<String>>>,
-}
-
 /// The most rows `read_table` returns.
 pub const MAX_ROWS: u32 = 1000;
 
 /// Reads up to `limit` rows of `table`, those matching the SQL condition `filter` (may be empty).
-/// READ ONLY transaction, one statement, 15 s limit: a condition cannot change anything.
 pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, filter: &str, limit: u32) -> Result<TableRows, String> {
-    let mut conn = connect(ds, secrets).await?;
-    let tx = conn.read_only().await?;
-    tx.batch_execute("SET LOCAL statement_timeout = '15s'").await.map_err(|e| e.to_string())?;
-    let name = open_schema_core::sql::pg::quote_qname(table);
-    let cols = tx
-        .query("SELECT attname::text FROM pg_attribute WHERE attrelid = $1::text::regclass AND attnum > 0 AND NOT attisdropped ORDER BY attnum", &[&name])
-        .await
-        .map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()))?;
-    let columns: Vec<String> = cols.iter().map(|r| r.get(0)).collect();
-    if columns.is_empty() {
-        return Err(open_schema_core::tr!("{table} non ha colonne leggibili", "{table} has no readable columns"));
-    }
-    let list = columns.iter().map(|c| format!("{}::text", open_schema_core::sql::pg::quote_ident(c))).collect::<Vec<_>>().join(", ");
-    let filter = filter.trim();
-    // The newline keeps a trailing `--` comment in the condition from swallowing the parenthesis.
-    let wher = if filter.is_empty() { String::new() } else { format!(" WHERE ({filter}\n)") };
-    let sql = format!("SELECT {list} FROM {name}{wher} LIMIT {}", limit.clamp(1, MAX_ROWS));
-    let rows = tx.query(&sql, &[]).await.map_err(|e| e.as_db_error().map_or_else(|| e.to_string(), |d| d.message().to_string()))?;
-    let rows = rows.iter().map(|r| (0..columns.len()).map(|i| r.get::<_, Option<String>>(i)).collect()).collect();
-    Ok(TableRows { columns, rows })
+    Conn::open(ds, secrets).await?.reader.rows(table, filter, limit.clamp(1, MAX_ROWS)).await
 }
 
 /// Privileges are always read: the compare hides them when the Project does not manage them, but a
@@ -155,10 +157,11 @@ pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, f
 const GRANTS: bool = true;
 
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
-pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Reader, Compared), String> {
+pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
     let start = Instant::now();
-    let mut conn = connect(&target.ds, secrets).await?;
-    let (db, mut warnings) = introspect(&mut conn, &target.ds, GRANTS).await?;
+    let mut conn = Conn::open(&target.ds, secrets).await?;
+    let ReadSchema { schema: db, mut warnings } = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
+    let server = conn.reader.server().clone();
     warnings.extend(ssl_warning(&target.ds, target.protected));
     // The baseline of another database (the datasource was edited) would show its tables as removed.
     let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
@@ -168,7 +171,7 @@ pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_
     };
     let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?);
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let c = Compared { version: conn.version.clone(), database: conn.database.clone(), source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
+    let c = Compared { version: server.version, database: server.database, source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
     Ok((conn, c))
 }
 
@@ -180,28 +183,28 @@ pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Resu
 }
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
-pub async fn build_plan(conn: &mut Reader, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
+pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
     let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?);
-    apply::impacts(conn, &mut p).await?;
+    apply::impacts(&mut *conn.reader, &mut p).await?;
     Ok(p)
 }
 
 /// Runs a plan after checking the database did not change since the compare, then reads the
 /// database back and updates the baseline for the items fully applied. `Err` means nothing was run.
 /// The connection that writes opens here, to the database `conn` read, and closes at the end.
-pub async fn run_apply(conn: &Reader, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
+pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
     // The guard runs first: a refused Apply does not even open the connection that writes.
-    open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.database, confirm)?;
-    let mut writer = conn.writer().await?;
-    let (now, _) = read_schema(&mut writer.link, &c.target.ds, GRANTS).await?;
-    if now != c.db {
+    open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.reader.server().database, confirm)?;
+    let mut writer = DRIVER.write(&conn.ds, conn.password.as_ref()).await?;
+    let now = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
+    if now.schema != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
-    let mut out = apply::execute(&mut writer, &c.target.ds, c.target.protected, confirm, p, o).await?;
+    let mut out = apply::execute(&mut *writer, &c.target.ds, c.target.protected, confirm, p, o).await?;
     let ids = apply::applied_items(&out);
     // The database has changed: from here on a failure is a warning, never the loss of the outcome.
     if !ids.is_empty()
-        && let Err(e) = baseline_after_apply(&mut writer, project, c, &ids).await
+        && let Err(e) = baseline_after_apply(&mut *writer, project, c, &ids).await
     {
         out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
@@ -209,10 +212,10 @@ pub async fn run_apply(conn: &Reader, project: &Project, c: &Compared, p: &Plan,
 }
 
 /// Reads the database back and stores the baseline of the applied items.
-async fn baseline_after_apply(writer: &mut Writer, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
-    let (after, _) = read_schema(&mut writer.link, &c.target.ds, GRANTS).await?;
+async fn baseline_after_apply(writer: &mut dyn Writer, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
+    let after = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
     let co = options(project, &c.target)?;
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
-    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
+    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after.schema, &co), &c.cmp, &applied);
     baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }
