@@ -11,7 +11,7 @@ use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
 use open_schema_pg::apply::{log, Outcome};
-use open_schema_pg::connect::{test, Conn, TestReport};
+use open_schema_pg::connect::{test, Reader, TestReport};
 use open_schema_pg::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, uncommitted, Compared};
 use open_schema_db::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
@@ -19,9 +19,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
-/// The last compare, kept with its connection until Sync or Applica uses it.
+/// The last compare, kept with the connection that read it until Sync or Applica uses it.
 pub struct Current {
-    conn: Conn,
+    conn: Reader,
     compared: Compared,
     plan: Option<Planned>,
 }
@@ -336,13 +336,14 @@ pub async fn apply_run(pending: State<'_, Pending>, token: u64, confirm: Option<
     if planned.plan.steps.iter().any(|s| s.destructive) && !destructive {
         return Err(open_schema_core::lang::pick("Il piano contiene operazioni distruttive non confermate", "The plan has destructive operations that are not confirmed").into());
     }
-    // `read_only` and the environment as they are now, not as they were at compare time.
+    // `read_only` and the environment as they are now, not as they were at compare time. Where to
+    // write is not reloaded: `run_apply` goes to the database that was compared.
     let all = Datasources::load(&ds_path()?)?;
     let scope = cur.compared.target.ds.scope.clone();
     cur.compared.target = by_id(&planned.project, &all, &cur.compared.target.ds.id)?;
     cur.compared.target.ds.scope = scope;
     let project = planned.project;
-    let outcome = run_apply(&mut cur.conn, &project, &cur.compared, &planned.plan, &planned.options, confirm.as_deref()).await?;
+    let outcome = run_apply(&cur.conn, &project, &cur.compared, &planned.plan, &planned.options, confirm.as_deref()).await?;
     let log = log(&outcome, &format!("{} → {}", project.config.name, cur.compared.database));
     *guard = None;
     Ok(ApplyView { outcome, log })

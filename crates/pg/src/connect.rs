@@ -1,5 +1,8 @@
 //! Connecting to a Postgres datasource (SPEC §5.1): SSL modes as in libpq, optional SSH tunnel,
 //! password from [`Secrets`]. Every error leaving this module is redacted.
+//!
+//! Two connections: a [`Reader`], whose session PostgreSQL itself keeps read-only, for everything up
+//! to the plan; a [`Writer`], opened from it only when Apply runs.
 
 use open_schema_core::datasource::{Datasource, SslMode};
 use open_schema_db::secret::{redact, Password, Secrets};
@@ -9,23 +12,39 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_postgres::tls::TlsConnect;
-use tokio_postgres::{AsyncMessage, Client, Config, IsolationLevel, NoTls, Transaction};
+use tokio_postgres::{AsyncMessage, Client, Config, IsolationLevel, NoTls, SimpleQueryMessage, Transaction};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
-pub struct Conn {
-    pub client: Client,
-    /// `server_version`, e.g. `18.1`.
-    pub version: String,
-    /// `current_database()`: what a protected environment's confirmation must match.
-    pub database: String,
+/// An open connection, with its tunnel: what the two public types share.
+pub(crate) struct Link {
+    client: Client,
     notices: mpsc::UnboundedReceiver<String>,
     password: Option<Password>,
     task: tokio::task::JoinHandle<()>,
     _tunnel: Option<Tunnel>,
 }
 
-impl Drop for Conn {
+/// The connection that reads: compare, impact checks, rows, statistics.
+pub struct Reader {
+    link: Link,
+    /// The datasource as it was when this connection opened: Apply writes there.
+    ds: Datasource,
+    /// `server_version`, e.g. `18.1`.
+    pub version: String,
+    /// `current_database()`: what a protected environment's confirmation must match.
+    pub database: String,
+    /// Read-only already before this session was made so (`default_transaction_read_only` or a standby).
+    server_read_only: bool,
+}
+
+/// The connection that writes: open only while Apply runs.
+pub struct Writer {
+    pub(crate) link: Link,
+    pub(crate) database: String,
+}
+
+impl Drop for Link {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -46,18 +65,42 @@ pub fn error_text(e: &tokio_postgres::Error) -> String {
     }
 }
 
-impl Conn {
+impl Reader {
+    /// A `READ ONLY`, `REPEATABLE READ` transaction: introspection, compare and impact checks.
+    /// To be rolled back, never committed: a committed `set_config` could undo the read-only session.
+    pub async fn read_only(&mut self) -> Result<Transaction<'_>, String> {
+        self.link.read_only().await
+    }
+
+    pub(crate) fn link(&mut self) -> &mut Link {
+        &mut self.link
+    }
+
+    pub(crate) fn redact(&self, msg: &str) -> String {
+        self.link.redact(msg)
+    }
+
+    /// Opens the connection that writes, to the same database with the same password: a datasource
+    /// edited since then does not change where Apply goes.
+    pub(crate) async fn writer(&self) -> Result<Writer, String> {
+        let link = open(&self.ds, self.link.password.as_ref().map(|p| Password::new(p.expose()))).await?;
+        let row = link.client.query_one("SELECT current_database()", &[]).await.map_err(|e| link.err(&e))?;
+        Ok(Writer { database: row.get(0), link })
+    }
+}
+
+impl Link {
     /// Redacts a message that may echo the password.
-    pub fn redact(&self, msg: &str) -> String {
+    fn redact(&self, msg: &str) -> String {
         redact(msg, self.password.as_ref())
     }
 
-    pub fn err(&self, e: &tokio_postgres::Error) -> String {
+    pub(crate) fn err(&self, e: &tokio_postgres::Error) -> String {
         self.redact(&error_text(e))
     }
 
     /// Notices (`RAISE NOTICE`, warnings) received since the last call.
-    pub fn notices(&mut self) -> Vec<String> {
+    pub(crate) fn notices(&mut self) -> Vec<String> {
         let mut out = vec![];
         while let Ok(n) = self.notices.try_recv() {
             out.push(self.redact(&n));
@@ -65,8 +108,12 @@ impl Conn {
         out
     }
 
-    /// A `READ ONLY`, `REPEATABLE READ` transaction: introspection, compare and impact checks.
-    pub async fn read_only(&mut self) -> Result<Transaction<'_>, String> {
+    /// Runs one statement as it is, without parameters.
+    pub(crate) async fn simple_query(&self, sql: &str) -> Result<Vec<SimpleQueryMessage>, tokio_postgres::Error> {
+        self.client.simple_query(sql).await
+    }
+
+    pub(crate) async fn read_only(&mut self) -> Result<Transaction<'_>, String> {
         let pw = self.password.as_ref().map(|p| Password::new(p.expose()));
         self.client
             .build_transaction()
@@ -151,8 +198,19 @@ where
     Ok((client, rx, task))
 }
 
-pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, String> {
-    let password = secrets.password(ds);
+/// Connects for reading. The session is read-only for the server too, not only its transactions.
+pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Reader, String> {
+    let link = open(ds, secrets.password(ds)).await?;
+    let row = link
+        .client
+        .query_one("SELECT current_setting('server_version'), current_database(), current_setting('default_transaction_read_only') = 'on' OR pg_is_in_recovery()", &[])
+        .await
+        .map_err(|e| link.err(&e))?;
+    link.client.batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY").await.map_err(|e| link.err(&e))?;
+    Ok(Reader { ds: ds.clone(), version: row.get(0), database: row.get(1), server_read_only: row.get(2), link })
+}
+
+async fn open(ds: &Datasource, password: Option<Password>) -> Result<Link, String> {
     let red = |m: String| redact(&m, password.as_ref());
     let tls = tls_connector(ds)?;
     let tunnel = match &ds.ssh {
@@ -193,8 +251,7 @@ pub async fn connect(ds: &Datasource, secrets: &Secrets<'_>) -> Result<Conn, Str
         }
         red(error_text(&e))
     })?;
-    let row = client.query_one("SELECT current_setting('server_version'), current_database()", &[]).await.map_err(|e| red(error_text(&e)))?;
-    Ok(Conn { version: row.get(0), database: row.get(1), client, notices, password, task, _tunnel: tunnel })
+    Ok(Link { client, notices, password, task, _tunnel: tunnel })
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -206,7 +263,7 @@ pub struct TestReport {
     pub superuser: bool,
     /// May create schemas in the database.
     pub can_create: bool,
-    /// The session is read-only in fact (`default_transaction_read_only` or a standby).
+    /// The server gives read-only sessions (`default_transaction_read_only` or a standby).
     pub read_only: bool,
     /// The connection is encrypted.
     pub ssl: bool,
@@ -216,20 +273,20 @@ pub struct TestReport {
 pub async fn test(ds: &Datasource, secrets: &Secrets<'_>) -> Result<TestReport, String> {
     let c = connect(ds, secrets).await?;
     let t = Instant::now();
-    c.client.simple_query("SELECT 1").await.map_err(|e| c.err(&e))?;
+    c.link.simple_query("SELECT 1").await.map_err(|e| c.link.err(&e))?;
     let latency_ms = t.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let row = c
+        .link
         .client
         .query_one(
             "SELECT current_user::text, r.rolsuper, has_database_privilege(current_database(), 'CREATE'), \
-             current_setting('default_transaction_read_only') = 'on' OR pg_is_in_recovery(), \
              coalesce((SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()), false) \
              FROM pg_roles r WHERE r.rolname = current_user",
             &[],
         )
         .await
-        .map_err(|e| c.err(&e))?;
-    Ok(TestReport { version: c.version.clone(), latency_ms, database: c.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: row.get(3), ssl: row.get(4) })
+        .map_err(|e| c.link.err(&e))?;
+    Ok(TestReport { version: c.version.clone(), latency_ms, database: c.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: c.server_read_only, ssl: row.get(3) })
 }
 
 #[cfg(test)]

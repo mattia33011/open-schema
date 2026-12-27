@@ -114,6 +114,9 @@ does the same on request. Only packages signed with the project's key are instal
   changes until you confirm the last step. Something changed on both sides is a conflict,
   shown in both: keep the Project, take the database, or leave it for now. `@prior` renames become
   `RENAME`, never drop and add. The last alignment is kept in `.open-schema/baseline/`.
+- **Two connections.** Compare, the plan and Read data use a session that PostgreSQL itself keeps
+  read-only. The one that writes opens only when you confirm, and closes at the end; it goes to the
+  database that was compared, even if the datasource was edited meanwhile.
 - **Read data** (right click on a table) shows some of its rows, 5 by default, with an optional SQL
   condition: read-only too.
 - GRANTs are managed only with `manage_grants: true`, and only on tables that have `GRANT` lines:

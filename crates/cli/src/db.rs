@@ -128,7 +128,7 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
                 for w in &c.warnings {
                     writeln!(out, "{}", open_schema_core::tr!("avviso: {w}", "warning: {w}")).map_err(io)?;
                 }
-                let o = run_apply(&mut conn, &project, &c, &p, &a.options, confirm.as_deref()).await.map_err(|e| (3, e))?;
+                let o = run_apply(&conn, &project, &c, &p, &a.options, confirm.as_deref()).await.map_err(|e| (3, e))?;
                 if a.json {
                     writeln!(out, "{}", serde_json::to_string(&o).map_err(|e| (3, e.to_string()))?).map_err(io)?;
                 } else {

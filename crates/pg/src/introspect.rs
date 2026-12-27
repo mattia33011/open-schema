@@ -2,7 +2,7 @@
 //! Project, so a database and a Project that agree end up with the same canonical model.
 //! Extension-owned objects and `pg_*` / `information_schema` are left out.
 
-use crate::connect::{error_text, Conn};
+use crate::connect::{error_text, Link, Reader};
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
@@ -452,7 +452,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
 
 /// The schemas of the database with their number of tables (system schemas and extension members left out):
 /// one small query, so Sync can ask which schemas to read before reading them.
-pub async fn schema_names(c: &mut Conn) -> Result<Vec<(String, u32)>, String> {
+pub async fn schema_names(c: &mut Reader) -> Result<Vec<(String, u32)>, String> {
     let tx = c.read_only().await?;
     let sql = format!("SELECT n.nspname::text, count(c.oid) FILTER (WHERE c.relkind IN ('r', 'p'))::int4 FROM pg_namespace n LEFT JOIN pg_class c ON c.relnamespace = n.oid WHERE {NS} AND {} GROUP BY 1 ORDER BY 1", not_ext("pg_namespace", "n.oid"));
     let out = rows(&tx, &sql).await.map(|r| r.iter().map(|r| (r.get::<_, String>(0), r.get::<_, i32>(1).max(0) as u32)).collect());
@@ -464,7 +464,12 @@ pub async fn schema_names(c: &mut Conn) -> Result<Vec<(String, u32)>, String> {
 /// text parsed with the same parser as the Project. `grants`: also read the GRANTs on tables and
 /// views. `Err` is only for connection and query errors: a statement the parser rejects is left out
 /// and reported in the warnings (Italian, user-facing), together with the objects not read.
-pub async fn introspect(c: &mut Conn, ds: &Datasource, grants: bool) -> Result<(Schema, Vec<String>), String> {
+pub async fn introspect(c: &mut Reader, ds: &Datasource, grants: bool) -> Result<(Schema, Vec<String>), String> {
+    read_schema(c.link(), ds, grants).await
+}
+
+/// [`introspect`] on either connection: Apply reads the database again on the one that writes.
+pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> Result<(Schema, Vec<String>), String> {
     let mut warnings = vec![];
     let tx = c.read_only().await?;
     // As pg_dump: with an empty search path every name the server prints is schema-qualified, like the Project's.

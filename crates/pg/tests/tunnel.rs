@@ -5,9 +5,12 @@
 
 mod common;
 
-use common::Pg;
-use open_schema_core::datasource::SshTunnel;
+use common::{Pg, Setup};
+use open_schema_core::datasource::{Datasources, SshTunnel};
+use open_schema_core::plan::PlanOptions;
+use open_schema_core::project::Project;
 use open_schema_pg::connect::connect;
+use open_schema_pg::flow::{build_plan, by_env, run_apply, run_compare};
 use open_schema_db::secret::{Keyring, Secrets};
 use std::os::unix::fs::PermissionsExt;
 
@@ -67,8 +70,10 @@ async fn tunnel_uses_a_private_socket_and_cleans_up() {
     ds.ssh = Some(SshTunnel { host: "bastion".into(), user: None, port: None });
     let env = |_: &str| None;
     let secrets = Secrets { keyring: &NoKeyring, pgpass: None, env: &env };
-    let conn = connect(&ds, &secrets).await.unwrap();
-    assert_eq!(conn.client.query_one("SELECT 1", &[]).await.unwrap().get::<_, i32>(0), 1);
+    let mut conn = connect(&ds, &secrets).await.unwrap();
+    let tx = conn.read_only().await.unwrap();
+    assert_eq!(tx.query_one("SELECT 1", &[]).await.unwrap().get::<_, i32>(0), 1);
+    tx.rollback().await.unwrap();
     let text = std::fs::read_to_string(&log).unwrap();
     let mut lines = text.lines();
     let args = lines.next().unwrap();
@@ -80,4 +85,21 @@ async fn tunnel_uses_a_private_socket_and_cleans_up() {
     assert!(!args.contains("127.0.0.1:0") && !spec.starts_with("127.0.0.1"), "no TCP port on this side: {args}");
     drop(conn);
     assert!(!path.parent().unwrap().exists(), "socket folder left behind");
+
+    // A whole Apply: the connection that writes has a tunnel of its own, gone at the end.
+    let socket = || std::path::PathBuf::from(std::fs::read_to_string(&log).unwrap().split(' ').skip_while(|a| *a != "-L").nth(1).unwrap().split(':').next().unwrap());
+    let s = Setup::new(&pg, &["dev"], |d| d.ssh = ds.ssh.clone());
+    let project = Project::open(s.root()).unwrap();
+    let target = by_env(&project, &Datasources::load(&s.datasources()).unwrap(), "dev").unwrap();
+    let (mut conn, c) = run_compare(&project, target, &secrets).await.unwrap();
+    let reading = socket();
+    let ids: Vec<String> = c.cmp.changes.iter().map(|x| x.id.clone()).collect();
+    let o = PlanOptions::default();
+    let p = build_plan(&mut conn, &project, &c, &ids, &o).await.unwrap();
+    assert_eq!(socket(), reading);
+    let out = run_apply(&conn, &project, &c, &p, &o, None).await.unwrap();
+    assert!(out.ok && out.warning.is_none(), "{out:?}");
+    let writing = socket();
+    assert!(writing != reading && !writing.parent().unwrap().exists() && reading.exists());
+    assert_ne!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
 }

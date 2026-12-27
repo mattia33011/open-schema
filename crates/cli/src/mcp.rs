@@ -333,7 +333,7 @@ impl Server {
 
     /// Connects to the datasource of an environment, only if it allows agents (`ai_access: true`).
     /// Credentials are read from the keyring, pgpass or environment and never returned.
-    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::connect::Conn, open_schema_pg::flow::Compared), String> {
+    async fn datasource(&self, env: &str) -> Result<(Project, open_schema_pg::connect::Reader, open_schema_pg::flow::Compared), String> {
         let project = Project::open(&self.root)?;
         let vars = |k: &str| std::env::var(k).ok();
         let all = open_schema_core::datasource::Datasources::load(&open_schema_core::datasource::datasources_path(&vars).ok_or(open_schema_core::lang::pick("Cartella di configurazione dell'utente non trovata", "User configuration folder not found"))?)?;
