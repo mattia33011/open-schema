@@ -13,7 +13,7 @@ use open_schema_core::sql::{assemble, parse_file};
 use open_schema_db::secret::{Keyring, Secrets};
 use open_schema_pg::connect::connect;
 use open_schema_pg::introspect::introspect;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn sch(sql: &str) -> Schema {
     assemble(vec![("t.sql".into(), parse_file(sql).unwrap().0)]).0
@@ -851,4 +851,29 @@ fn a_sequence_and_its_owner_come_and_go_together() {
         assert!(apply_twice(&pg, name, &old, &old, new).is_empty(), "{name}");
         assert_eq!(pg.value(name, "SELECT count(*) FROM pg_class WHERE relkind = 'S'"), "0", "{name}");
     }
+}
+
+#[test]
+fn privileges_of_a_view_reach_an_empty_database_too() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE reader; CREATE ROLE writer;").unwrap();
+    let v = "CREATE TABLE public.t (id int); CREATE VIEW public.v AS SELECT id FROM public.t; COMMENT ON VIEW public.v IS 'kept';";
+    let grant = |g: &[(&str, &str)]| g.iter().map(|(p, r)| format!(" GRANT {p} ON TABLE public.v TO {r};")).collect::<String>();
+    let states = [grant(&[]), grant(&[("SELECT", "reader")]), grant(&[("SELECT, INSERT", "reader"), ("SELECT", "writer")]), grant(&[("SELECT", "writer")])];
+    let can = |db: &str| pg.value(db, "SELECT string_agg(has_table_privilege(r, 'public.v', p)::text, ' ' ORDER BY r, p) FROM unnest(ARRAY['reader', 'writer']) r, unnest(ARRAY['INSERT', 'SELECT']) p");
+    for (i, (old, new)) in states.iter().zip(&states[1..]).enumerate() {
+        let (old, new) = (format!("{v}{old}"), format!("{v}{new}"));
+        let name = format!("g{i}");
+        assert!(apply_twice(&pg, &name, &old, &old, &new).is_empty(), "{name}");
+        // The files of both migrations, as Flyway runs them on an empty database.
+        let mut files: BTreeMap<String, String> = baseline(&sch(&old), "202501010000", "x").into_iter().map(|f| (f.name, f.sql)).collect();
+        files.extend(incremental(&sch(&new), &sch(&old), "202601010000", "change", "x", true).unwrap().into_iter().map(|f| (f.name, f.sql)));
+        let empty = format!("{name}_empty");
+        pg.psql("postgres", &format!("CREATE DATABASE {empty}")).unwrap();
+        for (file, sql) in files.iter().filter(|(f, _)| f.starts_with('V')).chain(files.iter().filter(|(f, _)| f.starts_with('R'))) {
+            pg.psql(&empty, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{empty}, {file}: {e}\n{sql}"));
+        }
+        assert_eq!((can(&empty), can(&format!("{name}_migrate"))), (can(&name), can(&name)), "{name}");
+    }
+    assert_eq!(can("g2"), "false false false true");
 }

@@ -17,6 +17,7 @@ use crate::ddl::{full_script, functions_used_by_tables, view_deps};
 use crate::model::*;
 use crate::plan::{commented_view, drop_object, plan, PlanOptions};
 use crate::project::layout::stmt_rank;
+use crate::sql::pg::{literal, quote_qname};
 use crate::sql::write::terminate;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -146,6 +147,7 @@ fn depth(g: &BTreeMap<String, BTreeSet<String>>, n: &str, path: &mut Vec<String>
 fn rank(g: &BTreeMap<String, BTreeSet<String>>, kind: &str, name: &str) -> usize {
     match kind {
         "function" => 0,
+        "grant" => 80,
         "trigger" => 90,
         _ => (10 + depth(g, name, &mut vec![])).min(79),
     }
@@ -214,13 +216,15 @@ fn is_early(o: &Opaque, early: &BTreeSet<String>) -> bool {
     o.kind == "function" && o.name.as_ref().is_some_and(|q| early.contains(&q.name.to_lowercase()))
 }
 
-fn picker(early: &BTreeSet<String>) -> impl Fn(&Opaque) -> bool + '_ {
-    move |o| (o.kind == "function" && !is_early(o, early)) || o.kind == "view" || o.kind == "trigger"
+/// The privileges of a view need it, so they are in a file that runs after it.
+fn picker<'a>(schema: &Schema, early: &'a BTreeSet<String>) -> impl Fn(&Opaque) -> bool + 'a {
+    let views: BTreeSet<QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.clone()).collect();
+    move |o| (o.kind == "function" && !is_early(o, early)) || o.kind == "view" || o.kind == "trigger" || (o.kind == "grant" && o.name.as_ref().is_some_and(|q| views.contains(q)))
 }
 
 /// Every `R__` file of the Schema (the `from` header is empty: compare names, not content).
 pub fn repeatable_files(schema: &Schema) -> Vec<File> {
-    repeatables(schema, "", &picker(&functions_used_by_tables(schema))).0
+    repeatables(schema, "", &picker(schema, &functions_used_by_tables(schema))).0
 }
 
 /// Names among `existing` that are `R__*.sql` files no wanted file has: removed objects and files
@@ -232,11 +236,11 @@ pub fn stale_repeatables(existing_names: &[String], wanted: &[File]) -> Vec<Stri
 /// The whole Schema SQL: `V<ts>__baseline.sql` plus the repeatable files.
 pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Vec<File> {
     let early = functions_used_by_tables(schema);
-    let pick = picker(&early);
+    let pick = picker(schema, &early);
     let mut rest = schema.clone();
-    // Privileges and comments of a view need it: they go in its file.
+    // The comment of a view needs it: it goes in its file.
     let views: BTreeSet<&QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
-    let of_view = |o: &Opaque| if o.kind == "grant" { o.name.clone() } else if o.name.is_none() { commented_view(o) } else { None }.filter(|q| views.contains(q));
+    let of_view = |o: &Opaque| if o.name.is_none() { commented_view(o) } else { None }.filter(|q| views.contains(q));
     rest.opaque.retain(|o| of_view(o).is_none() && (o.name.is_none() || !pick(o)));
     let script: Vec<String> = full_script(&rest).into_iter().map(|s| if s == "SET check_function_bodies = false;" { NO_BODY_CHECK.to_string() } else { s }).collect();
     let sql = format!("{}\n{}\n", header(from), script.join("\n\n"));
@@ -304,17 +308,25 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     }
     let early = functions_used_by_tables(current);
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
-    // Views the versioned file drops, and what goes in the file of a view after it: privileges, and
-    // the comment, which the Project keeps apart from the view.
+    // Views the versioned file drops, and the comment that goes in the file of a view after it: the
+    // Project keeps it apart from the view.
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     let mut again: Vec<(String, String)> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || s.sql != "SET check_function_bodies = false;") {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
         let mut sql = s.sql.clone();
-        // A view exists only after its own file: what needs it goes there.
+        // On an empty database a view exists only after its own file. The file of its privileges has
+        // all of them; one to take away is there only where the view is.
+        if let Some(view) = current.opaque.iter().filter(|o| kind == "grants" && o.kind == "view").filter_map(|o| o.name.as_ref()).find(|q| object_name(q) == name) {
+            changed.insert(("grant".to_string(), name.to_string()));
+            if !s.destructive {
+                continue;
+            }
+            sql = format!("DO $open_schema$ BEGIN\n  IF to_regclass({}) IS NOT NULL THEN\n    {sql}\n  END IF;\nEND $open_schema$;", literal(&quote_qname(view)));
+        }
         let created = dropped.contains(name) || changed.contains(&("view".to_string(), name.to_string()));
-        if created && (kind == "grants" || sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
+        if created && (sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")) {
             again.push((name.to_string(), sql));
             continue;
         }
@@ -369,7 +381,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
         out.push(file(name, from, outside, ""));
     }
     let pick = |o: &Opaque| o.name.as_ref().is_some_and(|q| changed.contains(&(o.kind.clone(), object_name(q))));
-    let collisions = repeatables(current, from, &picker(&early)).1;
+    let collisions = repeatables(current, from, &picker(current, &early)).1;
     if !collisions.is_empty() {
         return Err(collisions);
     }
