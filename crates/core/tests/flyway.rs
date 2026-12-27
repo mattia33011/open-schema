@@ -345,24 +345,26 @@ fn a_view_dropped_for_a_column_type_is_run_again_with_its_privileges_and_comment
         )
     };
     let out = inc(&schema("bigint"), &schema("int"), true).unwrap();
-    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__10_s.v.sql", "R__90_s.v.sql"]);
+    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__10_s.v.sql", "R__80_s.v.sql", "R__90_s.v.sql"]);
     let v = get(&out, "V202601020304__my_change.sql");
     assert!(v.contains("DROP VIEW IF EXISTS s.v;") && !v.contains("GRANT") && !v.contains("COMMENT"), "{v}");
     // The text of the view is the same as before: a line says it has to run again.
     let r = get(&out, "R__10_s.v.sql");
-    assert!(r.contains("-- open-schema: again 202601020304") && r.contains("COMMENT ON VIEW s.v IS 'kept';") && r.contains("GRANT SELECT ON TABLE s.v TO reader;"), "{r}");
+    assert!(r.contains("-- open-schema: again 202601020304") && r.contains("COMMENT ON VIEW s.v IS 'kept';"), "{r}");
+    let r = get(&out, "R__80_s.v.sql");
+    assert!(r.contains("-- open-schema: again 202601020304") && r.contains("GRANT SELECT ON TABLE s.v TO reader;"), "{r}");
     assert!(get(&out, "R__90_s.v.sql").contains("-- open-schema: again 202601020304"));
 }
 
 #[test]
-fn what_a_new_view_needs_goes_in_its_file() {
+fn the_privileges_of_a_new_view_come_after_it() {
     let t = "CREATE TABLE s.t (id int);";
     let new = format!("{t}\nCREATE VIEW s.v AS SELECT id FROM s.t;\nGRANT SELECT ON TABLE s.v TO r;\nGRANT SELECT ON TABLE s.t TO r;");
     let f = inc(&new, t, false).unwrap();
     let v = f.iter().find(|x| x.name.starts_with('V')).unwrap();
     assert!(v.sql.contains("ON TABLE s.t TO r") && !v.sql.contains("s.v"), "{}", v.sql);
-    let view = get(&f, "R__10_s.v.sql");
-    assert!(view.find("CREATE VIEW").unwrap() < view.find("ON TABLE s.v TO r").unwrap(), "{view}");
+    assert_eq!(names(&f), [v.name.as_str(), "R__10_s.v.sql", "R__80_s.v.sql"]);
+    assert!(get(&f, "R__80_s.v.sql").contains("GRANT SELECT ON TABLE s.v TO r"));
 }
 
 #[test]

@@ -205,7 +205,7 @@ that `--from-env` reads the database of that environment.
 
 - **Files.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` for each change. Views, functions and triggers
   are repeatable files, `R__<NN>_<schema>.<name>.sql`, with a rank `NN` that keeps dependency order
-  (functions 00, views 10 and up by depth, triggers 90). Flyway runs repeatable files after the
+  (functions 00, views 10 and up by depth, privileges of views 80, triggers 90). Flyway runs repeatable files after the
   versioned ones.
 - **Outside a transaction.** Steps that cannot run in one (such as `CREATE INDEX CONCURRENTLY`) go to
   their own `V…__<desc>_outside_tx.sql`, with a `.conf` file containing `executeInTransaction=false`.
