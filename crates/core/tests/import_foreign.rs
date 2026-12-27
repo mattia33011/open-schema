@@ -386,3 +386,40 @@ fn more_type_boundaries() {
     let (pg, _) = one("CREATE TABLE t (name varchar(50), KEY (name(10)))", Mysql);
     assert!(pg.contains("CREATE INDEX t_name_idx"), "{pg}");
 }
+
+/// Text that ignored case tells `ABC` from `abc` once in Postgres: the conversion is not exact.
+#[test]
+fn a_collation_that_ignores_case_is_approximated() {
+    use SourceDialect::*;
+    let note = |column: &str, collation: &str| format!("Warning {column}: COLLATE {collation} ignored: it does not tell upper case from lower case, Postgres does");
+    for (sql, d, want) in [
+        ("CREATE TABLE t (c TEXT COLLATE NOCASE UNIQUE)", Sqlite, note("c", "NOCASE")),
+        ("CREATE TABLE t (c TEXT COLLATE \"nocase\")", Sqlite, note("c", "\"nocase\"")),
+        ("CREATE TABLE t (c varchar(9) COLLATE utf8mb4_0900_ai_ci)", Mysql, note("c", "utf8mb4_0900_ai_ci")),
+        ("CREATE TABLE t (c varchar(9) COLLATE uca1400_ai_ci)", Mariadb, note("c", "uca1400_ai_ci")),
+        ("CREATE TABLE t (c nvarchar(9) COLLATE Latin1_General_100_CI_AS_SC)", Mssql, note("c", "Latin1_General_100_CI_AS_SC")),
+        ("ALTER TABLE t ADD COLUMN c varchar(9) COLLATE utf8mb4_general_ci", Mysql, note("c", "utf8mb4_general_ci")),
+    ] {
+        let c = convert(sql, d, "public");
+        assert_eq!(c.statements[0].level, Level::Warning, "{sql}");
+        assert_eq!(one(sql, d).1, [want], "{sql}");
+    }
+    // These tell the two apart, as Postgres does.
+    for (collation, d) in [("BINARY", Sqlite), ("RTRIM", Sqlite), ("utf8mb4_bin", Mysql), ("utf8mb4_0900_as_cs", Mysql), ("Latin1_General_CS_AS", Mssql)] {
+        assert_eq!(one(&format!("CREATE TABLE t (c varchar(9) COLLATE {collation})"), d).1, [format!("Info c: COLLATE {collation} ignored")]);
+    }
+}
+
+#[test]
+fn the_collation_of_a_table_counts_for_its_text_columns() {
+    let warnings = |sql: &str| one(sql, SourceDialect::Mysql).1.into_iter().filter(|n| n.starts_with("Warning") && n.contains("COLLATE")).collect::<Vec<_>>();
+    // `b` has its own collation, `n` and `e` are not text.
+    let columns = "n int, A varchar(9), b varchar(9) COLLATE utf8mb4_bin, d longtext, e enum('CHAR')";
+    for option in ["DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci", "DEFAULT COLLATE utf8mb4_0900_ai_ci", "COLLATE='utf8mb4_0900_ai_ci'"] {
+        let got = warnings(&format!("CREATE TABLE t ({columns}) ENGINE=InnoDB {option}"));
+        assert_eq!(got.len(), 1, "{option}: {got:?}");
+        assert!(got[0].starts_with("Warning a, d: COLLATE ") && got[0].contains("utf8mb4_0900_ai_ci"), "{option}: {got:?}");
+    }
+    assert!(warnings("CREATE TABLE t (n int, d date) COLLATE=utf8mb4_0900_ai_ci").is_empty());
+    assert!(warnings(&format!("CREATE TABLE t ({columns}) COLLATE=utf8mb4_bin")).is_empty());
+}

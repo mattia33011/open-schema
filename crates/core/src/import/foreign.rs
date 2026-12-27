@@ -474,7 +474,25 @@ impl Cx {
         for o in opts {
             match o {
                 SqlOption::Comment(c) => after.push(table_comment(&q, c)),
-                other => ignored.push(other.to_string()),
+                other => {
+                    if let SqlOption::KeyValue { key, value } = other
+                        && key.to_string().to_ascii_uppercase().ends_with("COLLATE")
+                        && ignores_case(&value.to_string())
+                    {
+                        // It counts for the text columns that do not state their own.
+                        let own = |c: &ColumnDef| c.options.iter().any(|o| matches!(o.option, ColumnOption::Collation(_) | ColumnOption::CharacterSet(_)));
+                        let text = |c: &ColumnDef| {
+                            let ty = c.data_type.to_string().to_ascii_uppercase();
+                            let base = ty.split('(').next().unwrap_or_default();
+                            base.contains("CHAR") || base.contains("TEXT")
+                        };
+                        let columns: Vec<String> = ct.columns.iter().filter(|c| text(c) && !own(c)).map(|c| ident(self.style, &c.name)).collect();
+                        if !columns.is_empty() {
+                            out.note(Level::Warning, case_note(&columns.join(", "), &value.to_string()));
+                        }
+                    }
+                    ignored.push(other.to_string());
+                }
             }
         }
         if !ignored.is_empty() {
@@ -546,6 +564,7 @@ impl Cx {
                     }
                 }
                 ColumnOption::CharacterSet(cs) => out.note(Level::Info, crate::tr!("{name}: CHARACTER SET {cs} ignorato (Postgres usa la codifica del database)", "{name}: CHARACTER SET {cs} ignored (Postgres uses the database encoding)")),
+                ColumnOption::Collation(co) if ignores_case(&co.to_string()) => out.note(Level::Warning, case_note(&name, &co.to_string())),
                 ColumnOption::Collation(co) => out.note(Level::Info, crate::tr!("{name}: COLLATE {co} ignorato", "{name}: COLLATE {co} ignored")),
                 ColumnOption::Comment(text) => after.push(format!("COMMENT ON COLUMN {}.{} IS {};", quote_qname(q), quote_ident(&name), literal(text))),
                 ColumnOption::OnUpdate(e) => {
@@ -996,6 +1015,17 @@ impl Cx {
         }
         Ok(out)
     }
+}
+
+/// Whether text in this collation is the same in upper and lower case: `NOCASE` in SQLite, `…_ci` in
+/// MySQL and MariaDB, `…_CI_…` in SQL Server.
+fn ignores_case(collation: &str) -> bool {
+    let name = collation.trim_matches(['\'', '"', '`', '[', ']']).to_ascii_lowercase();
+    name == "nocase" || name.split('_').any(|part| part == "ci")
+}
+
+fn case_note(columns: &str, collation: &str) -> String {
+    crate::tr!("{columns}: COLLATE {collation} ignorato: non distingue maiuscole e minuscole, Postgres sì", "{columns}: COLLATE {collation} ignored: it does not tell upper case from lower case, Postgres does")
 }
 
 fn balanced(s: &str) -> bool {

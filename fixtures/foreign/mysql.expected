@@ -24,6 +24,7 @@ tables: public.after_trigger, public.customer, public.order
   [Warning] prefix length on name ignored: the index uses the whole value
   [Lost] FULLTEXT ft_name does not exist in Postgres
   [Info] CHECK json_valid removed: jsonb is always valid JSON
+  [Warning] name, full_name: COLLATE utf8mb4_0900_ai_ci ignored: it does not tell upper case from lower case, Postgres does
   [Info] table options ignored: ENGINE = InnoDB, AUTO_INCREMENT = 42, DEFAULT CHARSET = utf8mb4, COLLATE = utf8mb4_0900_ai_ci
   [alternative] Update updated_at with a BEFORE UPDATE trigger
 CREATE FUNCTION public.customer_updated_at_touch() RETURNS trigger LANGUAGE plpgsql AS $$
