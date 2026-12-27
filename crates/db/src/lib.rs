@@ -5,4 +5,6 @@ pub mod apply;
 pub mod driver;
 pub mod flow;
 pub mod secret;
+#[cfg(feature = "test-support")]
+pub mod testing;
 pub mod tunnel;

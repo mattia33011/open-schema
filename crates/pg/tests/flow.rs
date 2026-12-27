@@ -1,5 +1,6 @@
 //! The Applica / Sync flow against real Postgres 18 (SPEC §5, milestone 5): dev → test → prod,
-//! conflicts, first contact, guards, impact notes, hostile names and credentials.
+//! conflicts, first contact, impact notes and where passwords come from. What every database has to
+//! do is in `shared.rs`.
 //! Needs Docker; set OPEN_SCHEMA_SKIP_DOCKER=1 to skip where Docker is unavailable.
 
 mod common;
@@ -9,7 +10,7 @@ use open_schema_core::compare::sync::{sync_ops, SyncChoice};
 use open_schema_core::compare::{prepare_db, Part, Side};
 use open_schema_core::datasource::Datasources;
 use open_schema_core::ddl::full_script;
-use open_schema_core::model::{Column, QName, Table};
+use open_schema_core::model::QName;
 use open_schema_core::ops::{ColumnUpdate, Edit, ModelOp};
 use open_schema_core::plan::{Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -224,38 +225,6 @@ async fn first_contact_on_an_existing_database() {
 }
 
 #[tokio::test]
-async fn guards_refuse_before_any_statement() {
-    let Some(pg) = Pg::start(None) else { return };
-    let s = Setup::new(&pg, &["dev", "prod", "test"], |ds| ds.read_only = ds.id == "test");
-    let untouched = |env: &str| assert_eq!(pg.value(env, "SELECT count(*) FROM pg_tables WHERE schemaname IN ('public', 'store')"), "0", "{env} was written");
-    let project = Project::open(s.root()).unwrap();
-    let o = PlanOptions::default();
-
-    let (mut conn, c) = compare(&s, "test").await;
-    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
-    assert!(!p.steps.is_empty());
-    let err = run_apply(&conn, &project, &c, &p, &o, Some("test")).await.unwrap_err();
-    assert!(err.contains("read-only"), "{err}");
-    untouched("test");
-
-    let (mut conn, c) = compare(&s, "prod").await;
-    assert!(c.target.protected);
-    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
-    for confirm in [None, Some("dev"), Some("PROD"), Some("")] {
-        let err = run_apply(&conn, &project, &c, &p, &o, confirm).await.unwrap_err();
-        assert!(err.contains("Protected environment"), "{confirm:?}: {err}");
-    }
-    untouched("prod");
-
-    let (mut conn, c) = compare(&s, "dev").await;
-    let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
-    pg.psql("dev", "CREATE TABLE public.sneaky (id int)").unwrap();
-    let err = run_apply(&conn, &project, &c, &p, &o, Some("dev")).await.unwrap_err();
-    assert!(err.contains("build the plan again"), "{err}");
-    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
-}
-
-#[tokio::test]
 async fn destructive_steps_carry_impact_notes() {
     let Some(pg) = Pg::start(None) else { return };
     let s = Setup::new(&pg, &["dev"], |_| {});
@@ -277,27 +246,6 @@ async fn destructive_steps_carry_impact_notes() {
     assert!(p.steps.iter().filter(|x| x.destructive).all(|x| x.note.is_some()));
     // Planning only reads.
     assert_eq!(pg.value("dev", "SELECT count(*) FROM information_schema.columns WHERE table_name = 'user' AND column_name = 'tags'"), "1");
-}
-
-#[tokio::test]
-async fn hostile_names_stay_data() {
-    let Some(pg) = Pg::start(None) else { return };
-    let s = Setup::new(&pg, &["dev"], |_| {});
-    align(&s, "dev").await;
-    pg.psql("dev", "CREATE TABLE public.victim (id int)").unwrap();
-    let table = "x\"; DROP TABLE victim; --";
-    let column = "c\"; DROP TABLE victim; --";
-    let mut t = Table::new(QName::new("public", table));
-    t.comment = Some("it's'; DROP TABLE victim; --".into());
-    t.columns.push(Column { name: column.into(), data_type: "text".into(), not_null: false, default: Some("'a''; DROP TABLE victim; --'".into()), identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
-    edit(&s, vec![ModelOp::CreateTable { table: t }]);
-    align(&s, "dev").await;
-    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE tablename = 'victim'"), "1");
-    assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE tablename = 'x\"; DROP TABLE victim; --'"), "1");
-    // Only the database-only table is left to see.
-    let (_, c) = compare(&s, "dev").await;
-    let left: Vec<&str> = c.cmp.changes.iter().map(|x| x.id.as_str()).collect();
-    assert_eq!(left, ["table:public.victim"]);
 }
 
 #[cfg(unix)] // a pgpass file others can read is refused only where files have modes
