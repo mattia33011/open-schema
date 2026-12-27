@@ -976,6 +976,13 @@ impl Cx {
         crate::sql::parse_file(&format!("{pg};")).map(|_| pg)
     }
 
+    /// Whether this word is the character set MySQL and MariaDB accept in front of a text.
+    fn is_charset_prefix(&self, w: &sqlparser::tokenizer::Word) -> bool {
+        matches!(self.dialect, SourceDialect::Mysql | SourceDialect::Mariadb)
+            && w.quote_style.is_none()
+            && w.value.strip_prefix('_').map(str::to_ascii_lowercase).is_some_and(|c| CHARSETS.contains(&c.as_str()) || WIDE_CHARSETS.contains(&c.as_str()))
+    }
+
     /// Source text in Postgres terms, token by token. Collations are left out, with a note about
     /// `subject`: Postgres does not have those of other databases.
     fn rewrite_tokens(&self, text: &str, subject: &str, notes: &mut Out) -> Result<String, String> {
@@ -994,6 +1001,15 @@ impl Cx {
                     collation_note(subject, &tokens[j].to_string(), notes);
                     out.truncate(out.trim_end().len());
                     i = j + 1;
+                }
+                // MySQL's `_utf8mb4'x'`: the text alone. Before a hexadecimal value the prefix stays, and
+                // Postgres refuses the expression: without it the value would become a bit string.
+                Token::Word(w) if self.is_charset_prefix(w) && significant(i).is_some_and(|j| matches!(tokens[j], Token::SingleQuotedString(_) | Token::DoubleQuotedString(_))) => {
+                    let j = significant(i).unwrap_or(i);
+                    if WIDE_CHARSETS.contains(&w.value[1..].to_ascii_lowercase().as_str()) {
+                        return Err(format!("{w} {}", tokens[j]));
+                    }
+                    i = j;
                 }
                 Token::Word(w) if w.quote_style.is_some() => out.push_str(&quote_ident(&self.style.apply(&w.value))),
                 Token::Word(w) if call.is_some() => {
@@ -1034,6 +1050,15 @@ impl Cx {
         Ok(out)
     }
 }
+
+/// The character sets of MySQL and MariaDB that write ASCII as it is.
+const CHARSETS: [&str; 37] = [
+    "armscii8", "ascii", "big5", "binary", "cp1250", "cp1251", "cp1256", "cp1257", "cp850", "cp852", "cp866", "cp932", "dec8", "eucjpms", "euckr", "gb18030", "gb2312", "gbk", "geostd8",
+    "greek", "hebrew", "hp8", "keybcs2", "koi8r", "koi8u", "latin1", "latin2", "latin5", "latin7", "macce", "macroman", "sjis", "tis620", "ujis", "utf8", "utf8mb3", "utf8mb4",
+];
+
+/// Those that read the bytes of `'ab'` as other characters.
+const WIDE_CHARSETS: [&str; 5] = ["swe7", "ucs2", "utf16", "utf16le", "utf32"];
 
 /// Whether text in this collation is the same in upper and lower case: `NOCASE` in SQLite, `…_ci` in
 /// MySQL and MariaDB, `…_CI_…` in SQL Server.
