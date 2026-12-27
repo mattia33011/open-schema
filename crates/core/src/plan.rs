@@ -287,13 +287,17 @@ fn text_of(n: &Node) -> Option<&str> {
     }
 }
 
+/// The values of the type, when it is an enum.
+fn labels(stmts: &[&Opaque]) -> Option<Vec<String>> {
+    match created(stmts)? {
+        NodeEnum::CreateEnumStmt(e) => e.vals.iter().map(|n| text_of(n).map(String::from)).collect(),
+        _ => None,
+    }
+}
+
 /// The `ALTER TYPE … ADD VALUE` statements from one enum to another, with the values added; `None`
 /// when they are not both enums, or values are removed or change order.
 fn add_values(q: &QName, old: &[&Opaque], new: &[&Opaque]) -> Option<Vec<(String, String)>> {
-    let labels = |v: &[&Opaque]| match created(v)? {
-        NodeEnum::CreateEnumStmt(e) => e.vals.iter().map(|n| text_of(n).map(String::from)).collect::<Option<Vec<_>>>(),
-        _ => None,
-    };
     let (old, new) = (labels(old)?, labels(new)?);
     let mut rest = new.iter();
     if !old.iter().all(|x| rest.any(|y| y == x)) {
@@ -610,9 +614,10 @@ fn default_uses(sql: &str, q: &QName, value: &str) -> bool {
 }
 
 /// Postgres refuses to use an enum value in the transaction that adds it: the changes that do are
-/// left out, to be applied after it, and so are those that depend on them. Returns the enums with a
-/// value that something waits for.
-fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName, String)], excluded: &mut Vec<(String, String)>) -> BTreeSet<QName> {
+/// left out, to be applied after it, and so are those that depend on them. `values` are the new
+/// ones, `true` for those of an enum left to the user, which the plan does not add. `dropped`
+/// are the objects the plan drops. Returns the enums with a value that something waits for.
+fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName, String, bool)], dropped: &BTreeSet<(String, QName)>, excluded: &mut Vec<(String, String)>) -> BTreeSet<QName> {
     let mut wait: BTreeMap<String, String> = BTreeMap::new();
     let mut enums = BTreeSet::new();
     let steps: Vec<(&String, &str)> = [&ph.early_objects, &ph.drop_parts, &ph.create_tables, &ph.alter_columns, &ph.add_constraints, &ph.indexes, &ph.fks, &ph.late_objects, &ph.drop_columns, &ph.drop_tables, &ph.drop_early_objects, &ph.drop_objects, &ph.props, &ph.outside]
@@ -625,12 +630,16 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
         r.add(sql);
         r
     }).collect();
-    for (q, value) in added {
+    for (q, value, left_out) in values {
         let tables: Vec<&Table> = to.tables.values().filter(|t| t.columns.iter().any(|c| is_of_type(&c.data_type, q))).collect();
         // A column of another type may well hold the same text.
         let others: BTreeSet<String> = tables.iter().flat_map(|t| t.columns.iter().filter(|c| !is_of_type(&c.data_type, q)).map(|c| key(&t.name, Part::Column { name: c.name.clone() }).id())).collect();
         // The relations that show the enum: its tables and the views that read them, at any depth.
         let mut carriers: BTreeSet<QName> = tables.iter().map(|t| t.name.clone()).collect();
+        let name = quote_qname(q);
+        let bare = quote_ident(&q.name);
+        // Partitioned and other tables kept as text too.
+        carriers.extend(to.opaque.iter().filter(|o| o.kind == "table" && (mentions(&o.sql, &name) || (q.schema == "public" && mentions(&o.sql, &bare)))).filter_map(|o| o.name.clone()));
         loop {
             let more: Vec<QName> = to.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref().filter(|n| !carriers.contains(*n) && !relations(&o.sql).is_disjoint(&carriers)).cloned()).collect();
             if more.is_empty() {
@@ -638,7 +647,6 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
             }
             carriers.extend(more);
         }
-        let name = quote_qname(q);
         let text = literal(value);
         for ((item, sql), r) in steps.iter().zip(&refs) {
             // The statements that add the value are not uses of it.
@@ -652,7 +660,12 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
             };
             if uses {
                 enums.insert(q.clone());
-                wait.insert((*item).clone(), crate::tr!("Usa il valore {} appena aggiunto all'enum {}: applicala dopo", "It uses the value {} just added to the enum {}: apply it afterwards", literal(value), object_name(q)));
+                let why = if *left_out {
+                    crate::tr!("Dipende da {}, che va applicata dopo: applicala dopo", "It depends on {}, which has to wait: apply it afterwards", object_name(q))
+                } else {
+                    crate::tr!("Usa il valore {} appena aggiunto all'enum {}: applicala dopo", "It uses the value {} just added to the enum {}: apply it afterwards", literal(value), object_name(q))
+                };
+                wait.insert((*item).clone(), why);
             }
         }
     }
@@ -661,7 +674,16 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
     }
     // Follow the chain until nothing else depends on what waits.
     let made = differing(from, to, true);
-    let gone = taken_away(from, to);
+    let mut gone = taken_away(from, to);
+    // Also what is dropped to be created again: a function with a new signature, a rebuilt view.
+    for (kind, q) in dropped {
+        let thing = match kind.as_str() {
+            "view" => Thing::Relation(q.clone()),
+            "function" => Thing::Function(q.clone()),
+            _ => continue,
+        };
+        gone.insert(key(q, Part::Object { object: kind.clone() }).id(), thing);
+    }
     let old = groups(from);
     loop {
         let mut more: BTreeMap<String, String> = BTreeMap::new();
@@ -692,6 +714,16 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, added: &[(QName,
                 };
                 if used && !wait.contains_key(other) && steps.iter().any(|(i, _)| *i == other) {
                     more.entry(other.clone()).or_insert_with(|| crate::tr!("{} la usa ancora: applicala dopo", "{} still uses it: apply it afterwards", object_name(q)));
+                }
+            }
+        }
+        // A foreign key that stays keeps the table it points at.
+        for (q, t) in &from.tables {
+            for f in &t.foreign_keys {
+                let stays = wait.contains_key(&key(q, Part::ForeignKey { name: f.name.clone() }).id()) || wait.contains_key(&key(q, Part::Table).id());
+                let other = key(&f.ref_table, Part::Table).id();
+                if stays && gone.contains_key(&other) && !wait.contains_key(&other) && steps.iter().any(|(i, _)| **i == other) {
+                    more.entry(other).or_insert_with(|| crate::tr!("{} la usa ancora: applicala dopo", "{} still uses it: apply it afterwards", object_name(q)));
                 }
             }
         }
@@ -1081,7 +1113,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
-    let mut added: Vec<(QName, String)> = vec![];
+    let mut values: Vec<(QName, String, bool)> = vec![];
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
         if kq.0 == "table" && gb.contains_key(kq) {
@@ -1104,14 +1136,17 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
                     manual.insert(kq.clone());
                     continue;
                 }
-            } else if let Some(values) = add_values(&kq.1, stmts, new).filter(|_| !recreate.contains(&kq.1)) {
-                for (sql, value) in values {
+            } else if let Some(statements) = add_values(&kq.1, stmts, new).filter(|_| !recreate.contains(&kq.1)) {
+                for (sql, value) in statements {
                     ph.early_objects.push(st(sql, &k));
-                    added.push((kq.1.clone(), value));
+                    values.push((kq.1.clone(), value, false));
                 }
                 manual.insert(kq.clone());
                 continue;
             } else if type_in_use(&cur, &kq.1, &stale) {
+                if let (Some(old), Some(new)) = (labels(stmts), labels(new)) {
+                    values.extend(new.into_iter().filter(|v| !old.contains(v)).map(|v| (kq.1.clone(), v, true)));
+                }
                 excluded.push((k.id(), crate::tr!("Tipo {}: la modifica richiede di eliminarlo e altri oggetti lo usano, va applicata a mano", "Type {}: the change needs to drop it and other objects use it, apply it by hand", object_name(&kq.1))));
                 manual.insert(kq.clone());
                 continue;
@@ -1175,7 +1210,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, roles: 
         }
     }
 
-    let waited = wait_for_values(&mut ph, &cur, to, &added, &mut excluded);
+    let waited = wait_for_values(&mut ph, &cur, to, &values, &dropped, &mut excluded);
     // A view that waits is not dropped, so it still has its triggers.
     for q in restored.iter().filter(|q| excluded.iter().any(|(i, _)| *i == key(q, Part::Object { object: "view".into() }).id())) {
         let item = Some(key(q, Part::Object { object: "trigger".into() }).id());
