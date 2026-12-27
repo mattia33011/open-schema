@@ -877,3 +877,16 @@ fn privileges_of_a_view_reach_an_empty_database_too() {
     }
     assert_eq!(can("g2"), "false false false true");
 }
+
+#[test]
+fn a_column_goes_from_an_enum_to_another() {
+    let Some(pg) = Pg::start(None) else { return };
+    let types = "CREATE TYPE public.old AS ENUM ('a', 'b'); CREATE SCHEMA x; CREATE TYPE x.\"New one\" AS ENUM ('b', 'a', 'c');";
+    let old = format!("{types} CREATE TABLE public.t (o public.old DEFAULT 'a'::public.old, l public.old[], s public.old);");
+    let new = format!("{types} CREATE TABLE public.t (o x.\"New one\" DEFAULT 'c'::x.\"New one\", l x.\"New one\"[], s text);");
+    assert!(apply_twice_with_data(&pg, "enums", &old, "INSERT INTO public.t VALUES ('b', '{a,b}', 'a');", &old, &new).is_empty());
+    for db in ["enums", "enums_migrate"] {
+        pg.psql(db, "INSERT INTO public.t (s) VALUES ('z');").unwrap();
+        assert_eq!(pg.value(db, "SELECT string_agg(concat(o, l, s), ' ' ORDER BY s) FROM public.t"), "b{a,b}a cz", "{db}");
+    }
+}

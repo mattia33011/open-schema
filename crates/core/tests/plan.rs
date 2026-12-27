@@ -1103,3 +1103,12 @@ fn a_sequence_is_created_before_its_owner_and_not_dropped_after_it() {
     assert_eq!(drop("CREATE TABLE s.t (id int);"), "DROP SEQUENCE IF EXISTS s.q;");
     assert_eq!(drop("CREATE TABLE s.t (id int, x int);"), "DROP SEQUENCE s.q;");
 }
+
+#[test]
+fn from_an_enum_to_another_through_text() {
+    let s = |t: &str| format!("CREATE TYPE s.a AS ENUM ('x');\nCREATE TYPE s.b AS ENUM ('x');\nCREATE TABLE s.t (c {t});");
+    let using = |a: &str, b: &str| mig(&s(a), &s(b)).into_iter().find(|x| x.contains(" USING ")).unwrap();
+    assert!(using("s.a", "s.b").ends_with("USING c::text::s.b;"));
+    assert!(using("s.a[]", "s.b[]").ends_with("USING c::text::s.b[];"));
+    assert!(using("int", "s.b").ends_with("USING c::s.b;"));
+}
