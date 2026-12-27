@@ -19,7 +19,7 @@ use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource
 use crate::model::*;
 use crate::sql::pg::literal;
 use crate::sql::pg::{quote_ident, quote_qname};
-use crate::sql::rewrite::{rename_column_in_expr, rename_in_index};
+use crate::sql::rewrite::{rename_column_in_expr, rename_in_index, rename_in_trigger};
 use crate::sql::write::{column_line, constraint_line, fk_statement, terminate, write_table};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -266,8 +266,24 @@ fn priors(anns: &[Annotation]) -> impl Iterator<Item = &str> {
     anns.iter().filter(|a| a.key() == Some("prior")).map(|a| a.value()).filter(|v| !v.is_empty())
 }
 
-/// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
+/// A rename declared in the Project, as Postgres does it: the table's triggers move with it.
 pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
+    if s.tables.contains_key(from) {
+        for o in s.opaque.iter_mut().filter(|o| o.kind == "trigger") {
+            if let Ok(sql) = rename_in_trigger(&o.sql, from, to) {
+                o.sql = sql;
+            }
+            if o.name.as_ref() == Some(from) {
+                o.name = Some(to.clone());
+            }
+        }
+    }
+    rename_table_only(s, from, to);
+}
+
+/// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
+/// Triggers, kept as text, stay: a rename only guessed leaves their difference to Sync.
+fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
     if let Some(mut t) = s.tables.remove(from) {
         t.name = to.clone();
         for i in &mut t.indexes {
@@ -392,8 +408,8 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     let new: Vec<(QName, String)> = s.d.tables.iter().filter(|(q, _)| new_db(&s, q)).map(|(q, t)| (q.clone(), format!("{}\n{:?}", q.schema, shape(t)))).collect();
     for (from, to) in unique_pairs(&old, &new) {
         let (pt, dt) = (table_text(&s.p.tables[&from], true), table_text(&s.d.tables[&to], true));
-        rename_table_in(&mut s.p, &from, &to);
-        rename_table_in(&mut s.bp, &from, &to);
+        rename_table_only(&mut s.p, &from, &to);
+        rename_table_only(&mut s.bp, &from, &to);
         renames.push((ItemKey::new(to, Part::Table), Rename { from: from.to_string(), proposed: true }, Some(pt), Some(dt)));
     }
     let common: Vec<QName> = s.p.tables.keys().filter(|q| s.d.tables.contains_key(*q)).cloned().collect();

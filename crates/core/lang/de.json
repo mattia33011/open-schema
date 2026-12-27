@@ -311,6 +311,7 @@
  "invalid flyway.dir ({m}): a relative folder inside the Project is needed": "flyway.dir ungültig ({m}): Benötigt wird ein relativer Ordner im Projekt",
  "invalid index": "ungültiger Index",
  "invalid index definition": "ungültige Indexdefinition",
+ "invalid trigger definition": "ungültige Triggerdefinition",
  "invalid index: {definition}": "ungültiger Index: {definition}",
  "invalid table name": "ungültiger Tabellenname",
  "invalid type: {t}": "ungültiger Typ: {t}",

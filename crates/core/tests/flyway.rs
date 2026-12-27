@@ -321,3 +321,35 @@ fn function_body_check_is_transaction_local() {
     let f = inc("CREATE TABLE s.t (id int, b int);", "CREATE TABLE s.t (id int);", false).unwrap();
     assert!(f[0].sql.contains("\nSET LOCAL check_function_bodies = false;\n") && !f[0].sql.contains("\nSET check_function"));
 }
+
+#[test]
+fn triggers_of_a_renamed_table_move_to_its_file() {
+    let t = |name: &str| format!("CREATE TRIGGER a BEFORE INSERT ON s.{name} FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE TRIGGER b BEFORE DELETE ON s.{name} FOR EACH ROW EXECUTE FUNCTION s.f();");
+    let f = "CREATE FUNCTION s.f() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let old = format!("{f}\nCREATE TABLE s.old_t (id int);\n{}", t("old_t"));
+    let out = inc(&format!("{f}\n-- @prior old_t\nCREATE TABLE s.new_t (id int);\n{}", t("new_t")), &old, false).unwrap();
+    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__90_s.new_t.sql"]);
+    // Dropped under the new name, so that the file can create them on a database that has them.
+    let v = get(&out, "V202601020304__my_change.sql");
+    assert!(v.find("RENAME TO new_t;").unwrap() < v.find("DROP TRIGGER IF EXISTS a ON s.new_t;").unwrap() && v.contains("DROP TRIGGER IF EXISTS b ON s.new_t;"), "{v}");
+    let r = get(&out, "R__90_s.new_t.sql");
+    assert!(r.contains("CREATE TRIGGER a ") && r.contains("CREATE TRIGGER b "), "{r}");
+}
+
+#[test]
+fn a_view_dropped_for_a_column_type_is_run_again_with_its_privileges_and_comment() {
+    let schema = |a: &str| {
+        format!(
+            "CREATE TABLE s.t (a {a});\nCREATE VIEW s.v AS SELECT a FROM s.t;\nCOMMENT ON VIEW s.v IS 'kept';\nGRANT SELECT ON TABLE s.v TO reader;\n\
+             CREATE TRIGGER tg INSTEAD OF INSERT ON s.v FOR EACH ROW EXECUTE FUNCTION s.f();"
+        )
+    };
+    let out = inc(&schema("bigint"), &schema("int"), true).unwrap();
+    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__10_s.v.sql", "R__90_s.v.sql"]);
+    let v = get(&out, "V202601020304__my_change.sql");
+    assert!(v.contains("DROP VIEW IF EXISTS s.v;") && !v.contains("GRANT") && !v.contains("COMMENT"), "{v}");
+    // The text of the view is the same as before: a line says it has to run again.
+    let r = get(&out, "R__10_s.v.sql");
+    assert!(r.contains("-- open-schema: again 202601020304") && r.contains("COMMENT ON VIEW s.v IS 'kept';") && r.contains("GRANT SELECT ON TABLE s.v TO reader;"), "{r}");
+    assert!(get(&out, "R__90_s.v.sql").contains("-- open-schema: again 202601020304"));
+}

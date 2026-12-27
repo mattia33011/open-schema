@@ -311,6 +311,7 @@
  "invalid flyway.dir ({m}): a relative folder inside the Project is needed": "flyway.dir ongeldig ({m}): er is een relatieve map binnen het Project nodig",
  "invalid index": "ongeldige index",
  "invalid index definition": "ongeldige indexdefinitie",
+ "invalid trigger definition": "ongeldige triggerdefinitie",
  "invalid index: {definition}": "ongeldige index: {definition}",
  "invalid table name": "ongeldige tabelnaam",
  "invalid type: {t}": "ongeldig type: {t}",

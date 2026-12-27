@@ -5,7 +5,8 @@ mod common;
 
 use common::Pg;
 use open_schema_core::compare::{compare, CompareOptions};
-use open_schema_core::flyway::incremental;
+use open_schema_core::ddl::full_script;
+use open_schema_core::flyway::{baseline, incremental};
 use open_schema_core::model::Schema;
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::sql::{assemble, parse_file};
@@ -94,10 +95,9 @@ fn enum_and_sequence_in_use() {
         assert_eq!(pg.value(db, "SELECT nextval('public.s')"), "4", "{db}");
     }
     // A default with the new value: the value is added now, the default at the next apply.
-    let old = "CREATE TYPE public.mood AS ENUM ('a'); CREATE TABLE public.t (m public.mood);";
-    let new = "CREATE TYPE public.mood AS ENUM ('a', 'c'); CREATE TABLE public.t (m public.mood DEFAULT 'c'::public.m);";
-    let out = apply(&pg, "used", old, new);
-    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+    let e = |values: &str, default: &str| format!("CREATE TYPE public.mood AS ENUM ({values}); CREATE TABLE public.t (m public.mood{default});");
+    let left = apply_twice(&pg, "used", &e("'a'", ""), &e("'a', 'c'", ""), &e("'a', 'c'", " DEFAULT 'c'::public.mood"));
+    assert_eq!(left, ["column:public.t.m"]);
 }
 
 #[test]
@@ -178,10 +178,15 @@ fn flyway(pg: &Pg, name: &str, old: &str, new: &str) {
 /// change, or, when something has to wait, with `values` (the enum change) committed first.
 /// Returns the items the first Apply left out.
 fn apply_twice(pg: &Pg, name: &str, db: &str, values: &str, project: &str) -> Vec<String> {
+    apply_twice_with_data(pg, name, db, "", values, project)
+}
+
+/// As [`apply_twice`], with rows in the two databases.
+fn apply_twice_with_data(pg: &Pg, name: &str, db: &str, data: &str, values: &str, project: &str) -> Vec<String> {
     let migrated = format!("{name}_migrate");
     for d in [name, &migrated] {
         pg.psql("postgres", &format!("CREATE DATABASE {d}")).unwrap();
-        pg.psql(d, db).unwrap();
+        pg.psql(d, &format!("{db}\n{data}")).unwrap();
     }
     let first = apply_all(pg, name, project);
     let second = apply_all(pg, name, project);
@@ -329,4 +334,189 @@ fn what_is_evaluated_at_creation_waits_for_the_new_value() {
         CREATE TABLE public.u (n int DEFAULT public.g(), x public.d);";
     let left = apply_twice(&pg, "made", &e("'a'"), &e("'a', 'c'"), &format!("{} {new}", e("'a', 'c'")));
     assert_eq!(left, ["function:public.g", "table:public.u", "type:public.d"]);
+}
+
+#[test]
+fn renamed_table_with_triggers() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin new.n := new.n + 1; return new; end';";
+    let trigger = |name: &str, table: &str, when: &str| format!("CREATE TRIGGER {name} {when} ON public.{table} FOR EACH ROW EXECUTE FUNCTION public.tg();");
+    let old = format!("{f} CREATE TABLE public.old_t (id int CONSTRAINT t_pk PRIMARY KEY, n int); {} {}", trigger("trg", "old_t", "BEFORE INSERT"), trigger("trg2", "old_t", "BEFORE DELETE"));
+    let new = |when: &str| format!("{f}\n-- @prior old_t\nCREATE TABLE public.new_t (id int CONSTRAINT t_pk PRIMARY KEY, n int); {} {}", trigger("trg", "new_t", when), trigger("trg2", "new_t", "BEFORE DELETE"));
+    // The trigger follows the table: unchanged, it is not a difference.
+    let unchanged = new("BEFORE INSERT");
+    let ds = pg.datasource("d1", "x");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let ids: Vec<String> = compare(&sch(&unchanged), &sch(&old), None, &o).changes.into_iter().map(|c| c.id).collect();
+    assert_eq!(ids, ["table:public.new_t"]);
+    for (name, project) in [("same", unchanged), ("changed", new("BEFORE INSERT OR UPDATE"))] {
+        let left = apply_twice_with_data(&pg, name, &old, "INSERT INTO public.old_t VALUES (1, 1);", "", &project);
+        assert!(left.is_empty(), "{left:?}");
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            pg.psql(&db, "INSERT INTO public.new_t VALUES (2, 1);").unwrap();
+            assert_eq!(pg.value(&db, "SELECT string_agg(n::text, ',' ORDER BY id) FROM public.new_t"), "2,2", "{db}");
+        }
+    }
+}
+
+#[test]
+fn type_of_a_column_read_by_views() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE keeper; CREATE ROLE reader;").unwrap();
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let schema = |a: &str| {
+        format!(
+            "{f}
+             CREATE TABLE public.t (id int PRIMARY KEY, a {a}, b int);
+             CREATE TABLE public.u (a {a});
+             CREATE VIEW public.v AS SELECT id, a FROM public.t;
+             COMMENT ON VIEW public.v IS 'the view';
+             COMMENT ON COLUMN public.v.a IS 'the column';
+             CREATE VIEW public.w AS SELECT id FROM public.v;
+             CREATE MATERIALIZED VIEW public.m AS SELECT a FROM public.t;
+             COMMENT ON MATERIALIZED VIEW public.m IS 'the copy';
+             CREATE INDEX m_a ON public.m (a);
+             CREATE VIEW public.j AS SELECT t.id FROM public.t JOIN public.u USING (a);
+             CREATE VIEW public.other AS SELECT b FROM public.t;
+             CREATE VIEW public.s AS SELECT id, a, b FROM public.t;
+             CREATE VIEW public.r AS SELECT t.*::public.t AS t FROM public.t;
+             CREATE TRIGGER v_tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.tg();
+             GRANT SELECT ON TABLE public.v TO reader;
+             GRANT SELECT ON TABLE public.w TO reader;"
+        )
+    };
+    let db = format!("{} ALTER VIEW public.v OWNER TO keeper; GRANT SELECT ON TABLE public.t TO keeper;", schema("int"));
+    // Widened, and changed to another type altogether.
+    for (name, to) in [("wide", "bigint"), ("text", "text")] {
+        let left = apply_twice_with_data(&pg, name, &db, "INSERT INTO public.t VALUES (1, 2, 3); INSERT INTO public.u VALUES (2); REFRESH MATERIALIZED VIEW public.m;", "", &schema(to));
+        assert!(left.is_empty(), "{left:?}");
+        // A view that reads none of the changed columns is left alone.
+        let plan = incremental(&sch(&schema(to)), &sch(&db), "202601010000", "change", "x", true).unwrap();
+        assert!(!plan[0].sql.contains("public.other"), "{}", plan[0].sql);
+        for db in [name.to_string(), format!("{name}_migrate")] {
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM public.w, public.m, public.j"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT concat_ws(', ', obj_description('public.v'::regclass), col_description('public.v'::regclass, 2), obj_description('public.m'::regclass))"), "the view, the column, the copy", "{db}");
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_indexes WHERE indexname = 'm_a'"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT count(*) FROM pg_trigger WHERE tgname = 'v_tg'"), "1", "{db}");
+            assert_eq!(pg.value(&db, "SELECT has_table_privilege('reader', 'public.v', 'SELECT') AND has_table_privilege('reader', 'public.w', 'SELECT')"), "t", "{db}");
+        }
+        // `migrate` does not know the owner: the Project does not state one.
+        assert_eq!(pg.value(name, "SELECT viewowner FROM pg_views WHERE viewname = 'v'"), "keeper");
+    }
+}
+
+#[test]
+fn views_of_a_column_change_that_waits_are_left_alone() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schema = |values: &str, column: &str| {
+        format!(
+            "CREATE TYPE public.e AS ENUM ({values}); CREATE TABLE public.k (e public.e);
+             CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+             CREATE TABLE public.t (id int PRIMARY KEY, m {column});
+             CREATE VIEW public.v AS SELECT id, m FROM public.t;
+             COMMENT ON VIEW public.v IS 'kept';
+             CREATE TRIGGER v_tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.tg();
+             GRANT SELECT ON TABLE public.v TO PUBLIC;"
+        )
+    };
+    let (db, values) = (schema("'a'", "text"), schema("'a', 'c'", "text"));
+    let left = apply_twice(&pg, "held_view", &db, &values, &schema("'a', 'c'", "public.e DEFAULT 'c'::public.e"));
+    assert_eq!(left, ["column:public.t.m", "view:public.v"]);
+}
+
+#[test]
+fn what_uses_a_column_that_becomes_generated_is_created_again() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schema = |b: &str| {
+        format!(
+            "CREATE TABLE public.r (b int PRIMARY KEY);
+             CREATE TABLE public.t (id int PRIMARY KEY, a int, b int {b}, c int,
+               CONSTRAINT t_bc UNIQUE (b, c), CONSTRAINT t_lt CHECK (b < c), CONSTRAINT t_pos CHECK (b > 0));
+             ALTER TABLE public.t ADD CONSTRAINT t_r FOREIGN KEY (b) REFERENCES public.r (b);
+             COMMENT ON COLUMN public.t.b IS 'twice a';
+             CREATE INDEX t_b_idx ON public.t (b);
+             CREATE INDEX t_cb_idx ON public.t (c, b);
+             CREATE INDEX t_expr_idx ON public.t ((b + 1));
+             CREATE INDEX t_part_idx ON public.t (a) WHERE (b > 0);
+             CREATE UNIQUE INDEX t_u ON public.t (b);
+             CREATE TABLE public.one (x int PRIMARY KEY, b int, CONSTRAINT one_t FOREIGN KEY (b) REFERENCES public.t (b));
+             CREATE TABLE public.two (b int, c int, CONSTRAINT two_t FOREIGN KEY (b, c) REFERENCES public.t (b, c));
+             CREATE VIEW public.v AS SELECT b FROM public.t;"
+        )
+    };
+    let data = "INSERT INTO public.r VALUES (2), (4); INSERT INTO public.t VALUES (1, 1, 2, 3), (2, 2, 4, 5);
+                INSERT INTO public.one VALUES (1, 2); INSERT INTO public.two VALUES (4, 5);";
+    let left = apply_twice_with_data(&pg, "gen", &schema(""), data, "", &schema("GENERATED ALWAYS AS (a * 2) STORED"));
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["gen", "gen_migrate"] {
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_indexes WHERE indexname LIKE 't\\_%'"), "7", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_constraint WHERE conname IN ('t_bc', 't_lt', 't_pos', 't_r', 'one_t', 'two_t') AND convalidated"), "6", "{db}");
+        assert_eq!(pg.value(db, "SELECT col_description('public.t'::regclass, attnum) FROM pg_attribute WHERE attrelid = 'public.t'::regclass AND attname = 'b'"), "twice a", "{db}");
+        assert_eq!(pg.value(db, "SELECT string_agg(b::text, ',' ORDER BY b) FROM public.v"), "2,4", "{db}");
+    }
+}
+
+#[test]
+fn stored_to_virtual_keeps_the_checks_and_a_waiting_column_keeps_its_index() {
+    let Some(pg) = Pg::start(None) else { return };
+    let t = |kind: &str| format!("CREATE TABLE public.t (a int, c int, b int GENERATED ALWAYS AS (a * 2) {kind}, CONSTRAINT t_bc CHECK (b <> c));");
+    let left = apply_twice_with_data(&pg, "virtual", &t("STORED"), "INSERT INTO public.t (a, c) VALUES (1, 1);", "", &t("VIRTUAL"));
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["virtual", "virtual_migrate"] {
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_constraint WHERE conname = 't_bc'"), "1", "{db}");
+    }
+    let schema = |values: &str, b: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m); CREATE TABLE public.t (m public.m, b boolean {b}); CREATE INDEX t_b ON public.t (b);");
+    let new = schema("'a', 'c'", "GENERATED ALWAYS AS (m = 'c'::public.m) STORED");
+    let left = apply_twice(&pg, "waits", &schema("'a'", ""), &schema("'a', 'c'", ""), &new);
+    assert_eq!(left, ["column:public.t.b"]);
+    assert_eq!(pg.value("waits", "SELECT count(*) FROM pg_indexes WHERE indexname = 't_b'"), "1");
+}
+
+#[test]
+fn a_self_reference_to_a_unique_index_creates_on_an_empty_database() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.t (id int PRIMARY KEY, code text, parent text);
+               CREATE UNIQUE INDEX t_code ON public.t (code);
+               ALTER TABLE public.t ADD CONSTRAINT t_p FOREIGN KEY (parent) REFERENCES public.t (code);
+               CREATE TABLE public.c (id int PRIMARY KEY, code text, CONSTRAINT c_t FOREIGN KEY (code) REFERENCES public.t (code));";
+    let schema = sch(sql);
+    let files = baseline(&schema, "202601010000", "x");
+    let migrated: Vec<String> = files.into_iter().map(|f| f.sql).collect();
+    for (name, script) in [("script", full_script(&schema).join("\n")), ("baseline", format!("BEGIN;\n{}\nCOMMIT;", migrated.join("\n")))] {
+        pg.psql("postgres", &format!("CREATE DATABASE {name}")).unwrap();
+        pg.psql(name, &script).unwrap_or_else(|e| panic!("{name}: {e}\n{script}"));
+        let ds = pg.datasource("d1", name);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let changes = compare(&schema, &read(&pg, name), None, &o).changes;
+        assert!(changes.is_empty(), "{name}: {:?}", changes.iter().map(|c| &c.id).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn rename_retype_and_generated_column_together() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE viewer;").unwrap();
+    let f = "CREATE FUNCTION public.tg() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';";
+    let schema = |table: &str, a: &str, b: &str| {
+        format!(
+            "CREATE TABLE public.{table} (id int CONSTRAINT k PRIMARY KEY, a {a}, b int {b}, code text, parent text);
+             CREATE INDEX x_b ON public.{table} (b, a);
+             CREATE UNIQUE INDEX x_code ON public.{table} (code);
+             ALTER TABLE public.{table} ADD CONSTRAINT x_parent FOREIGN KEY (parent) REFERENCES public.{table} (code);
+             CREATE TRIGGER trg BEFORE INSERT ON public.{table} FOR EACH ROW EXECUTE FUNCTION public.tg();
+             CREATE VIEW public.v AS SELECT a, b FROM public.{table};
+             GRANT SELECT ON TABLE public.v TO viewer;"
+        )
+    };
+    let db = format!("{f} {}", schema("old_t", "int", ""));
+    let new = format!("{f}\n-- @prior old_t\n{}", schema("new_t", "bigint", "GENERATED ALWAYS AS (a * 2) STORED"));
+    let data = "INSERT INTO public.old_t VALUES (1, 1, 7, 'x', NULL), (2, 2, 9, 'y', 'x');";
+    let left = apply_twice_with_data(&pg, "mixed", &db, data, "", &new);
+    assert!(left.is_empty(), "{left:?}");
+    for db in ["mixed", "mixed_migrate"] {
+        assert_eq!(pg.value(db, "SELECT string_agg(a || ':' || b, ',' ORDER BY a) FROM public.v"), "1:2,2:4", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_indexes WHERE indexname IN ('x_b', 'x_code')"), "2", "{db}");
+        assert_eq!(pg.value(db, "SELECT count(*) FROM pg_trigger WHERE tgname = 'trg' AND tgrelid = 'public.new_t'::regclass"), "1", "{db}");
+        assert_eq!(pg.value(db, "SELECT has_table_privilege('viewer', 'public.v', 'SELECT')"), "t", "{db}");
+    }
 }

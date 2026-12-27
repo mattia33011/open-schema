@@ -987,3 +987,75 @@ fn an_enum_nothing_uses_is_created_again_when_a_change_would_wait() {
     assert_eq!(steps_sql(&steps), ["ALTER TYPE public.m ADD VALUE 'c';"]);
     assert_eq!(ex.len(), 1, "{ex:?}");
 }
+
+#[test]
+fn a_trigger_of_a_table_whose_rename_is_not_chosen_is_left_out() {
+    let t = |name: &str, when: &str| format!("CREATE TRIGGER trg {when} ON public.{name} FOR EACH ROW EXECUTE FUNCTION public.f();");
+    let db = sch(&format!("CREATE TABLE public.old_t (id int); {}", t("old_t", "BEFORE INSERT")));
+    let project = sch(&format!("-- @prior old_t\nCREATE TABLE public.new_t (id int); {}", t("new_t", "BEFORE UPDATE")));
+    let ds = ds("");
+    let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&project, &db, None, &co);
+    let out = plan(&project, &db, &cmp, &["trigger:public.new_t".to_string()], &PlanOptions::default(), &co);
+    assert!(out.steps.is_empty(), "{:?}", out.steps);
+    assert_eq!(out.excluded.len(), 1, "{:?}", out.excluded);
+}
+
+#[test]
+fn what_uses_a_column_created_again_is_dropped_and_added() {
+    let t = |b: &str| {
+        format!(
+            "CREATE TABLE public.t (id int PRIMARY KEY, a int, b int {b}, CONSTRAINT t_u UNIQUE (b), CONSTRAINT t_c CHECK (b > 0), CONSTRAINT t_a CHECK (a > 0));
+             CREATE INDEX t_b ON public.t (b);
+             CREATE TABLE public.o (b int, CONSTRAINT o_t FOREIGN KEY (b) REFERENCES public.t (b));"
+        )
+    };
+    let v = mig(&t(""), &t("GENERATED ALWAYS AS (a * 2) STORED"));
+    for (before, after) in [("DROP CONSTRAINT o_t", "ADD CONSTRAINT o_t"), ("DROP CONSTRAINT t_u", "ADD CONSTRAINT t_u"), ("DROP CONSTRAINT t_c", "ADD CONSTRAINT t_c"), ("DROP INDEX public.t_b", "CREATE INDEX t_b")] {
+        let at = |x: &str| v.iter().position(|s| s.contains(x)).unwrap_or_else(|| panic!("{x} not in {v:#?}"));
+        assert!(at(before) < at("DROP COLUMN b") && at("ADD COLUMN b") < at(after), "{v:#?}");
+    }
+    assert!(!v.iter().any(|s| s.contains("t_a")), "a check over another column stays: {v:#?}");
+}
+
+#[test]
+fn a_view_comment_follows_its_view_and_a_foreign_key_follows_its_unique_index() {
+    let t = |a: &str, b: &str| {
+        format!(
+            "CREATE TABLE public.t (a {a}, b int {b}); CREATE UNIQUE INDEX t_b ON public.t (b);
+             CREATE TABLE public.o (b int, CONSTRAINT o_t FOREIGN KEY (b) REFERENCES public.t (b));
+             CREATE VIEW public.v AS SELECT a FROM public.t; COMMENT ON VIEW v IS 'kept';
+             COMMENT ON FUNCTION public.f() IS 'not a view';"
+        )
+    };
+    let v = mig(&t("int", ""), &t("bigint", "GENERATED ALWAYS AS (a * 2) STORED"));
+    assert!(pos(&v, "ALTER TABLE public.o DROP CONSTRAINT o_t") < pos(&v, "DROP INDEX public.t_b"), "{v:#?}");
+    assert!(pos(&v, "CREATE UNIQUE INDEX t_b") < pos(&v, "ALTER TABLE public.o ADD CONSTRAINT o_t"), "{v:#?}");
+    assert!(pos(&v, "CREATE VIEW public.v") < pos(&v, "COMMENT ON VIEW v"), "{v:#?}");
+    assert!(!v.iter().any(|s| s.contains("ON FUNCTION")), "{v:#?}");
+}
+
+#[test]
+fn a_view_that_waits_keeps_its_trigger() {
+    let t = |values: &str, m: &str| {
+        format!(
+            "CREATE TYPE public.e AS ENUM ({values}); CREATE TABLE public.k (e public.e); CREATE TABLE public.t (m {m});
+             CREATE VIEW public.v AS SELECT m FROM public.t;
+             CREATE TRIGGER tg INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.f();"
+        )
+    };
+    let (steps, excluded) = mig_full(&t("'a'", "text"), &t("'a', 'c'", "public.e DEFAULT 'c'::public.e"), &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE public.e ADD VALUE 'c';"], "{excluded:?}");
+}
+
+#[test]
+fn a_parameter_default_and_a_domain_with_a_new_enum_value_wait() {
+    let e = |values: &str| format!("CREATE TYPE public.m AS ENUM ({values}); CREATE TABLE public.k (m public.m);");
+    let new = "CREATE FUNCTION public.g(x public.m DEFAULT 'c'::public.m) RETURNS int LANGUAGE sql AS 'select 1';
+        CREATE DOMAIN public.d AS public.m DEFAULT 'c'::public.m;
+        CREATE TABLE public.u (n int DEFAULT public.g(), x public.d);";
+    let (steps, excluded) = mig_full(&e("'a'"), &format!("{} {new}", e("'a', 'c'")), &Renames::default(), &PlanOptions::default());
+    assert_eq!(steps_sql(&steps), ["ALTER TYPE public.m ADD VALUE 'c';"]);
+    let items: Vec<&str> = excluded.iter().map(|(item, _)| item.as_str()).collect();
+    assert_eq!(items, ["function:public.g", "table:public.u", "type:public.d"]);
+}
