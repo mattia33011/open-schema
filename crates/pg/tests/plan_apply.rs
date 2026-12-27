@@ -962,3 +962,26 @@ fn views_the_database_writes_again_are_marked_as_maybe_the_same() {
     assert_eq!(changes.len(), 6, "{changes:#?}");
     assert!(changes.iter().all(|c| c.maybe_same), "{changes:#?}");
 }
+
+#[test]
+fn what_postgres_writes_in_its_own_words_compares_as_unchanged() {
+    let schema = "CREATE TABLE public.p (a int, b int, PRIMARY KEY (a, b));
+        CREATE TABLE public.x (a int CHECK (a IN (1, 2)), b text CHECK (b LIKE 'x%'), c int CHECK (c BETWEEN 1 AND 3), d text CHECK (d <> ''),
+            e numeric(10,2) CHECK (e >= 0 AND e < 9.5 OR e IS NULL), f varchar(5) CHECK (f IN ('a', 'b')), g date CHECK (g > '2020-01-01'),
+            h int CHECK (h NOT IN (-1, 5)), i char(2) CHECK (i = 'ab'), j text[][], k int[3], l bigint CHECK (l > -1), m double precision CHECK (m > 0),
+            n varchar(9) CHECK (n <> 'q' AND n NOT LIKE 'z%'), o timestamptz CHECK (o < '2030-01-01 00:00:00+00'), p int CHECK (p NOT BETWEEN 1 AND 3), q int CHECK (q IN (7)),
+            FOREIGN KEY (a, c) REFERENCES public.p MATCH FULL ON DELETE CASCADE);
+        CREATE INDEX i1 ON public.x (a) WHERE b = 'q';
+        CREATE INDEX i2 ON public.x (lower(b), (coalesce(d, 'none'))) WHERE a IN (1, 2) AND f = 'a';
+        CREATE DOMAIN public.dm AS text CHECK (VALUE ~ '^x');
+        CREATE FUNCTION public.f(a int, b text DEFAULT 'x', c date DEFAULT '2020-01-01') RETURNS int LANGUAGE sql AS $$ SELECT a $$;
+        CREATE PROCEDURE public.pr(a int) LANGUAGE sql AS $$ SELECT 1 $$;";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", &format!("CREATE DATABASE words;\n\\c words\n{schema}")).unwrap();
+        let ds = pg.datasource("d1", "words");
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let changes = compare(&sch(schema), &read(&pg, "words"), None, &o).changes;
+        assert!(changes.is_empty(), "{major}: {:#?}", changes.iter().map(|c| (&c.project, &c.db)).collect::<Vec<_>>());
+    }
+}

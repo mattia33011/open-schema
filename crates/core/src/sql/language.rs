@@ -124,8 +124,9 @@ pub trait Language: Sync {
     fn rewrites_views(&self) -> bool;
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
-    /// The default of a column as compared: what the database adds when it gives it back does not count.
-    fn comparable_default(&self, c: &Column) -> Option<String>;
+    /// The table with the texts of its parts as compared: what the database writes in its own words when
+    /// it gives them back does not count. Such a text is a key, not to be shown or run.
+    fn comparable_table(&self, t: &Table) -> Table;
     /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
