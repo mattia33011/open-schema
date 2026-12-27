@@ -1140,3 +1140,29 @@ fn another_expression_creates_the_column_again_before_17() {
         assert!(!find(&s, "ALTER TABLE public.t DROP COLUMN b").destructive);
     }
 }
+
+#[test]
+fn a_column_a_policy_uses_waits() {
+    let d = ds("");
+    let o = opts(&d);
+    let run = |project: &str, db: &str| {
+        let (p, db) = (sch(project), sch(db));
+        let cmp = compare(&p, &db, None, &o);
+        let made = plan(&p, &db, &cmp, &all_ids(&cmp), &PlanOptions::default(), &o, Some("18.1")).unwrap();
+        (made.steps.into_iter().map(|s| s.sql).filter(|s| !s.starts_with("SET ")).collect::<Vec<_>>(), made.excluded)
+    };
+    let policy = "CREATE POLICY own ON s.t USING (a > 1);\nCREATE POLICY again ON s.t USING (a > 2);";
+    let why = |id: &str| vec![(id.to_string(), "The policy own uses the column: drop it, apply the change and create it again by hand".to_string())];
+
+    // Its type, and the column itself: said once, whatever the number of policies.
+    assert_eq!(run("CREATE TABLE s.t (a bigint, b bigint);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}")), (vec!["ALTER TABLE s.t ALTER COLUMN b TYPE bigint USING b::bigint;".to_string()], why("column:s.t.a")));
+    assert_eq!(run("CREATE TABLE s.t (b int);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}")), (vec![], why("column:s.t.a")));
+    // A rename is fine for PostgreSQL: only the type waits.
+    let renamed = "-- @prior t\nCREATE TABLE s.t2 (\n  -- @prior a\n  a2 bigint\n);";
+    let (steps, left) = run(renamed, &format!("CREATE TABLE s.t (a int);\n{policy}"));
+    assert_eq!(left, why("column:s.t2.a2"));
+    assert_eq!(steps, ["ALTER TABLE s.t RENAME TO t2;", "ALTER TABLE s.t2 RENAME COLUMN a TO a2;"]);
+    // A policy that does not use what changes holds nothing.
+    let (steps, left) = run("CREATE TABLE s.t (a int DEFAULT 1, b bigint);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}"));
+    assert!(left.is_empty() && steps.len() == 2, "{steps:?} {left:?}");
+}
