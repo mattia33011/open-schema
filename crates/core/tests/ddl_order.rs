@@ -33,7 +33,7 @@ fn script() -> Vec<String> {
         opaque("schema", Some(("a", "a")), "CREATE SCHEMA a"),
         opaque("extension", Some(("public", "e")), "CREATE EXTENSION e"),
     ];
-    full_script(&schema)
+    full_script(&schema).unwrap()
 }
 
 #[test]
@@ -68,7 +68,7 @@ fn a_self_reference_comes_after_the_unique_index_it_needs() {
                CREATE TABLE public.u (id int PRIMARY KEY, boss int REFERENCES public.u (id));
                CREATE INDEX u_boss ON public.u (boss);";
     let (stmts, _) = parse_file(sql).unwrap();
-    let s = full_script(&assemble(vec![("t.sql".into(), stmts)]).0);
+    let s = full_script(&assemble(vec![("t.sql".into(), stmts)]).0).unwrap();
     let at = |needle: &str| s.iter().position(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} not in {s:#?}"));
     assert!(at("CREATE UNIQUE INDEX t_code") < at("CONSTRAINT t_p\n"), "{s:#?}");
     // A self-reference to the primary key needs no index: it stays right after its table.

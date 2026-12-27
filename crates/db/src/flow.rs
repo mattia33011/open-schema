@@ -198,7 +198,7 @@ pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Resu
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
 pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
-    let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?);
+    let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?, Some(&c.version))?;
     apply::impacts(&mut *conn.reader, &mut p).await?;
     Ok(p)
 }

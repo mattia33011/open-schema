@@ -155,7 +155,7 @@ fn diff(pg: &Pg, a: &str, b: &str) -> Vec<String> {
 
 fn reference(pg: &Pg, db: &str, root: &Path) {
     pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
-    pg.psql(db, &full_script(&Project::open(root).unwrap().schema).join("\n\n")).unwrap_or_else(|e| panic!("{db}: {e}"));
+    pg.psql(db, &full_script(&Project::open(root).unwrap().schema).unwrap().join("\n\n")).unwrap_or_else(|e| panic!("{db}: {e}"));
 }
 
 fn files(root: &Path) -> Vec<String> {
@@ -212,7 +212,7 @@ fn flyway_fresh_upgrade_and_from_env() {
     // database as read (as after an import), so the comparison has no first-contact noise.
     let live = Setup::new(&pg, &["dev"], |_| {});
     let (root3, home3) = (live.root(), live.config.path());
-    pg.psql("dev", &full_script(&Project::open(project_a.path()).unwrap().schema).join("\n\n")).unwrap();
+    pg.psql("dev", &full_script(&Project::open(project_a.path()).unwrap().schema).unwrap().join("\n\n")).unwrap();
     fs::remove_dir_all(root3.join("schema")).unwrap();
     let mut p = Project::open(root3).unwrap();
     p.schema = read(&pg, "dev");

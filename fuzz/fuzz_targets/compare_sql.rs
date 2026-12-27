@@ -32,7 +32,7 @@ fuzz_target!(|data: &[u8]| {
     let base = Baseline { project: d.clone(), db: d.clone() };
     let _ = compare(&p, &d, Some(&base), &o).unwrap();
     let all: Vec<String> = c.changes.iter().map(|x| x.id.clone()).collect();
-    for s in plan(&p, &d, &c, &all, &PlanOptions::default(), &o).steps {
+    for s in plan(&p, &d, &c, &all, &PlanOptions::default(), &o, None).unwrap().steps {
         assert!(pg_query::parse(&s.sql, 0).is_ok(), "invalid statement: {}", s.sql);
     }
 });

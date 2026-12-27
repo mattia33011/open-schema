@@ -43,7 +43,7 @@ fn private_models_import_cleanly() {
         }
         eprintln!("  lint: {by:?}");
         if std::env::var("OPEN_SCHEMA_APPLY").is_ok() {
-            apply(&f.display().to_string(), &open_schema_core::ddl::full_script(&p.schema).join("\n\n"));
+            apply(&f.display().to_string(), &open_schema_core::ddl::full_script(&p.schema).unwrap().join("\n\n"));
         }
         if let Ok(keep) = std::env::var("OPEN_SCHEMA_KEEP") {
             let _ = std::fs::remove_dir_all(&keep);

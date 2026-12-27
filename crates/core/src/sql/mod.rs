@@ -2,13 +2,16 @@
 
 pub mod assemble;
 pub(crate) mod facts;
+mod flyway;
 mod grant;
 pub mod language;
 pub mod pg;
+pub mod plan;
 pub mod postgres;
 pub mod read;
 pub mod rewrite;
 pub(crate) mod same;
+mod script;
 pub mod write;
 
 pub use assemble::assemble;

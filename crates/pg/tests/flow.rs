@@ -214,7 +214,7 @@ async fn first_contact_on_an_existing_database() {
     let Some(pg) = Pg::start(None) else { return };
     let s = Setup::new(&pg, &["dev"], |_| {});
     let project = Project::open(s.root()).unwrap();
-    pg.psql("dev", &full_script(&project.schema).join("\n\n")).unwrap();
+    pg.psql("dev", &full_script(&project.schema).unwrap().join("\n\n")).unwrap();
     let (_, c) = compare(&s, "dev").await;
     assert!(c.cmp.first);
     assert!(c.cmp.changes.iter().all(|x| x.side == Side::TwoWay));

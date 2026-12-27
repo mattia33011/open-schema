@@ -2,8 +2,9 @@
 
 use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{facts, grant, pg, rewrite, same, write};
+use super::{facts, flyway, grant, pg, plan, rewrite, same, script, write};
 use crate::model::*;
+use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -161,5 +162,49 @@ impl Language for Postgres {
 
     fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
         rewrite::rename_tables_in(sql, renamed)
+    }
+    fn full_script(&self, schema: &Schema) -> Vec<String> {
+        script::full_script(schema)
+    }
+
+    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, _version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
+        let (steps, excluded) = plan::migrate(from, to, renames, o, roles);
+        Plan { steps, excluded }
+    }
+
+    fn view_deps(&self, sql: &str) -> BTreeSet<String> {
+        script::view_deps(sql)
+    }
+
+    fn commented_view(&self, o: &Opaque) -> Option<QName> {
+        plan::commented_view(o)
+    }
+
+    fn is_view_comment(&self, sql: &str) -> bool {
+        sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")
+    }
+
+    fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {
+        plan::drop_object(kind, name, stmts)
+    }
+
+    fn if_exists(&self, drop: &str) -> String {
+        flyway::if_exists(drop)
+    }
+
+    fn if_view_exists(&self, view: &QName, sql: &str) -> String {
+        flyway::if_view_exists(view, sql)
+    }
+
+    fn no_body_check(&self) -> &'static str {
+        flyway::NO_BODY_CHECK_LOCAL
+    }
+
+    fn local_setting(&self, sql: &str) -> Option<&'static str> {
+        flyway::local_setting(sql)
+    }
+
+    fn outside_conflict(&self, tx: &[String], outside: &[String]) -> Option<String> {
+        flyway::outside_conflict(tx, outside)
     }
 }

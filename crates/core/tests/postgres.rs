@@ -56,7 +56,7 @@ fn apply_fixture(name: &str) -> Option<(Pg, Project)> {
     let errors: Vec<_> = project.issues.iter().filter(|i| i.severity == open_schema_core::model::Severity::Error).collect();
     assert!(errors.is_empty(), "{errors:?}");
     let pg = Pg::start()?;
-    let script = full_script(&project.schema).join("\n\n");
+    let script = full_script(&project.schema).unwrap().join("\n\n");
     if let Err(e) = pg.psql(&script) {
         panic!("{name}: {e}\n--- script ---\n{script}");
     }
@@ -120,7 +120,7 @@ fn hostile_names_and_comments_cannot_inject_sql() {
     schema.tables.insert(victim.name.clone(), victim);
 
     let Some(pg) = Pg::start() else { return };
-    pg.psql(&full_script(&schema).join("\n")).unwrap();
+    pg.psql(&full_script(&schema).unwrap().join("\n")).unwrap();
     let names = pg.psql("SELECT schemaname || '|' || tablename FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') ORDER BY 1").unwrap();
     assert_eq!(names.lines().collect::<Vec<_>>(), ["public|victim", &format!("we\"ird|{evil}")]);
     let comment = pg.psql(r#"SELECT obj_description('"we""ird"."x""; DROP TABLE victim; --"'::regclass)"#).unwrap();
@@ -141,7 +141,7 @@ fn opaque_tables_follow_what_they_reference() {
     let (schema, issues) = open_schema_core::sql::assemble(vec![("t.sql".into(), stmts)]);
     assert!(issues.is_empty(), "{issues:?}");
     let Some(pg) = Pg::start() else { return };
-    let script = full_script(&schema).join("\n");
+    let script = full_script(&schema).unwrap().join("\n");
     pg.psql(&script).unwrap_or_else(|e| panic!("{e}\n{script}"));
 }
 
@@ -150,7 +150,7 @@ fn character_types_keep_their_length() {
     let (stmts, _) = open_schema_core::sql::parse_file("CREATE TABLE t (a bpchar, b pg_catalog.bpchar, c char, d character(3), e bpchar[]);").unwrap();
     let (schema, _) = open_schema_core::sql::assemble(vec![("t.sql".into(), stmts)]);
     let Some(pg) = Pg::start() else { return };
-    pg.psql(&full_script(&schema).join("\n")).unwrap();
+    pg.psql(&full_script(&schema).unwrap().join("\n")).unwrap();
     let types = pg.psql("SELECT string_agg(format_type(atttypid, atttypmod), ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 't'::regclass AND attnum > 0").unwrap();
     assert_eq!(types.trim(), "bpchar,bpchar,character(1),character(3),bpchar[]");
 }
@@ -162,7 +162,7 @@ fn imported_dbs_fixture_applies() {
     open_schema_core::import::dbs::import_dbs(&xml, dir.path()).unwrap();
     let project = Project::open(dir.path()).unwrap();
     let Some(pg) = Pg::start() else { return };
-    let script = full_script(&project.schema).join("\n");
+    let script = full_script(&project.schema).unwrap().join("\n");
     pg.psql(&format!("CREATE ROLE shop_owner;\n{script}")).unwrap_or_else(|e| panic!("{e}\n{script}"));
     let n = pg.psql("SELECT count(*) FROM pg_indexes WHERE schemaname = 'store'").unwrap();
     assert_eq!(n.trim(), "7"); // 2 PK, 1 UNIQUE, 3 indexes, 1 EXCLUDE
@@ -220,7 +220,7 @@ CREATE VIEW active_users AS SELECT users.id FROM users;";
     let p = plan(&s.project.schema, &sql.join("\n"), &Default::default(), None).unwrap();
     s.apply(p.ops, None).unwrap();
     let Some(pg) = Pg::start() else { return };
-    let script = full_script(&s.project.schema).join("\n");
+    let script = full_script(&s.project.schema).unwrap().join("\n");
     pg.psql(&script).unwrap_or_else(|e| panic!("{e}\n{script}"));
     pg.psql("INSERT INTO users (id) VALUES (1); UPDATE users SET name = 'x'; INSERT INTO users_imported (id) VALUES (1); UPDATE users_imported SET email = 'e';").unwrap();
 }
