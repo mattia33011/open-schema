@@ -15,7 +15,7 @@ pub enum Part {
     Constraint { name: String },
     ForeignKey { name: String },
     Index { name: String },
-    /// Table comment and owner.
+    /// Table comment, owner and native options.
     Props,
     Grants,
     /// Statements kept as text, grouped by kind (`view`, `function`, `trigger`, `type`, …).

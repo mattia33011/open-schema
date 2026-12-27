@@ -74,7 +74,7 @@ fn accept_all_leaves_nothing_marked() {
     let state = |t: &str| {
         let (stmts, _) = parse_file(t).unwrap();
         let (s, _) = assemble(vec![("f.sql".into(), stmts)]);
-        State { tables: s.tables, opaque: s.opaque, diagrams: Default::default() }
+        State { dialect: Default::default(), tables: s.tables, opaque: s.opaque, diagrams: Default::default() }
     };
     for text in [
         r#"-- @ai mcp:x 2026-01-01T00:00:00Z

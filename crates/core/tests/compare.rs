@@ -572,9 +572,9 @@ fn get_and_set_part_for_every_part() {
     assert_eq!(c.tables[&q("s", "t")].constraints.len(), 2);
     assert_eq!(c.tables[&q("s", "t")].indexes.len(), 1);
     // Props.
-    assert_eq!(get_part(&s, &k(Part::Props)), Some(PartValue::Props { comment: Some("c".into()), owner: Some("o".into()) }));
+    assert_eq!(get_part(&s, &k(Part::Props)), Some(PartValue::Props { native_options: vec![], comment: Some("c".into()), owner: Some("o".into()) }));
     let mut c = s.clone();
-    set_part(&mut c, &k(Part::Props), Some(PartValue::Props { comment: None, owner: Some("z".into()) }));
+    set_part(&mut c, &k(Part::Props), Some(PartValue::Props { native_options: vec![], comment: None, owner: Some("z".into()) }));
     assert_eq!((c.tables[&q("s", "t")].comment.clone(), c.tables[&q("s", "t")].owner.clone()), (None, Some("z".into())));
     set_part(&mut c, &k(Part::Props), None);
     assert_eq!(c.tables[&q("s", "t")].owner, None);
@@ -593,13 +593,13 @@ fn get_and_set_part_for_every_part() {
     // Missing table; a part of a missing table creates it empty; wrong value kinds are no-ops.
     assert!(get_part(&s, &ItemKey::new(q("s", "nope"), Part::Props)).is_none());
     let mut c = Schema::default();
-    let col = Column { name: "x".into(), data_type: "int".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
+    let col = Column { native_options: vec![], name: "x".into(), data_type: "int".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
     set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Column { name: "x".into() }), Some(PartValue::Column(col)));
     assert_eq!(c.tables[&q("s", "n")].columns.len(), 1);
     set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Index { name: "zz".into() }), None);
     set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Table), None);
     assert!(c.tables.is_empty());
-    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Constraint { name: "c".into() }), Some(PartValue::Props { comment: None, owner: None }));
+    set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Constraint { name: "c".into() }), Some(PartValue::Props { native_options: vec![], comment: None, owner: None }));
     assert!(c.tables[&q("s", "n")].constraints.is_empty());
 }
 

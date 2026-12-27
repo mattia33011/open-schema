@@ -13,6 +13,11 @@ fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
     }
 }
 
+/// Native options, after what the model covers.
+fn native_options(options: &[String]) -> String {
+    options.iter().map(|o| format!(" {o}")).collect()
+}
+
 pub(crate) fn column_line(c: &Column) -> String {
     let mut s = format!("{} {}", quote_ident(&c.name), c.data_type);
     if let Some(coll) = &c.collation {
@@ -32,7 +37,7 @@ pub(crate) fn column_line(c: &Column) -> String {
     if c.not_null {
         s.push_str(" NOT NULL");
     }
-    s
+    s + &native_options(&c.native_options)
 }
 
 pub(crate) fn constraint_line(c: &Constraint) -> String {
@@ -43,7 +48,7 @@ pub(crate) fn constraint_line(c: &Constraint) -> String {
         }
         ConstraintKind::Check { expr } => format!("CHECK ({expr})"),
     };
-    format!("CONSTRAINT {} {body}", quote_ident(&c.name))
+    format!("CONSTRAINT {} {body}{}", quote_ident(&c.name), native_options(&c.native_options))
 }
 
 fn action(a: FkAction) -> Option<&'static str> {
@@ -107,7 +112,7 @@ pub fn create_statement(t: &Table) -> String {
         let _ = write!(l, "  {}", constraint_line(c));
         lines.push(l);
     }
-    let _ = write!(create, "{}\n);", lines.join(",\n"));
+    let _ = write!(create, "{}\n){};", lines.join(",\n"), native_options(&t.native_options));
     create
 }
 

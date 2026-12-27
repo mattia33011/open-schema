@@ -130,7 +130,7 @@ fn opaque_kept(o: &Opaque, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) 
 }
 
 fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) -> bool) -> Schema {
-    let mut out = Schema::default();
+    let mut out = Schema { dialect: s.dialect, ..Schema::default() };
     for (q, t) in s.tables.iter().filter(|(q, _)| keep(q)) {
         let mut t = t.clone();
         strip_table(&mut t);
@@ -212,6 +212,7 @@ fn props_text(t: &Table, owner: bool) -> Option<String> {
     if let (true, Some(o)) = (owner, &t.owner) {
         lines.push(format!("ALTER TABLE {} OWNER TO {};", quote_qname(&t.name), quote_ident(o)));
     }
+    lines.extend(t.native_options.iter().cloned());
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 

@@ -1,7 +1,6 @@
 //! Where each object lives on disk (SPEC §2.1).
 
 use crate::model::{QName, Schema};
-use crate::sql::{write_opaque, write_table};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// File-name-safe form of an identifier: ASCII letters, digits, `_` and `-` are kept, everything
@@ -102,6 +101,11 @@ pub fn stmt_rank(block: &str) -> u8 {
 /// are currently invalid) are never produced: an object whose canonical path is blocked stays in the
 /// file it was read from, so saving can never drop it.
 pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let Ok(lang) = schema.dialect.language() else {
+        // Nothing can be read or added in a dialect without a language.
+        debug_assert!(schema.tables.is_empty() && schema.opaque.is_empty());
+        return BTreeMap::new();
+    };
     let mut paths = Paths { taken: blocked.iter().map(|b| (b.to_lowercase(), "\0blocked".to_string())).collect() };
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut table_files: HashMap<QName, String> = HashMap::new();
@@ -112,7 +116,7 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
             Some(src) if blocked.contains(&canonical) => src.clone(),
             _ => paths.claim(canonical, &format!("table:{q}")),
         };
-        files.entry(path.clone()).or_default().push(write_table(t));
+        files.entry(path.clone()).or_default().push(lang.write_table(t));
         table_files.insert(q.clone(), path);
     }
     for o in &schema.opaque {
@@ -132,7 +136,7 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
             (Some((p, owner)), _) => paths.claim(p, &owner),
             (None, src) => src.clone().unwrap_or_else(|| "schema/_other.sql".to_string()),
         };
-        files.entry(path).or_default().push(write_opaque(o));
+        files.entry(path).or_default().push(lang.write_opaque(o));
     }
     // Within a file: creations, then changes, then comments (stable, so dependency order is kept).
     for parts in files.values_mut() {

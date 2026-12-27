@@ -209,7 +209,7 @@ impl Session {
     }
 
     pub fn state(&self) -> State {
-        State { tables: self.project.schema.tables.clone(), opaque: self.project.schema.opaque.clone(), diagrams: self.project.diagrams.clone() }
+        State { dialect: self.project.schema.dialect, tables: self.project.schema.tables.clone(), opaque: self.project.schema.opaque.clone(), diagrams: self.project.diagrams.clone() }
     }
 
     fn set_state(&mut self, s: State) {
@@ -297,9 +297,8 @@ impl Session {
         // Every changed table must read back as itself: catches unvalidated fields (index
         // definitions, collations, names, NUL, malformed annotations) before they reach a file.
         for t in delta.tables.values().filter_map(|(_, after)| after.as_ref()) {
-            let text = crate::sql::write_table(t);
-            let back = crate::sql::parse_file(&text).map(|(stmts, _)| crate::sql::assemble(vec![("check.sql".into(), stmts)]));
-            match back {
+            let lang = next.dialect.language()?;
+            match lang.read("check.sql", &lang.write_table(t)) {
                 Ok((schema, _)) if schema.opaque.is_empty() && schema.tables.get(&t.name) == Some(t) && schema.tables.len() == 1 => {}
                 _ => return Err(crate::tr!("{}: la modifica produrrebbe SQL che non si rilegge uguale; rifiutata", "{}: the change would produce SQL that does not read back the same; rejected", t.name)),
             }

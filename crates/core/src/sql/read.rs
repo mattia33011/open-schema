@@ -23,7 +23,7 @@ pub struct Stmt {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ColumnChange {
     /// New column with any column-level PK/UNIQUE/CHECK/FK it declared.
-    Add { column: Column, constraints: Vec<Constraint>, foreign_keys: Vec<ForeignKey> },
+    Add { column: Box<Column>, constraints: Vec<Constraint>, foreign_keys: Vec<ForeignKey> },
     Drop(String),
     SetDefault(String, Option<String>),
     SetNotNull(String, bool),
@@ -419,6 +419,7 @@ fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: 
     }
     let tn = cd.type_name.as_ref().ok_or(crate::lang::pick("colonna senza tipo", "column without a type"))?;
     let mut col = Column {
+        native_options: vec![],
         name: cd.colname.clone(),
         data_type: deparse_type(tn)?,
         not_null: cd.is_not_null,
@@ -466,11 +467,11 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
     match ConstrType::try_from(c.contype) {
         Ok(ConstrType::ConstrPrimary) if plain => {
             let name = names.pick(&c.conname, (tname, "", "pkey"));
-            table.constraints.push(Constraint { name, kind: ConstraintKind::PrimaryKey { columns: keys }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::PrimaryKey { columns: keys }, annotations });
         }
         Ok(ConstrType::ConstrUnique) if plain => {
             let name = names.pick(&c.conname, (tname, &keys.join("_"), "key"));
-            table.constraints.push(Constraint { name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, annotations });
         }
         Ok(ConstrType::ConstrCheck) if !c.is_no_inherit && !c.skip_validation && c.is_enforced => {
             let col = match column {
@@ -479,7 +480,7 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
             };
             let name = names.pick(&c.conname, (tname, col.as_deref().unwrap_or(""), "check"));
             let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("CHECK vuoto", "empty CHECK"))?)?;
-            table.constraints.push(Constraint { name, kind: ConstraintKind::Check { expr }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Check { expr }, annotations });
         }
         Ok(ConstrType::ConstrForeign) => {
             let mut fk = fk_from(c, tname, column, names)?;
@@ -537,7 +538,7 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             let mut tmp = Table::new(table.clone());
             let mut names = Names::default();
             let column = column_from(cd, &table.name, &mut tmp, &mut names, vec![])?;
-            Ok(Item::Column { table, change: ColumnChange::Add { column, constraints: tmp.constraints, foreign_keys: tmp.foreign_keys } })
+            Ok(Item::Column { table, change: ColumnChange::Add { column: Box::new(column), constraints: tmp.constraints, foreign_keys: tmp.foreign_keys } })
         }
         Ok(AlterTableType::AtDropColumn) if !cmd.missing_ok => Ok(Item::Column { table, change: ColumnChange::Drop(cmd.name.clone()) }),
         Ok(AlterTableType::AtColumnDefault) => {

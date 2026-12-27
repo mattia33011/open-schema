@@ -16,7 +16,7 @@ pub struct Environment {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub name: String,
-    /// The native dialect. A Project without the key is PostgreSQL.
+    /// The native dialect. A Project without the key has the default one.
     #[serde(default)]
     pub dialect: Dialect,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -32,7 +32,7 @@ pub struct Config {
 
 impl Config {
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), dialect: Dialect::Postgres, environments: vec![], ignore: vec![], manage_grants: false, other: BTreeMap::new() }
+        Self { name: name.into(), dialect: Dialect::default(), environments: vec![], ignore: vec![], manage_grants: false, other: BTreeMap::new() }
     }
 
     /// Project environments, or the default `dev`, `test`, `prod` (only `prod` protected).

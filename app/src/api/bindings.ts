@@ -22,11 +22,19 @@ data_type: string, not_null: boolean, default: string | null, identity: Identity
 /**
  * `GENERATED ALWAYS AS (expr) STORED | VIRTUAL`.
  */
-generated: Generated | null, collation: string | null, comment: string | null, annotations: Array<Annotation>, };
+generated: Generated | null, collation: string | null, comment: string | null, 
+/**
+ * What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). Always empty for PostgreSQL.
+ */
+native_options?: Array<string>, annotations: Array<Annotation>, };
 
 export type ConstraintKind = { "PrimaryKey": { columns: Array<string>, } } | { "Unique": { columns: Array<string>, nulls_not_distinct: boolean, } } | { "Check": { expr: string, } };
 
-export type Constraint = { name: string, kind: ConstraintKind, annotations: Array<Annotation>, };
+export type Constraint = { name: string, kind: ConstraintKind, 
+/**
+ * What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). Always empty for PostgreSQL.
+ */
+native_options?: Array<string>, annotations: Array<Annotation>, };
 
 export type FkAction = "NoAction" | "Restrict" | "Cascade" | "SetNull" | "SetDefault";
 
@@ -42,7 +50,11 @@ columns: Array<string>,
  */
 definition: string, annotations: Array<Annotation>, };
 
-export type Table = { name: QName, columns: Array<Column>, constraints: Array<Constraint>, foreign_keys: Array<ForeignKey>, indexes: Array<Index>, comment: string | null, owner: string | null, annotations: Array<Annotation>, };
+export type Table = { name: QName, columns: Array<Column>, constraints: Array<Constraint>, foreign_keys: Array<ForeignKey>, indexes: Array<Index>, comment: string | null, owner: string | null, 
+/**
+ * What only the native dialect has, as written in it (e.g. `STRICT`). Always empty for PostgreSQL.
+ */
+native_options?: Array<string>, annotations: Array<Annotation>, };
 
 export type Severity = "Error" | "Warning" | "Info";
 

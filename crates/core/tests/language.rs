@@ -1,0 +1,179 @@
+//! The language side of a dialect, the dialect a schema carries, and native options.
+
+use open_schema_core::compare::baseline::{self, Meta};
+use open_schema_core::compare::sync::{get_part, set_part};
+use open_schema_core::compare::{compare, prepare_project, Baseline, CompareOptions, ItemKey, Part};
+use open_schema_core::datasource::{Datasource, Datasources};
+use open_schema_core::dialect::Dialect;
+use open_schema_core::model::*;
+use open_schema_core::ops::{apply_model_op, DiagramOp, ModelOp, State};
+use open_schema_core::project::layout::render_schema;
+use open_schema_core::project::Project;
+use open_schema_core::review;
+use open_schema_core::session::{Op, Session};
+use open_schema_core::sql::Language;
+use std::collections::BTreeSet;
+use std::fs;
+
+const SQL: &str = "CREATE TABLE s.t (id bigint NOT NULL, n text DEFAULT 'x', CONSTRAINT t_pk PRIMARY KEY (id));\n";
+
+fn pg() -> &'static dyn Language {
+    Dialect::Postgres.language().unwrap()
+}
+
+fn schema() -> Schema {
+    pg().read("t.sql", SQL).unwrap().0
+}
+
+fn t() -> QName {
+    QName::new("s", "t")
+}
+
+/// The same schema with one native option on the table, a column and a constraint.
+fn with_options() -> Schema {
+    let mut s = schema();
+    let x = s.tables.get_mut(&t()).unwrap();
+    x.native_options = vec!["STRICT".into()];
+    x.columns[1].native_options = vec!["ON UPDATE now()".into()];
+    x.constraints[0].native_options = vec!["ON CONFLICT REPLACE".into()];
+    s
+}
+
+fn datasource() -> Datasource {
+    Datasources::parse("datasources:\n- id: d1\n  host: h\n  database: d\n  user: u\n").unwrap().datasources.remove(0)
+}
+
+fn options(ds: &Datasource) -> CompareOptions<'_> {
+    CompareOptions { ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() }
+}
+
+#[test]
+fn postgres_reads_writes_and_rewrites_its_sql() {
+    let l = pg();
+    let (s, issues) = l.read("t.sql", SQL).unwrap();
+    assert!(issues.is_empty() && s.dialect == Dialect::Postgres && s.table_sources[&t()] == "t.sql", "{s:?} {issues:?}");
+    let table = &s.tables[&t()];
+    assert_eq!(l.read("t.sql", &l.write_table(table)).unwrap().0, s);
+    assert_eq!(l.write_column(&table.columns[1]), "n text DEFAULT 'x'");
+    assert_eq!(l.write_constraint(&table.constraints[0]), "CONSTRAINT t_pk PRIMARY KEY (id)");
+    let view = l.read("v.sql", "-- @note a\nCREATE VIEW s.v AS SELECT 1;").unwrap().0.opaque.remove(0);
+    assert_eq!(l.write_opaque(&view), "-- @note a\nCREATE VIEW s.v AS SELECT 1;\n");
+    let fk = l.read("f.sql", "CREATE TABLE s.a (id int CONSTRAINT f REFERENCES s.t (id));").unwrap().0.tables.into_values().next().unwrap().foreign_keys.remove(0);
+    assert_eq!(l.write_foreign_key(&QName::new("s", "a"), &fk), "ALTER TABLE s.a ADD CONSTRAINT f\n  FOREIGN KEY (id) REFERENCES s.t (id)");
+
+    let ix = l.new_index(&t(), "I x", &["id".into(), "n".into()], true).unwrap();
+    assert!(ix.unique && ix.columns == ["id", "n"]);
+    assert_eq!(ix.definition, "CREATE UNIQUE INDEX \"I x\" ON s.t (id, n)");
+    assert_eq!(l.rename_column_in_index(&ix.definition, "n", "m").unwrap(), "CREATE UNIQUE INDEX \"I x\" ON s.t (id, m)");
+    assert_eq!(l.rename_table_in_index(&ix.definition, &QName::new("z", "u")).unwrap(), "CREATE UNIQUE INDEX \"I x\" ON z.u (id, n)");
+    assert!(l.index_uses_column(&ix.definition, "n") && !l.index_uses_column(&ix.definition, "m"));
+
+    assert_eq!((l.quote("id"), l.quote("I x")), ("id".into(), "\"I x\"".into()));
+    assert_eq!(l.normalize_type("character varying ( 35 )").unwrap(), "varchar(35)");
+    assert!(l.normalize_type("text NOT NULL").is_err());
+    assert_eq!(l.normalize_expr("NOW( )").unwrap(), "now()");
+    assert_eq!(l.rename_column_in_expr("a > 0 AND b > 0", "a", "c").unwrap(), "c > 0 AND b > 0");
+    assert!(l.expr_uses_column("a > 0", "a") && !l.expr_uses_column("a > 0", "b"));
+    assert!(l.read("t.sql", "CREATE TABL x").is_err());
+}
+
+#[test]
+fn a_dialect_without_a_language_refuses_tables() {
+    for d in Dialect::ALL.into_iter().filter(|d| *d != Dialect::Postgres) {
+        assert!(d.language().err().unwrap().contains(d.as_str()));
+        let mut s = State { dialect: d, ..State::default() };
+        let e = apply_model_op(&mut s, ModelOp::CreateTable { table: Table::new(t()) }).unwrap_err();
+        assert!(e.contains(d.as_str()) && s.tables.is_empty(), "{e}");
+        assert!(render_schema(&Schema { dialect: d, ..Schema::default() }, &BTreeSet::new()).is_empty());
+    }
+}
+
+/// Unreleased dialects open only in development builds.
+#[cfg(debug_assertions)]
+#[test]
+fn the_dialect_follows_the_schema_wherever_it_is_stored() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "x").unwrap();
+    fs::write(root.join("open-schema.yaml"), "name: x\ndialect: sqlite\n").unwrap();
+    fs::write(root.join("schema/a.sql"), "CREATE TABLE a (id int) STRICT;\n").unwrap();
+    let p = Project::open(root).unwrap();
+    assert!(p.schema.dialect == Dialect::Sqlite && p.schema.tables.is_empty() && p.invalid_files.contains("schema/a.sql"));
+
+    // Diagrams need no SQL; tables do. Saving leaves the file that is not read alone.
+    let mut s = Session::with_review(p).unwrap();
+    s.apply(vec![Op::Diagram(DiagramOp::CreateDiagram { path: "diagrams/m.yaml".into(), name: "M".into() })], None).unwrap();
+    assert!(s.apply(vec![Op::Model(ModelOp::CreateTable { table: Table::new(t()) })], None).unwrap_err().contains("sqlite"));
+    s.save().unwrap();
+    assert_eq!(fs::read_to_string(root.join("schema/a.sql")).unwrap(), "CREATE TABLE a (id int) STRICT;\n");
+    assert!(root.join("diagrams/m.yaml").is_file());
+
+    assert_eq!(s.state().dialect, Dialect::Sqlite);
+    let accepted = review::initial(&s.state());
+    review::store::save(root, &accepted).unwrap();
+    assert_eq!(review::store::load(root).unwrap(), Some(accepted));
+
+    let side = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
+    let meta = Meta { synced_at: "2026-01-01T00:00:00Z".into(), server_version: "3".into(), source: None };
+    baseline::save(root, "d1", &Baseline { project: side.clone(), db: side.clone() }, &meta).unwrap();
+    assert_eq!(baseline::load(root, "d1").unwrap().unwrap().0, Baseline { project: side.clone(), db: side.clone() });
+
+    let ds = datasource();
+    assert_eq!(prepare_project(&side, &options(&ds)).dialect, Dialect::Sqlite);
+}
+
+#[test]
+fn native_options_are_written_and_compared() {
+    let (plain, with) = (schema(), with_options());
+    let text = pg().write_table(&with.tables[&t()]);
+    assert_eq!(text, "CREATE TABLE s.t (\n  id bigint NOT NULL,\n  n text DEFAULT 'x' ON UPDATE now(),\n  CONSTRAINT t_pk PRIMARY KEY (id) ON CONFLICT REPLACE\n) STRICT;\n");
+
+    let ds = datasource();
+    let o = options(&ds);
+    let c = compare(&with, &plain, None, &o);
+    assert_eq!(c.changes.iter().map(|c| c.id.as_str()).collect::<BTreeSet<_>>(), BTreeSet::from(["column:s.t.n", "constraint:s.t:t_pk", "props:s.t"]));
+    let props = c.changes.iter().find(|c| c.id == "props:s.t").unwrap();
+    assert_eq!((props.project.as_deref(), props.db.as_deref()), (Some("STRICT"), None));
+    assert!(compare(&with, &with, None, &o).changes.is_empty());
+
+    // Taking the three parts from one side makes the two equal, and removing the last clears it.
+    let mut to = plain.clone();
+    for part in [Part::Column { name: "n".into() }, Part::Constraint { name: "t_pk".into() }, Part::Props] {
+        let k = ItemKey::new(t(), part);
+        set_part(&mut to, &k, get_part(&with, &k));
+    }
+    assert_eq!(to, with);
+    set_part(&mut to, &ItemKey::new(t(), Part::Props), None);
+    assert!(to.tables[&t()].native_options.is_empty());
+}
+
+#[test]
+fn native_options_are_reviewed_with_their_table() {
+    let state = |s: Schema| State { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..State::default() };
+    let (old, mut new) = (state(schema()), state(with_options()));
+    let items = review::diff(&new, &old).unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    for i in &items {
+        review::reject(&mut new, &old, &i.target).unwrap();
+    }
+    assert_eq!(new, old);
+}
+
+#[test]
+fn postgres_refuses_options_it_does_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Project::create(dir.path(), "x").unwrap());
+    for table in with_options().tables.into_values() {
+        assert!(s.apply(vec![Op::Model(ModelOp::CreateTable { table })], None).is_err());
+    }
+    assert!(s.state().tables.is_empty());
+}
+
+#[test]
+fn json_names_native_options_only_when_there_are_some() {
+    let (plain, with) = (&schema().tables[&t()], &with_options().tables[&t()]);
+    let json = serde_json::to_string(plain).unwrap();
+    assert!(!json.contains("native_options"));
+    assert_eq!(&serde_json::from_str::<Table>(&json).unwrap(), plain);
+    assert_eq!(&serde_json::from_str::<Table>(&serde_json::to_string(with).unwrap()).unwrap(), with);
+}

@@ -168,7 +168,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     } else if let Some(r) = a.from {
         old_rev = r.to_string();
         let s = git::state_at(root, Some(r)).map_err(|e| (2, e))?;
-        Some(Schema { tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
     } else if let Some(e) = a.from_env {
         Some(env_schema(&project, e, env)?)
     } else {
@@ -176,7 +176,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         let rev = last.ok_or((2, open_schema_core::lang::pick("Nessuna migrazione di partenza: usa --baseline, --from <rif> o --from-env <ambiente>", "No migration to start from: use --baseline, --from <ref> or --from-env <environment>").to_string()))?;
         let s = git::state_at(root, Some(&rev)).map_err(|e| (2, e))?;
         old_rev = rev;
-        Some(Schema { tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
     };
     let max_ts = vs.iter().filter_map(|n| version_ts(n)).max().unwrap_or("");
     let now: String = open_schema_core::review::iso_utc(std::time::SystemTime::now()).chars().filter(char::is_ascii_digit).take(12).collect();

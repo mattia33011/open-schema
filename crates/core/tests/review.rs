@@ -50,6 +50,7 @@ fn agent() -> AiMark {
 
 fn col(name: &str, ty: &str) -> Column {
     Column {
+        native_options: vec![],
         name: name.into(),
         data_type: ty.into(),
         not_null: false,
@@ -958,7 +959,7 @@ fn rejecting_only_the_table_rename_clears_the_follow_up_marks() {
 #[test]
 fn every_kind_of_table_part_can_be_rejected_and_accepted() {
     let (_d, mut s) = setup();
-    let check = Constraint { name: "email_ck".into(), kind: ConstraintKind::Check { expr: "email <> ''".into() }, annotations: vec![] };
+    let check = Constraint { native_options: vec![], name: "email_ck".into(), kind: ConstraintKind::Check { expr: "email <> ''".into() }, annotations: vec![] };
     let fk = ForeignKey { name: "self_fk".into(), columns: vec!["id".into()], ref_table: q("customer"), ref_columns: vec!["id".into()], on_delete: FkAction::NoAction, on_update: FkAction::NoAction, match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: vec![] };
     let entity = Entity { table: "public.orders".into(), x: 9, y: 9, color: None, columns: None, ai: None };
     let ops = || {

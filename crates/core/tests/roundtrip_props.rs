@@ -27,6 +27,7 @@ fn column(name: String) -> impl Strategy<Value = Column> {
         annotations(),
     )
         .prop_map(move |(ty, nn, kind, expr, coll, comment, anns)| Column {
+            native_options: vec![],
             name: name.clone(),
             data_type: ty.to_string(),
             not_null: nn,
@@ -85,13 +86,13 @@ fn table() -> impl Strategy<Value = Table> {
             t.owner = owner.map(str::to_string);
             t.annotations = anns;
             if pk && !picked.is_empty() {
-                t.constraints.push(Constraint { name: "pk".into(), kind: ConstraintKind::PrimaryKey { columns: picked.clone() }, annotations: cons_anns.clone() });
+                t.constraints.push(Constraint { native_options: vec![], name: "pk".into(), kind: ConstraintKind::PrimaryKey { columns: picked.clone() }, annotations: cons_anns.clone() });
             }
             if uq && !picked.is_empty() {
-                t.constraints.push(Constraint { name: "Uq 1".into(), kind: ConstraintKind::Unique { columns: picked.clone(), nulls_not_distinct: pk }, annotations: vec![] });
+                t.constraints.push(Constraint { native_options: vec![], name: "Uq 1".into(), kind: ConstraintKind::Unique { columns: picked.clone(), nulls_not_distinct: pk }, annotations: vec![] });
             }
             if ck {
-                t.constraints.push(Constraint { name: "ck".into(), kind: ConstraintKind::Check { expr: "1 + 2 > 0".into() }, annotations: vec![] });
+                t.constraints.push(Constraint { native_options: vec![], name: "ck".into(), kind: ConstraintKind::Check { expr: "1 + 2 > 0".into() }, annotations: vec![] });
             }
             if fk && !picked.is_empty() {
                 t.foreign_keys.push(ForeignKey {

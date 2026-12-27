@@ -92,7 +92,7 @@ fn a_failing_batch_changes_nothing() {
 }
 
 fn col(name: &str, ty: &str) -> Column {
-    Column { name: name.into(), data_type: ty.into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] }
+    Column { native_options: vec![], name: name.into(), data_type: ty.into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] }
 }
 
 #[test]
