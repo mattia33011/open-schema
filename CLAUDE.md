@@ -10,6 +10,12 @@
 - The owner merges. Never merge or push to `main`.
 - `main` can always be released: a database that is not released never shows in distributed versions.
 
+## Defects
+
+- Every defect found while working becomes an issue with the label `bug`: what happens, how to see it, what is expected, where. Look for an open one first.
+- Fix it in its own pull request, not in the one where it was found.
+- Say in the issue what was checked and what is only supposed.
+
 ## Checks
 
 Report them in a table in the pull request, with what was not run and why.
