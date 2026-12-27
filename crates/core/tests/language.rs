@@ -68,6 +68,11 @@ fn postgres_reads_writes_and_rewrites_its_sql() {
     assert_eq!(l.rename_table_in_index(&ix.definition, &QName::new("z", "u")).unwrap(), "CREATE UNIQUE INDEX \"I x\" ON z.u (id, n)");
     assert!(l.index_uses_column(&ix.definition, "n") && !l.index_uses_column(&ix.definition, "m"));
 
+    // The limit is in bytes: "è" takes two.
+    assert!(l.check_name(&"n".repeat(63)).is_ok() && l.check_name(&"è".repeat(31)).is_ok());
+    for bad in ["", "a\0b", &"n".repeat(64), &"è".repeat(32)] {
+        assert!(l.check_name(bad).is_err(), "{bad:?}");
+    }
     assert_eq!((l.quote("id"), l.quote("I x")), ("id".into(), "\"I x\"".into()));
     assert_eq!(l.normalize_type("character varying ( 35 )").unwrap(), "varchar(35)");
     assert!(l.normalize_type("text NOT NULL").is_err());
