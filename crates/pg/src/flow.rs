@@ -2,8 +2,8 @@
 //! environment, read the database, compare, plan, apply and keep the baseline (SPEC §5).
 
 use crate::apply::{self, Outcome};
-use crate::connect::{connect, ssl_warning, Conn};
-use crate::introspect::{introspect, schema_names};
+use crate::connect::{connect, ssl_warning, Reader, Writer};
+use crate::introspect::{introspect, read_schema, schema_names};
 use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
@@ -155,7 +155,7 @@ pub async fn read_table(ds: &Datasource, secrets: &Secrets<'_>, table: &QName, f
 const GRANTS: bool = true;
 
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
-pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
+pub async fn run_compare(project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Reader, Compared), String> {
     let start = Instant::now();
     let mut conn = connect(&target.ds, secrets).await?;
     let (db, mut warnings) = introspect(&mut conn, &target.ds, GRANTS).await?;
@@ -180,7 +180,7 @@ pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Resu
 }
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
-pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
+pub async fn build_plan(conn: &mut Reader, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
     let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?);
     apply::impacts(conn, &mut p).await?;
     Ok(p)
@@ -188,18 +188,20 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
 
 /// Runs a plan after checking the database did not change since the compare, then reads the
 /// database back and updates the baseline for the items fully applied. `Err` means nothing was run.
-pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
-    // The guard runs first, before anything touches the database.
+/// The connection that writes opens here, to the database `conn` read, and closes at the end.
+pub async fn run_apply(conn: &Reader, project: &Project, c: &Compared, p: &Plan, o: &PlanOptions, confirm: Option<&str>) -> Result<Outcome, String> {
+    // The guard runs first: a refused Apply does not even open the connection that writes.
     open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.database, confirm)?;
-    let (now, _) = introspect(conn, &c.target.ds, GRANTS).await?;
+    let mut writer = conn.writer().await?;
+    let (now, _) = read_schema(&mut writer.link, &c.target.ds, GRANTS).await?;
     if now != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
-    let mut out = apply::execute(conn, &c.target.ds, c.target.protected, confirm, p, o).await?;
+    let mut out = apply::execute(&mut writer, &c.target.ds, c.target.protected, confirm, p, o).await?;
     let ids = apply::applied_items(&out);
     // The database has changed: from here on a failure is a warning, never the loss of the outcome.
     if !ids.is_empty()
-        && let Err(e) = baseline_after_apply(conn, project, c, &ids).await
+        && let Err(e) = baseline_after_apply(&mut writer, project, c, &ids).await
     {
         out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
@@ -207,8 +209,8 @@ pub async fn run_apply(conn: &mut Conn, project: &Project, c: &Compared, p: &Pla
 }
 
 /// Reads the database back and stores the baseline of the applied items.
-async fn baseline_after_apply(conn: &mut Conn, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
-    let (after, _) = introspect(conn, &c.target.ds, GRANTS).await?;
+async fn baseline_after_apply(writer: &mut Writer, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
+    let (after, _) = read_schema(&mut writer.link, &c.target.ds, GRANTS).await?;
     let co = options(project, &c.target)?;
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
     let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);

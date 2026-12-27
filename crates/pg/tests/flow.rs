@@ -17,7 +17,7 @@ use open_schema_core::session::{Op, Session};
 use open_schema_pg::apply::{Outcome, Status};
 #[cfg(unix)]
 use open_schema_pg::connect::test as test_connection;
-use open_schema_pg::connect::Conn;
+use open_schema_pg::connect::Reader;
 use open_schema_pg::flow::{build_plan, by_env, finish_sync, options, run_apply, run_compare, Compared};
 use open_schema_db::secret::{Keyring, Secrets};
 use std::path::Path;
@@ -36,14 +36,14 @@ impl Keyring for NoKeyring {
     }
 }
 
-async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<String> + Sync), pgpass: Option<&Path>) -> Result<(Conn, Compared), String> {
+async fn compare_with(s: &Setup, env: &str, vars: &(dyn Fn(&str) -> Option<String> + Sync), pgpass: Option<&Path>) -> Result<(Reader, Compared), String> {
     let project = Project::open(s.root()).unwrap();
     let all = Datasources::load(&s.datasources()).unwrap();
     let target = by_env(&project, &all, env)?;
     run_compare(&project, target, &Secrets { keyring: &NoKeyring, pgpass: pgpass.map(Path::to_path_buf), env: vars }).await
 }
 
-async fn compare(s: &Setup, env: &str) -> (Conn, Compared) {
+async fn compare(s: &Setup, env: &str) -> (Reader, Compared) {
     compare_with(s, env, &|_| None, None).await.unwrap()
 }
 
@@ -51,7 +51,7 @@ fn applicable(c: &Compared) -> Vec<String> {
     c.cmp.changes.iter().filter(|x| matches!(x.side, Side::Project | Side::TwoWay)).map(|x| x.id.clone()).collect()
 }
 
-async fn plan_of(s: &Setup, conn: &mut Conn, c: &Compared, ids: &[String]) -> Plan {
+async fn plan_of(s: &Setup, conn: &mut Reader, c: &Compared, ids: &[String]) -> Plan {
     build_plan(conn, &Project::open(s.root()).unwrap(), c, ids, &PlanOptions::default()).await.unwrap()
 }
 
@@ -60,7 +60,7 @@ async fn align(s: &Setup, env: &str) -> (Plan, Outcome) {
     let (mut conn, c) = compare(s, env).await;
     let p = plan_of(s, &mut conn, &c, &applicable(&c)).await;
     let project = Project::open(s.root()).unwrap();
-    let o = run_apply(&mut conn, &project, &c, &p, &PlanOptions::default(), Some(&c.database)).await.unwrap();
+    let o = run_apply(&conn, &project, &c, &p, &PlanOptions::default(), Some(&c.database)).await.unwrap();
     assert!(o.ok, "{env}: {o:?}");
     (p, o)
 }
@@ -137,7 +137,7 @@ async fn the_baseline_of_another_database_is_not_used() {
     let (mut conn, mut c) = compare(&s, "dev").await;
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     c.target.ds.database = "other".into();
-    let o = run_apply(&mut conn, &Project::open(s.root()).unwrap(), &c, &p, &PlanOptions::default(), Some("dev")).await.unwrap();
+    let o = run_apply(&conn, &Project::open(s.root()).unwrap(), &c, &p, &PlanOptions::default(), Some("dev")).await.unwrap();
     assert!(o.ok, "{o:?}");
     point_at("other");
     assert!(compare(&s, "dev").await.1.cmp.first);
@@ -234,7 +234,7 @@ async fn guards_refuse_before_any_statement() {
     let (mut conn, c) = compare(&s, "test").await;
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     assert!(!p.steps.is_empty());
-    let err = run_apply(&mut conn, &project, &c, &p, &o, Some("test")).await.unwrap_err();
+    let err = run_apply(&conn, &project, &c, &p, &o, Some("test")).await.unwrap_err();
     assert!(err.contains("read-only"), "{err}");
     untouched("test");
 
@@ -242,7 +242,7 @@ async fn guards_refuse_before_any_statement() {
     assert!(c.target.protected);
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     for confirm in [None, Some("dev"), Some("PROD"), Some("")] {
-        let err = run_apply(&mut conn, &project, &c, &p, &o, confirm).await.unwrap_err();
+        let err = run_apply(&conn, &project, &c, &p, &o, confirm).await.unwrap_err();
         assert!(err.contains("Protected environment"), "{confirm:?}: {err}");
     }
     untouched("prod");
@@ -250,7 +250,7 @@ async fn guards_refuse_before_any_statement() {
     let (mut conn, c) = compare(&s, "dev").await;
     let p = plan_of(&s, &mut conn, &c, &applicable(&c)).await;
     pg.psql("dev", "CREATE TABLE public.sneaky (id int)").unwrap();
-    let err = run_apply(&mut conn, &project, &c, &p, &o, Some("dev")).await.unwrap_err();
+    let err = run_apply(&conn, &project, &c, &p, &o, Some("dev")).await.unwrap_err();
     assert!(err.contains("build the plan again"), "{err}");
     assert_eq!(pg.value("dev", "SELECT count(*) FROM pg_tables WHERE schemaname = 'store'"), "0");
 }

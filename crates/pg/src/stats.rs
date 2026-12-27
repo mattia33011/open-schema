@@ -1,7 +1,7 @@
 //! Usage statistics for the MCP tool `stats` (SPEC §7.1), read-only: table activity, indexes never
 //! scanned, and the heaviest statements when `pg_stat_statements` is installed.
 
-use crate::connect::Conn;
+use crate::connect::Reader;
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::QName;
 use serde::Serialize;
@@ -53,7 +53,7 @@ const STATEMENTS: &str = "SELECT query, calls, total_exec_time, mean_exec_time, 
 WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database()) \
 AND query ~* '^\\s*(select|insert|update|delete|with|merge|values|table)\\M' ORDER BY total_exec_time DESC LIMIT 20";
 
-pub async fn stats(c: &mut Conn, ds: &Datasource) -> Result<Stats, String> {
+pub async fn stats(c: &mut Reader, ds: &Datasource) -> Result<Stats, String> {
     let keep = |s: &str, t: &str| included(ds, &QName::new(s, t));
     let tx = c.read_only().await?;
     let err = |e: tokio_postgres::Error| crate::connect::error_text(&e);

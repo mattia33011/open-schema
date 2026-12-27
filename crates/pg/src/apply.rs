@@ -2,7 +2,7 @@
 //! with the outcome of every statement. The guard (`read_only`, protected environment confirmed
 //! with the real database name) is checked here, so no caller can skip it.
 
-use crate::connect::Conn;
+use crate::connect::{Reader, Writer};
 use open_schema_core::datasource::{check_apply, Datasource};
 use open_schema_core::plan::{Plan, PlanOptions, Step};
 use serde::Serialize;
@@ -47,7 +47,7 @@ fn ms(t: Instant) -> u32 {
 
 /// Runs the impact checks and writes their result into each step's note. Read-only: a failed
 /// check is reported in the note, never fatal.
-pub async fn impacts(c: &mut Conn, plan: &mut Plan) -> Result<(), String> {
+pub async fn impacts(c: &mut Reader, plan: &mut Plan) -> Result<(), String> {
     let mut results = vec![];
     {
         let tx = c.read_only().await?;
@@ -83,19 +83,19 @@ pub async fn impacts(c: &mut Conn, plan: &mut Plan) -> Result<(), String> {
     Ok(())
 }
 
-async fn run(c: &mut Conn, sql: &str) -> (Result<Option<u64>, String>, u32, Vec<String>) {
+async fn run(c: &mut Writer, sql: &str) -> (Result<Option<u64>, String>, u32, Vec<String>) {
     let t = Instant::now();
-    let r = c.client.simple_query(sql).await;
+    let r = c.link.simple_query(sql).await;
     let took = ms(t);
     // Notices travel on the connection task: give it a moment to deliver them.
     tokio::task::yield_now().await;
-    let notices = c.notices();
+    let notices = c.link.notices();
     let r = match r {
         Ok(msgs) => Ok(msgs.iter().rev().find_map(|m| match m {
             SimpleQueryMessage::CommandComplete(n) => Some(*n).filter(|n| *n > 0),
             _ => None,
         })),
-        Err(e) => Err(c.err(&e)),
+        Err(e) => Err(c.link.err(&e)),
     };
     (r, took, notices)
 }
@@ -106,7 +106,7 @@ fn outcome(s: &Step, status: Status) -> StepOutcome {
 
 /// Executes the plan. Refuses a `read_only` datasource and, on a protected environment, anything
 /// but `confirm` equal to the database's real name (SPEC §5.1).
-pub async fn execute(c: &mut Conn, ds: &Datasource, protected: bool, confirm: Option<&str>, plan: &Plan, o: &PlanOptions) -> Result<Outcome, String> {
+pub async fn execute(c: &mut Writer, ds: &Datasource, protected: bool, confirm: Option<&str>, plan: &Plan, o: &PlanOptions) -> Result<Outcome, String> {
     check_apply(ds, protected, &c.database, confirm)?;
     let start = Instant::now();
     let mut done: Vec<StepOutcome> = vec![];
