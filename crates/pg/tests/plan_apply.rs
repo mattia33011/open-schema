@@ -924,3 +924,23 @@ fn another_expression_applies_before_17_too() {
         }
     }
 }
+
+#[test]
+fn views_compare_as_unchanged_on_older_versions_too() {
+    let schema = "CREATE TABLE public.t (id int, a int);
+        CREATE TABLE public.u (id int, b int);
+        CREATE VIEW public.plain AS SELECT id, a AS x FROM public.t WHERE a > 0 ORDER BY id;
+        CREATE VIEW public.named AS SELECT x.id FROM public.t x;
+        CREATE VIEW public.both AS SELECT id FROM public.t UNION SELECT b AS id FROM public.u;
+        CREATE VIEW public.inside AS SELECT id, (SELECT max(b) AS m FROM public.u) AS m FROM public.t;
+        CREATE VIEW public.joined AS SELECT t.id, u.b FROM public.t JOIN public.u ON t.id = u.id;
+        CREATE MATERIALIZED VIEW public.kept AS SELECT id FROM public.t;";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", &format!("CREATE DATABASE views;\n\\c views\n{schema}")).unwrap();
+        let ds = pg.datasource("d1", "views");
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let changes = compare(&sch(schema), &read(&pg, "views"), None, &o).changes;
+        assert!(changes.is_empty(), "{major}: {:#?}", changes.iter().map(|c| (&c.project, &c.db)).collect::<Vec<_>>());
+    }
+}
