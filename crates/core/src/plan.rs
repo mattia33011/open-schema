@@ -143,6 +143,23 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         }
         set_part(&mut target, &c.key, v);
     }
+    // What stays as it is in the database, under the name the Project gives it.
+    for (q, column, by) in lang.held_columns(&d, &target, &renames, version) {
+        let table = renames.tables.iter().find(|(old, _)| *old == q).map_or(&q, |(_, new)| new);
+        let name = renames.columns.iter().find(|(t, old, _)| t == table && *old == column).map_or(&column, |(_, _, new)| new);
+        let columns = &d.tables[&q].columns;
+        let Some((at, old)) = columns.iter().enumerate().find(|(_, c)| c.name == column) else { continue };
+        let kept = Column { name: name.clone(), ..old.clone() };
+        let Some(t) = target.tables.get_mut(table) else { continue };
+        match t.columns.iter_mut().find(|c| c.name == *name) {
+            Some(c) => *c = kept,
+            None => t.columns.insert(at.min(t.columns.len()), kept),
+        }
+        let id = crate::compare::ItemKey::new(table.clone(), Part::Column { name: name.clone() }).id();
+        if !excluded.iter().any(|(i, _)| *i == id) {
+            excluded.push((id, crate::tr!("La policy {by} usa la colonna: eliminala, applica la modifica e ricreala a mano", "The policy {by} uses the column: drop it, apply the change and create it again by hand")));
+        }
+    }
     let made = lang.migrate(&d, &target, &renames, o, version, &|r| role_to_db(co.ds, r));
     excluded.extend(made.excluded);
     Ok(Plan { steps: made.steps, excluded })

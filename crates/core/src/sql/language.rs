@@ -124,6 +124,9 @@ pub trait Language: Sync {
     fn rewrites_views(&self) -> bool;
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
+    /// The columns of `from` whose change cannot run because of something the comparison does not show,
+    /// with the name of what uses them.
+    fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
     /// The table with the texts of its parts as compared: what the database writes in its own words when
     /// it gives them back does not count. Such a text is a key, not to be shown or run.
     fn comparable_table(&self, t: &Table) -> Table;

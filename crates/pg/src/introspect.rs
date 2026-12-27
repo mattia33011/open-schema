@@ -79,6 +79,8 @@ pub struct Relation {
     /// `pg_get_triggerdef`.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
+    /// `CREATE POLICY` statements. Compare does not show them; the plan needs to know the columns they use.
+    pub policies: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -219,6 +221,9 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         }
         for t in &r.triggers {
             add(&label, format!("{t};"));
+        }
+        for p in &r.policies {
+            add(&label, format!("{p};"));
         }
         if let Some(c) = &r.comment {
             add(&label, format!("COMMENT ON {what} {q} IS {};", literal(c)));
@@ -381,6 +386,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             indexes: vec![],
             triggers: vec![],
             grants: vec![],
+            policies: vec![],
         });
     }
     let columns = format!(
@@ -415,6 +421,15 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             cat.relations[i].triggers.push(r.get(1));
+        }
+    }
+    let policies = "SELECT p.polrelid, format('CREATE POLICY %I ON %I.%I AS %s FOR %s', p.polname, n.nspname, c.relname, CASE WHEN p.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END, \
+        CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' ELSE 'ALL' END) \
+        || coalesce(' USING (' || pg_get_expr(p.polqual, p.polrelid) || ')', '') || coalesce(' WITH CHECK (' || pg_get_expr(p.polwithcheck, p.polrelid) || ')', '') \
+        FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace ORDER BY p.polrelid, p.polname";
+    for r in rows(tx, policies).await? {
+        if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            cat.relations[i].policies.push(r.get(1));
         }
     }
     if grants {
@@ -500,7 +515,7 @@ mod tests {
     }
 
     fn relation(name: QName) -> Relation {
-        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], triggers: vec![], grants: vec![] }
+        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], triggers: vec![], grants: vec![], policies: vec![] }
     }
 
     #[test]

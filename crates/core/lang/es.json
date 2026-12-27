@@ -233,6 +233,7 @@
  "The plan changed: check it again before running it": "El plan ha cambiado: revísalo de nuevo antes de ejecutarlo",
  "The plan has destructive operations (use --allow-destructive):\n{}": "El plan tiene operaciones destructivas (usa --allow-destructive):\n{}",
  "The plan has destructive operations that are not confirmed": "El plan tiene operaciones destructivas sin confirmar",
+ "The policy {by} uses the column: drop it, apply the change and create it again by hand": "La policy {by} usa la columna: elimínala, aplica el cambio y vuelve a crearla a mano",
  "The remote origin already exists": "El remoto origin ya existe",
  "The server asks for a password: save it in the keychain, in ~/.pgpass or in OPEN_SCHEMA_PASSWORD_<ID>": "El servidor pide una contraseña: guárdala en el llavero, en ~/.pgpass o en OPEN_SCHEMA_PASSWORD_<ID>",
  "The table {new_name} already exists": "La tabla {new_name} ya existe",

@@ -118,6 +118,10 @@ impl Language for Postgres {
         same::normalize_stmt(sql)
     }
 
+    fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
+        plan::used_by_policies(from, to, renames, version)
+    }
+
     fn comparable_table(&self, t: &Table) -> Table {
         alike::table(t)
     }
