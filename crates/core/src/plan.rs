@@ -736,9 +736,6 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
     for phase in [&mut ph.drop_fks, &mut ph.drop_objects, &mut ph.drop_parts, &mut ph.create_tables, &mut ph.alter_columns, &mut ph.add_constraints, &mut ph.indexes, &mut ph.fks, &mut ph.late_objects, &mut ph.drop_columns, &mut ph.drop_tables, &mut ph.drop_early_objects, &mut ph.props, &mut ph.validate, &mut ph.outside] {
         phase.retain(|s| !s.item.as_ref().is_some_and(|i| wait.contains_key(i)));
     }
-    // A view that stays keeps its triggers.
-    let kept: BTreeSet<String> = restored.iter().filter(|q| wait.contains_key(&key(q, Part::Object { object: "view".into() }).id())).map(|q| key(q, Part::Object { object: "trigger".into() }).id()).collect();
-    ph.late_objects.retain(|s| !s.item.as_ref().is_some_and(|i| kept.contains(i)));
     let waits = |s: &Step| s.item.as_ref().is_some_and(|i| wait.contains_key(i));
     // A rename and a schema a new table needs are run all the same: they belong to no item, or the
     // baseline would record the waiting change as applied.
