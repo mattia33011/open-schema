@@ -156,11 +156,11 @@ fn unqualified(sql: &str, parsed: &pg_query::protobuf::ParseResult) -> Option<St
         taken: Vec<&'a str>,
     }
 
-    fn last<'a>(column: &'a Value) -> Option<&'a str> {
+    fn last(column: &Value) -> Option<&str> {
         column["fields"].as_array()?.last()?["node"]["String"]["sval"].as_str()
     }
 
-    fn select<'a>(s: &'a Value, out: &mut Vec<usize>) {
+    fn select(s: &Value, out: &mut Vec<usize>) {
         if !s["larg"].is_null() {
             select(&s["larg"], out);
             select(&s["rarg"], out);
