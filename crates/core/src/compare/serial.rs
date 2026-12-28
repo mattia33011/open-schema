@@ -49,6 +49,9 @@ pub fn follow_serials(project: &Schema, base: Option<&Baseline>, db: &mut Schema
         *c = short;
         gone.insert(sequence);
     }
-    db.opaque.retain(|o| !(o.kind == "sequence" && o.name.as_ref().is_some_and(|n| gone.contains(n))) && !lang.read_sequence_owner(o).is_some_and(|(q, _)| gone.contains(&q)));
+    db.opaque.retain(|o| {
+        let sequence = o.name.as_ref().filter(|_| o.kind == "sequence").cloned().or_else(|| lang.read_sequence_owner(o).map(|(q, _)| q));
+        sequence.is_none_or(|q| !gone.contains(&q))
+    });
     warnings
 }
