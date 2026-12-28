@@ -215,3 +215,17 @@ fn both_columns_of_a_foreign_key_change_type() {
     run(&pg, "keys", &from, &to);
     assert_eq!(pg.value("keys", "SELECT string_agg(z.a, '') FROM z JOIN y USING (a)"), "7");
 }
+
+/// An object of another kind takes the name of a table, and back (#185).
+#[test]
+fn a_name_goes_from_one_kind_of_object_to_another() {
+    let Some(pg) = Pg::start(None) else { return };
+    let table = "CREATE TABLE public.x (a int);";
+    let objects = ["CREATE VIEW public.x AS SELECT 1 AS a;", "CREATE MATERIALIZED VIEW public.x AS SELECT 1 AS a;", "CREATE SEQUENCE public.x;", "CREATE TYPE public.x AS (a int);"];
+    for (i, o) in objects.iter().enumerate() {
+        let (one, two) = (format!("one{i}"), format!("two{i}"));
+        let (a, b) = (read(&pg, &one, table).schema, read(&pg, &two, o).schema);
+        run(&pg, &one, &a, &b);
+        run(&pg, &two, &b, &a);
+    }
+}

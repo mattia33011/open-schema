@@ -1258,3 +1258,32 @@ fn a_foreign_key_waits_for_both_its_columns_to_change_type() {
         assert_eq!(statements(&sql(a, a, ""), &sql(b, b, "")).len(), 2, "{a} {b}");
     }
 }
+
+#[test]
+fn a_name_is_free_before_another_object_takes_it() {
+    let table = "CREATE TABLE s.x (a int);";
+    let objects = ["CREATE VIEW s.x AS SELECT 1 AS a;", "CREATE MATERIALIZED VIEW s.x AS SELECT 1 AS a;", "CREATE SEQUENCE s.x;", "CREATE TYPE s.x AS (a int);"];
+    for o in objects {
+        for (from, to) in [(table, o), (o, table)] {
+            let v = statements(from, to);
+            let first = |word: &str| v.iter().position(|s| s.starts_with(word) && !s.starts_with("CREATE SCHEMA")).unwrap();
+            assert!(first("DROP ") < first("CREATE "), "{from} -> {to}: {v:?}");
+        }
+    }
+    let v = statements(objects[2], objects[0]);
+    assert_eq!(v[0], "DROP SEQUENCE s.x;");
+    // A view that reads the table, and a foreign key towards it, go first.
+    let v = statements("CREATE TABLE s.x (a int PRIMARY KEY); CREATE TABLE s.y (a int, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.x); CREATE VIEW s.w AS SELECT a FROM s.x;", "CREATE TABLE s.y (a int); CREATE VIEW s.x AS SELECT a FROM s.y; CREATE VIEW s.w AS SELECT a FROM s.x;");
+    assert_eq!(v[..3], ["ALTER TABLE s.y DROP CONSTRAINT f;", "DROP VIEW s.w;", "DROP TABLE s.x;"]);
+}
+
+#[test]
+fn a_table_does_not_lose_its_rows_to_become_partitioned_or_stop_being() {
+    let (plain, parted) = ("CREATE TABLE s.x (a int);", "CREATE TABLE s.x (a int) PARTITION BY LIST (a);");
+    for (from, to) in [(plain, parted), (parted, plain)] {
+        let (steps, excluded) = migrate(&sch(from), &sch(to), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+        let items: BTreeSet<&str> = excluded.iter().map(|(i, _)| i.as_str()).collect();
+        assert!(steps.iter().all(|s| s.item.is_none()), "{steps:?}");
+        assert_eq!(items, BTreeSet::from(["table-text:s.x", "table:s.x"]));
+    }
+}
