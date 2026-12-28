@@ -172,6 +172,7 @@ const GRANTS: bool = true;
 
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
 pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
+    project.check_sql_files()?;
     let start = Instant::now();
     let mut conn = Conn::open(driver, &target.ds, secrets).await?;
     let read = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
@@ -203,6 +204,8 @@ pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Resu
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
 pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
+    // The files may have changed since the compare.
+    project.check_sql_files()?;
     let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?, Some(&c.version))?;
     apply::impacts(&mut *conn.reader, &mut p).await?;
     Ok(p)

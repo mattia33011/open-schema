@@ -186,6 +186,16 @@ impl Project {
         out
     }
 
+    /// An error when SQL files could not be read. Their objects are missing from the model: compared
+    /// with anything, they would look removed.
+    pub fn check_sql_files(&self) -> Result<(), String> {
+        let bad: Vec<&str> = self.invalid_files.iter().filter(|p| p.ends_with(".sql")).map(String::as_str).collect();
+        if bad.is_empty() {
+            return Ok(());
+        }
+        Err(crate::tr!("File SQL non validi, da correggere prima: {}", "Invalid SQL files, to correct first: {}", bad.join(", ")))
+    }
+
     /// Every file this Project owns, with its canonical content.
     pub fn render(&self) -> BTreeMap<String, String> {
         let mut files = layout::render_schema(&self.schema, &self.invalid_files);

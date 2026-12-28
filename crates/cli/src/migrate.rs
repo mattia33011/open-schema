@@ -145,6 +145,7 @@ pub fn write_all(dir: &Path, files: &[File], stale: &[String]) -> R<()> {
 
 pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> + Sync), out: &mut dyn Write) -> R<i32> {
     let project = Project::open(root).map_err(|e| (3, e))?;
+    project.check_sql_files().map_err(|e| (3, e))?;
     let dir = flyway_dir(&project)?;
     let names = listing(&dir);
     let vs = versioned(&names);
@@ -167,16 +168,15 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         None
     } else if let Some(r) = a.from {
         old_rev = r.to_string();
-        let s = git::state_at(root, Some(r)).map_err(|e| (2, e))?;
-        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(git::schema_at(root, r).map_err(|e| (2, e))?)
     } else if let Some(e) = a.from_env {
         Some(env_schema(&project, e, env)?)
     } else {
         let last = vs.iter().filter_map(|n| version_ts(n).map(|t| (t, *n))).max().and_then(|(_, n)| std::fs::read_to_string(dir.join(n)).ok()).and_then(|t| flyway::parse_from(&t));
         let rev = last.ok_or((2, open_schema_core::lang::pick("Nessuna migrazione di partenza: usa --baseline, --from <rif> o --from-env <ambiente>", "No migration to start from: use --baseline, --from <ref> or --from-env <environment>").to_string()))?;
-        let s = git::state_at(root, Some(&rev)).map_err(|e| (2, e))?;
+        let s = git::schema_at(root, &rev).map_err(|e| (2, e))?;
         old_rev = rev;
-        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(s)
     };
     let max_ts = vs.iter().filter_map(|n| version_ts(n)).max().unwrap_or("");
     let now: String = open_schema_core::review::iso_utc(std::time::SystemTime::now()).chars().filter(char::is_ascii_digit).take(12).collect();
