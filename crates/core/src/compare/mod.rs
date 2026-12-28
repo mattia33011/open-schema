@@ -338,7 +338,7 @@ pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
 
 /// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
 /// Triggers, kept as text, stay: a rename only guessed leaves their difference to Sync.
-fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
+pub(crate) fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
     let Ok(lang) = s.dialect.language() else { return };
     if let Some(mut t) = s.tables.remove(from) {
         t.name = to.clone();
