@@ -701,6 +701,16 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
     enums
 }
 
+/// Whether an object kept as text has this name, among those that share their names with tables.
+fn named(s: &Schema, q: &QName) -> bool {
+    s.opaque.iter().any(|o| matches!(o.kind.as_str(), "view" | "sequence" | "type") && o.name.as_ref() == Some(q))
+}
+
+/// Whether the table is in the model in `from` and only text in `to`.
+fn becomes_text(from: &Schema, to: &Schema, q: &QName) -> bool {
+    from.tables.contains_key(q) && !to.tables.contains_key(q) && to.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q))
+}
+
 /// The statements of each object kept as text, by kind and name.
 type Groups<'a> = BTreeMap<(String, QName), Vec<&'a Opaque>>;
 
@@ -985,7 +995,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let have: BTreeSet<&str> = cur.tables.keys().map(|q| q.schema.as_str()).chain(cur.opaque.iter().filter(|x| x.kind == "schema").filter_map(|x| x.name.as_ref().map(|n| n.name.as_str()))).collect();
     let declared: BTreeSet<&str> = to.opaque.iter().filter(|x| x.kind == "schema").filter_map(|x| x.name.as_ref().map(|n| n.name.as_str())).collect();
     let mut new_schemas = BTreeSet::new();
-    for q in to.tables.keys().filter(|q| !cur.tables.contains_key(*q)) {
+    for q in to.tables.keys().filter(|q| !cur.tables.contains_key(*q) && !becomes_text(to, &cur, q)) {
         if q.schema != "public" && !have.contains(q.schema.as_str()) && !declared.contains(q.schema.as_str()) && new_schemas.insert(q.schema.clone()) {
             ph.early_objects.push(st(format!("CREATE SCHEMA IF NOT EXISTS {}", quote_ident(&q.schema)), &key(q, Part::Table)));
         }
@@ -994,6 +1004,10 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     for (q, b) in &to.tables {
         let qq = quote_qname(q);
         let Some(a) = cur.tables.get(q) else {
+            if becomes_text(to, &cur, q) {
+                excluded.push((key(q, Part::Table).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(q))));
+                continue;
+            }
             // New table: created whole, its foreign keys after every table exists.
             let k = key(q, Part::Table);
             let mut plain = b.clone();
@@ -1135,8 +1149,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             ph.props.push(st(format!("ALTER TABLE {qq} OWNER TO {}", quote_ident(&roles(ow))), &k));
         }
     }
+    // Tables whose name goes to an object of another kind: they leave it before that is created.
+    let mut early_tables = vec![];
     for q in cur.tables.keys() {
-        if to.tables.contains_key(q) {
+        // One that becomes a table kept as text (partitioned, unlogged…) is left as it is.
+        if to.tables.contains_key(q) || becomes_text(&cur, to, q) {
             continue;
         }
         let k = key(q, Part::Table);
@@ -1155,7 +1172,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         for f in &cur.tables[q].foreign_keys {
             ph.drop_fks.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &k));
         }
-        ph.drop_tables.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
+        let into = if named(to, q) { &mut early_tables } else { &mut ph.drop_tables };
+        into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
 
     let (ga, gb) = (groups(&cur), groups(to));
@@ -1207,7 +1225,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let mut values: Vec<(QName, String, bool)> = vec![];
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
-        if kq.0 == "table" && gb.contains_key(kq) {
+        if kq.0 == "table" && (gb.contains_key(kq) || to.tables.contains_key(&kq.1)) {
             manual.insert(kq.clone());
             excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(&kq.1))));
             continue;
@@ -1263,6 +1281,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("{} {}: va rimosso a mano", "{} {}: remove it by hand", kq.0, object_name(&kq.1)))),
         }
     }
+    for q in cur.tables.keys().filter(|q| becomes_text(&cur, to, q)) {
+        manual.insert(("table".to_string(), q.clone()));
+        for part in [Part::Table, Part::Object { object: "table".into() }] {
+            excluded.push((key(q, part).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(q))));
+        }
+    }
     let dropped: BTreeSet<(String, QName)> = drops.iter().map(|(kq, _)| kq.clone()).collect();
     // These views are dropped and created again: what goes with them has to be created again too.
     let again: BTreeSet<QName> = dropped.iter().filter(|kq| kq.0 == "view" && gb.contains_key(*kq)).map(|(_, q)| q.clone()).collect();
@@ -1298,7 +1322,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
         // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
         // A removed function goes last when tables call it: they stop only after their own changes.
-        let last = removed && EARLY.contains(&kind.as_str()) && (kind != "function" || called_by_tables(&cur, &q));
+        let last = removed && EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(&q) || named(to, &q))) && (kind != "function" || called_by_tables(&cur, &q));
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
         let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
@@ -1314,6 +1338,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             });
         }
     }
+    ph.drop_objects.extend(early_tables);
     let vcreate = views_order(&gb);
     // The triggers of a view go with it: those that do not change are created again too.
     let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && again.contains(q) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
