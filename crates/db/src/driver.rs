@@ -5,6 +5,7 @@
 //! driver may one day run in a process of its own. Errors never contain the password.
 
 use crate::secret::Password;
+use open_schema_core::compare::{follow_project, Baseline, PlainTable};
 use open_schema_core::datasource::Datasource;
 use open_schema_core::model::{QName, Schema};
 use serde::{Deserialize, Serialize};
@@ -80,8 +81,18 @@ pub struct Server {
 pub struct ReadSchema {
     #[serde(with = "schema_lists")]
     pub schema: Schema,
+    /// The tables of `schema` kept as text only for their options, without them.
+    pub plain: Vec<PlainTable>,
     /// Objects that could not be read.
     pub warnings: Vec<String>,
+}
+
+impl ReadSchema {
+    /// The database as `project` is compared with it, and the warnings.
+    pub fn following(mut self, project: &Schema, base: Option<&Baseline>) -> (Schema, Vec<String>) {
+        self.warnings.extend(follow_project(project, base, &mut self.schema, &self.plain));
+        (self.schema, self.warnings)
+    }
 }
 
 /// A [`Schema`] has names as keys, which JSON does not: it is written as lists.
@@ -183,9 +194,10 @@ mod tests {
         let sql = "CREATE SCHEMA a;\nCREATE TABLE a.\"T x\" (id int PRIMARY KEY, n text DEFAULT 'a\"b' NOT NULL);\nCREATE TABLE a.u (id int REFERENCES a.\"T x\" (id));\nCREATE VIEW a.v AS SELECT id FROM a.u;\nGRANT SELECT ON TABLE a.v TO r;";
         let (schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
-        same(ReadSchema { schema, warnings: vec!["w".into()] });
+        let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()] }];
+        same(ReadSchema { schema, plain, warnings: vec!["w".into()] });
         #[cfg(debug_assertions)] // Other dialects are read only in development builds.
-        same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, warnings: vec![] });
+        same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, plain: vec![], warnings: vec![] });
         same(Server { version: "18.1".into(), database: "shop".into() });
         same(vec![Ran { result: Ok(Some(3)), ms: 2, notices: vec!["NOTICE: n".into()] }, Ran { result: Err("boom".into()), ms: 0, notices: vec![] }]);
         same(TestReport { version: "18.1".into(), latency_ms: 1, database: "d".into(), user: "u".into(), superuser: true, can_create: false, read_only: true, ssl: false });

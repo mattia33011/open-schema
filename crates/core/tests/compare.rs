@@ -1218,3 +1218,32 @@ fn a_view_without_a_baseline_may_be_the_same() {
     let next = compare(&sch(&changed), &sch(&db), Some(&b), &o);
     assert!(get(&next, "view:s.v").side == Side::Project && !get(&next, "view:s.v").maybe_same);
 }
+
+#[test]
+fn a_table_with_options_follows_the_project() {
+    use open_schema_core::compare::{follow_project, PlainTable};
+    let normal = "CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'c';";
+    let text = "CREATE TABLE s.t (id int) WITH (fillfactor=50);\nCOMMENT ON TABLE s.t IS 'c';";
+    let plain = [PlainTable { table: sch(normal).tables.into_values().next().unwrap(), options: vec!["fillfactor=50".into()] }];
+    let follow = |p: &str, base: Option<&Baseline>| {
+        let mut db = sch(text);
+        let w = follow_project(&sch(p), base, &mut db, &plain);
+        (db, w)
+    };
+    // A normal table in the Project: as without the options, and it is said.
+    let (db, w) = follow(normal, None);
+    assert_eq!((db.tables.len(), db.opaque.len(), w.len()), (1, 0, 1));
+    assert!(w[0].contains("s.t") && w[0].contains("fillfactor=50"), "{w:?}");
+    let ds = ds("");
+    assert!(compare(&sch(normal), &db, None, &opts(&ds)).changes.is_empty());
+    // Kept as text, or only in the database: with the options.
+    for p in [text, "", "CREATE TABLE s.other (x text);"] {
+        assert_eq!(follow(p, None), (sch(text), vec![]), "{p}");
+    }
+    // Removed from the Project, or renamed there: still the same table.
+    let o = opts(&ds);
+    assert_eq!(follow("", Some(&base(normal, normal, &o))).0.tables.len(), 1);
+    for p in ["-- @prior t\nCREATE TABLE s.new (id int, n int);", "CREATE TABLE s.new (id int);"] {
+        assert_eq!(follow(p, None).0.tables.len(), 1, "{p}");
+    }
+}

@@ -410,6 +410,7 @@
  "{path} is not in conflict": "{path} is niet in conflict",
  "{p} is not valid: fix the file before changing the diagram": "{p} is niet geldig: herstel het bestand voor je het diagram wijzigt",
  "{q} already exists: change it with the other operations or with SetTableSql": "{q} bestaat al: wijzig hem met de andere bewerkingen of met SetTableSql",
+ "{q}: options in the database that the Project does not have, not compared: {options}": "{q}: opties in de database die het Project niet heeft, niet vergeleken: {options}",
  "{table} has no readable columns": "{table} heeft geen leesbare kolommen",
  "{t} is not in the diagram": "{t} staat niet in het diagram",
  "{{n}} values longer than {n} characters": "{{n}} waarden langer dan {n} tekens",
