@@ -1370,3 +1370,18 @@ fn a_serial_of_the_project_is_the_sequence_of_the_database() {
     let (db, w) = follow(serial, None, &SERIAL_DB.replace("INCREMENT BY 1", "INCREMENT BY 5"));
     assert!(db.opaque.is_empty() && w.len() == 1 && w[0].contains("s.x_id_seq"), "{w:?}");
 }
+
+#[test]
+fn a_body_the_database_writes_again_may_be_the_same() {
+    let d = ds("");
+    let o = opts(&d);
+    let atomic = |b: &str| format!("CREATE FUNCTION s.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC {b}; END;");
+    let (p, t) = (atomic("SELECT max(a) FROM s.x"), atomic("SELECT max(x.a) AS max FROM s.x"));
+    let c = run(&p, &t, None, &o);
+    assert!(c.changes.len() == 1 && c.changes[0].maybe_same && c.changes[0].side == Side::TwoWay, "{:?}", c.changes);
+    // A baseline tells what changed; and a body kept as text is a difference.
+    let c = run(&p, &t, Some((&t, &t)), &o);
+    assert!(c.changes.len() == 1 && !c.changes[0].maybe_same);
+    let text = |b: &str| format!("CREATE FUNCTION s.f() RETURNS bigint LANGUAGE sql AS '{b}';");
+    assert!(!run(&text("SELECT 1"), &text("SELECT 2"), None, &o).changes[0].maybe_same);
+}

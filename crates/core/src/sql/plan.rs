@@ -816,7 +816,12 @@ fn created_again(a: &Table, b: &Table, sets: bool) -> BTreeMap<String, String> {
 /// A function whose body PostgreSQL reads when it is created (`BEGIN ATOMIC`), and then keeps from
 /// changes to what it names.
 fn is_atomic(stmts: &[&Opaque]) -> bool {
-    matches!(created(stmts), Some(NodeEnum::CreateFunctionStmt(f)) if f.sql_body.is_some())
+    stmts.iter().any(|o| reads_body(&o.sql))
+}
+
+pub(super) fn reads_body(sql: &str) -> bool {
+    let stmts = pg_query::parse(sql, 0).map(|r| r.protobuf.stmts).unwrap_or_default();
+    stmts.iter().any(|s| matches!(s.stmt.as_ref().and_then(|s| s.node.as_ref()), Some(NodeEnum::CreateFunctionStmt(f)) if f.sql_body.is_some()))
 }
 
 /// The triggers and the functions of [`is_atomic`] that use one of the columns.

@@ -271,8 +271,8 @@ db: string | null, rename: Rename | null,
  */
 blocked: string | null, 
 /**
- * A view with two different texts and no baseline to tell why: the database writes views again in
- * its own words, so it may be the same one. Applica never takes it by itself.
+ * A view, or a function whose body the database writes again in its own words, with two different
+ * texts and no baseline to tell why: so it may be the same one. Applica never takes it by itself.
  */
 maybe_same: boolean, };
 

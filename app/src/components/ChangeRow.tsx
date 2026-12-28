@@ -32,7 +32,7 @@ export function ChangeRow({ c, s, full, checked, onCheck, disabled, reason, chil
         <button className="link" style={{ color: 'var(--text)' }} aria-expanded={open} aria-label={tr('Dettaglio {0}', 'Details of {0}', name)} onClick={() => setOpen(!open)}>
           {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}<span className="mono">{name}</span>
         </button>
-        {c.maybe_same && <span className="tag yellow" title={tr('Il database riscrive le viste a modo suo: confronta i due testi prima di applicarla', 'The database writes views in its own way: compare the two texts before applying it')}>{tr('può essere la stessa', 'may be the same')}</span>}
+        {c.maybe_same && <span className="tag yellow" title={tr('Il database la riscrive a modo suo: confronta i due testi prima di applicarla', 'The database writes it in its own way: compare the two texts before applying it')}>{tr('può essere la stessa', 'may be the same')}</span>}
         {reason && <span className="tag yellow">{reason}</span>}
         <span className="meta">{children}</span>
       </div>
