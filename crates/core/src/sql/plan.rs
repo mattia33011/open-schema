@@ -759,6 +759,34 @@ fn retypes(a: &Column, b: &Column) -> bool {
     of(a) != of(b) || a.collation != b.collation
 }
 
+/// Whether a foreign key can join columns of these types: PostgreSQL has an operator between them.
+fn joins(a: &str, b: &str) -> bool {
+    let of = |t: &str| match type_parts(serial::base(t).unwrap_or(t)).0 {
+        "smallint" | "integer" | "bigint" => "integer".to_string(),
+        "varchar" | "text" => "text".to_string(),
+        "numeric" => "numeric".to_string(),
+        _ => t.to_string(),
+    };
+    of(a) == of(b)
+}
+
+/// The column of the foreign key that changes type, when the key could not stand between that change
+/// and the one of the column on the other side.
+fn parted_types(from: &Schema, to: &Schema, q: &QName, f: &ForeignKey) -> Option<ItemKey> {
+    let table = from.tables.get(&f.ref_table)?;
+    let primary = || table.constraints.iter().find_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns) } else { None });
+    let pointed = if f.ref_columns.is_empty() { primary()? } else { &f.ref_columns };
+    let types = |t: &QName, c: &String| {
+        let of = |s: &Schema| s.tables.get(t)?.columns.iter().find(|x| x.name == *c).map(|x| x.data_type.clone());
+        Some((of(from)?, of(to)?))
+    };
+    f.columns.iter().zip(pointed).find_map(|(c, r)| {
+        let ((c0, c1), (r0, r1)) = (types(q, c)?, types(&f.ref_table, r)?);
+        let changed = if c0 != c1 { Some((q, c)) } else if r0 != r1 { Some((&f.ref_table, r)) } else { None };
+        changed.filter(|_| !joins(&c0, &r1) || !joins(&c1, &r0)).map(|(t, c)| key(t, Part::Column { name: c.clone() }))
+    })
+}
+
 /// The columns dropped and added again, with the one whose change asks for it: those that
 /// [`regenerates`] says, and the generated ones that read a column of another type.
 fn created_again(a: &Table, b: &Table, sets: bool) -> BTreeMap<String, String> {
@@ -936,6 +964,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (&f.ref_columns == cols || (pk && f.ref_columns.is_empty()))) {
                     rebuild.insert((fq.clone(), f.name.clone()), None);
                 }
+            }
+        }
+    }
+
+    for (q, a) in &cur.tables {
+        for f in &a.foreign_keys {
+            if let Some(k) = parted_types(&cur, to, q, f) {
+                rebuild.entry((q.clone(), f.name.clone())).or_insert_with(|| Some(k.id()));
             }
         }
     }
