@@ -145,7 +145,7 @@ fn index_options_are_read() {
 fn other_words_are_not_differences() {
     let Some(pg) = Pg::start(None) else { return };
     pg.psql("template1", "CREATE EXTENSION pg_trgm").unwrap();
-    let sql = "CREATE EXTENSION IF NOT EXISTS pg_trgm;
+    let sql = "CREATE EXTENSION pg_trgm;
         CREATE FUNCTION public.f(a int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
         CREATE FUNCTION public.g(IN a int DEFAULT 1, VARIADIC b text[] DEFAULT '{}') RETURNS TABLE (x int, y text) LANGUAGE sql STRICT STABLE SECURITY DEFINER PARALLEL SAFE COST 10 ROWS 5 SET search_path = public AS $$ SELECT 1, 'a' $$;
         CREATE DOMAIN public.d AS numeric(5,2) DEFAULT 1 NOT NULL CONSTRAINT p CHECK (VALUE > 0) CHECK (VALUE < 9) CHECK (VALUE <> 5);

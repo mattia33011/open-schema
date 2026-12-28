@@ -326,6 +326,7 @@ pub(crate) fn object(sql: &str) -> Option<String> {
                 }
             }
         }
+        NodeEnum::CreateExtensionStmt(_) => v["node"]["CreateExtensionStmt"]["if_not_exists"] = false.into(),
         NodeEnum::CreateDomainStmt(_) => {
             let d = &mut v["node"]["CreateDomainStmt"];
             let name = d["domainname"].as_array()?.last()?["node"]["String"]["sval"].as_str()?.to_string();
