@@ -160,12 +160,17 @@ fn other_words_are_not_differences() {
     let sql = "CREATE EXTENSION pg_trgm;
         CREATE FUNCTION public.f(a int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
         CREATE FUNCTION public.g(IN a int DEFAULT 1, VARIADIC b text[] DEFAULT '{}') RETURNS TABLE (x int, y text) LANGUAGE sql STRICT STABLE SECURITY DEFINER PARALLEL SAFE COST 10 ROWS 5 SET search_path = public AS $$ SELECT 1, 'a' $$;
+        CREATE SEQUENCE public.sq;
         CREATE DOMAIN public.d AS numeric(5,2) DEFAULT 1 NOT NULL CONSTRAINT p CHECK (VALUE > 0) CHECK (VALUE < 9) CHECK (VALUE <> 5);
         CREATE TABLE public.x (a int, n numeric(12,2), d date, c char(2), t text,
           g text[] DEFAULT ARRAY['a'], l text DEFAULT 'a' || 'b', q real DEFAULT -1.5, r text DEFAULT upper('a'), m timestamptz DEFAULT now() + interval '1 day',
           s text GENERATED ALWAYS AS (t || 'x') STORED, p numeric(12,2) GENERATED ALWAYS AS (n * (1 + n / 100)) STORED,
+          b varbit(5), o bit(3) DEFAULT b'101', w int DEFAULT nextval('public.sq'),
+          CONSTRAINT k5 CHECK (t SIMILAR TO 'a%'), CONSTRAINT k6 CHECK ((a, n) = (1, 2)), CONSTRAINT k7 CHECK (d BETWEEN SYMMETRIC '2020-01-01' AND '2021-01-01'),
           CONSTRAINT k1 CHECK (extract(year FROM d) > 2000), CONSTRAINT k2 CHECK (c = upper(c)), CONSTRAINT k3 CHECK (x.a > 0), CONSTRAINT k4 CHECK (f(a) > 0));
-        CREATE INDEX i ON public.x USING gin (t gin_trgm_ops);";
+        CREATE INDEX i ON public.x USING gin (t gin_trgm_ops);
+        CREATE UNLOGGED TABLE public.u (a int PRIMARY KEY);
+        CREATE UNLOGGED TABLE public.v (a int REFERENCES public.u);";
     assert_eq!(changes(&pg, &sch(sql), &read(&pg, "words", &sql.replace("EXTENSION", "EXTENSION IF NOT EXISTS")).schema), []);
 }
 

@@ -1385,3 +1385,17 @@ fn a_body_the_database_writes_again_may_be_the_same() {
     let text = |b: &str| format!("CREATE FUNCTION s.f() RETURNS bigint LANGUAGE sql AS '{b}';");
     assert!(!run(&text("SELECT 1"), &text("SELECT 2"), None, &o).changes[0].maybe_same);
 }
+
+#[test]
+fn a_key_towards_a_table_kept_as_text_needs_no_columns() {
+    let d = ds("");
+    let o = opts(&d);
+    for key in ["CREATE UNLOGGED TABLE s.a (b int, a int PRIMARY KEY);", "CREATE UNLOGGED TABLE s.a (b int, a int, PRIMARY KEY (a));", "CREATE UNLOGGED TABLE s.a (b int, a int); ALTER TABLE s.a ADD CONSTRAINT k PRIMARY KEY (a);"] {
+        for kind in ["", "UNLOGGED"] {
+            let p = format!("{key} CREATE {kind} TABLE s.x (q int REFERENCES s.a);");
+            let t = |c: &str| format!("{key} CREATE {kind} TABLE s.x (q int); ALTER TABLE s.x ADD CONSTRAINT x_q_fkey FOREIGN KEY (q) REFERENCES s.a({c});");
+            assert!(run(&p, &t("a"), None, &o).changes.is_empty(), "{p}");
+            assert_eq!(run(&p, &t("b"), None, &o).changes.len(), 1, "{p}");
+        }
+    }
+}

@@ -131,6 +131,10 @@ impl Language for Postgres {
         alike::table(t)
     }
 
+    fn text_primary_key(&self, stmts: &[&Opaque]) -> Vec<String> {
+        text_table::primary_key(stmts)
+    }
+
     fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String> {
         text_table::key(stmts, primary_key)
     }

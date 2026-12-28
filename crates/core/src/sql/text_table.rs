@@ -234,6 +234,18 @@ fn table_extras(c: &mut CreateStmt) -> Option<(Vec<String>, Vec<Constr>)> {
     Some((out, exclusions))
 }
 
+/// The columns of the primary key of a table kept as text.
+pub(super) fn primary_key(stmts: &[&Opaque]) -> Vec<String> {
+    let of = |c: &Constr, column: Option<&str>| is(c, &[ConstrType::ConstrPrimary]).then(|| column.map_or_else(|| pg::strings(&c.keys), |c| vec![c.to_string()]));
+    let nodes = |v: &[Node], column: Option<&str>| v.iter().find_map(|n| if let Some(NodeEnum::Constraint(c)) = &n.node { of(c, column) } else { None });
+    let one = |o: &&Opaque| match pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.as_ref()?.node.as_ref()? {
+        NodeEnum::CreateStmt(c) => nodes(&c.table_elts, None).or_else(|| c.table_elts.iter().find_map(|n| if let Some(NodeEnum::ColumnDef(d)) = &n.node { nodes(&d.constraints, Some(&d.colname)) } else { None })),
+        NodeEnum::AlterTableStmt(a) => a.cmds.iter().find_map(|n| if let Some(NodeEnum::AlterTableCmd(c)) = &n.node { nodes(std::slice::from_ref(c.def.as_deref()?), None) } else { None }),
+        _ => None,
+    };
+    stmts.iter().find_map(one).unwrap_or_default()
+}
+
 /// `primary_key`: the columns a foreign key without columns refers to. `None` when the statements are not
 /// those of one table, or have something that cannot be told apart.
 pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String> {

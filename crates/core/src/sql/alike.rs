@@ -82,6 +82,8 @@ fn simple_cast(v: &Value, types: &Types) -> Option<Value> {
             t if TEXT.contains(&t) => Some(arg.clone()),
             // `-1` comes back as `'-1'::integer`.
             "int4" | "numeric" => number(s),
+            // `b'101'` comes back as `'101'::"bit"`.
+            "bit" if s.bytes().all(|b| matches!(b, b'0' | b'1')) => Some(json!({"node": {"AConst": {"isnull": false, "val": {"Bsval": {"bsval": format!("b{s}")}}}}})),
             _ => None,
         };
     }
@@ -116,9 +118,31 @@ fn uncast_column(v: &mut Value, types: &Types) {
     }
 }
 
+/// `(a, b) = (1, 2)` comes back as `a = 1 AND b = 2`.
+fn by_columns(op: &str, l: &Value, r: &Value, types: &Types) -> Option<Value> {
+    let row = |v: &Value| node(v, "RowExpr").and_then(|r| r["args"].as_array().cloned());
+    let (l, r) = (row(l)?, row(r)?);
+    let kind = match op {
+        "=" => BoolExprType::AndExpr,
+        "<>" => BoolExprType::OrExpr,
+        _ => return None,
+    };
+    let one = |(l, r): (&Value, &Value)| {
+        let mut v = operation(op, l, r);
+        simple_operation(&mut v["node"]["AExpr"], types).unwrap_or(v)
+    };
+    let args: Vec<Value> = l.iter().zip(&r).map(one).collect();
+    (l.len() == r.len()).then(|| json!({"node": {"BoolExpr": {"boolop": kind as i32, "args": args, "xpr": null}}}))
+}
+
 fn simple_operation(e: &mut Value, types: &Types) -> Option<Value> {
     let kind = AExprKind::try_from(e["kind"].as_i64()? as i32).ok()?;
     let op = e["name"].as_array()?.last()?["node"]["String"]["sval"].as_str()?.to_string();
+    if kind == AExprKind::AexprOp
+        && let Some(v) = by_columns(&op, &e["lexpr"], &e["rexpr"], types)
+    {
+        return Some(v);
+    }
     let compares = matches!(op.as_str(), "=" | "<>" | "<" | ">" | "<=" | ">=");
     if compares || matches!(op.as_str(), "+" | "-" | "*" | "/" | "%") {
         if compares || is_numeric(&e["rexpr"], types) {
@@ -150,7 +174,7 @@ fn simple_operation(e: &mut Value, types: &Types) -> Option<Value> {
     let (l, r) = (&e["lexpr"], &e["rexpr"]);
     let items = |v: &Value| v["node"]["List"]["items"].as_array().or(v["node"]["AArrayExpr"]["elements"].as_array()).cloned();
     match kind {
-        AExprKind::AexprLike | AExprKind::AexprIlike => Some(operation(&op, l, r)),
+        AExprKind::AexprLike | AExprKind::AexprIlike | AExprKind::AexprSimilar => Some(operation(&op, l, r)),
         AExprKind::AexprIn | AExprKind::AexprOpAny | AExprKind::AexprOpAll => {
             let list = items(r)?;
             let any = kind == AExprKind::AexprOpAny || (kind == AExprKind::AexprIn && op == "=");
@@ -166,6 +190,17 @@ fn simple_operation(e: &mut Value, types: &Types) -> Option<Value> {
                 both(BoolExprType::AndExpr, [operation(">=", l, low), operation("<=", l, high)])
             } else {
                 both(BoolExprType::OrExpr, [operation("<", l, low), operation(">", l, high)])
+            })
+        }
+        AExprKind::AexprBetweenSym | AExprKind::AexprNotBetweenSym => {
+            let list = items(r)?;
+            let [one, two] = list.as_slice() else { return None };
+            let inside = |low, high| both(BoolExprType::AndExpr, [operation(">=", l, low), operation("<=", l, high)]);
+            let outside = |low, high| both(BoolExprType::OrExpr, [operation("<", l, low), operation(">", l, high)]);
+            Some(if kind == AExprKind::AexprBetweenSym {
+                both(BoolExprType::OrExpr, [inside(one, two), inside(two, one)])
+            } else {
+                both(BoolExprType::AndExpr, [outside(one, two), outside(two, one)])
             })
         }
         AExprKind::AexprOp => Some(operation(&op, l, r)),
@@ -188,10 +223,25 @@ pub(super) fn simplify(v: &mut Value, types: &Types) {
             if text_function(v) {
                 v["node"]["FuncCall"]["args"].as_array_mut().into_iter().flatten().for_each(|a| uncast_column(a, types));
             }
+            of_sequence(v);
             unqualify(v);
             flatten(v);
         }
         _ => {}
+    }
+}
+
+/// `nextval('public.s'::regclass)` is `nextval('s')`.
+fn of_sequence(v: &mut Value) {
+    let name = node(v, "FuncCall").and_then(|f| f["funcname"].as_array()?.last()?["node"]["String"]["sval"].as_str());
+    if name.is_some_and(|n| matches!(n, "nextval" | "currval" | "setval"))
+        && let Some(s) = v["node"]["FuncCall"]["args"].get_mut(0)
+    {
+        uncast(s, "regclass");
+        let text = &mut s["node"]["AConst"]["val"]["Sval"]["sval"];
+        if let Some(bare) = text.as_str().and_then(|t| t.strip_prefix("public.")).map(String::from) {
+            *text = bare.into();
+        }
     }
 }
 
@@ -379,6 +429,13 @@ mod tests {
             ("extract(year FROM d) > 2000", "EXTRACT(year FROM d) > (2000)::numeric"),
             ("c = upper(c)", "(c)::text = upper((c)::text)"),
             ("t.a > 0 AND public.f(a) > 1", "(a > 0) AND (f(a) > 1)"),
+            ("(a, n) = (1, 2)", "(a = 1) AND (n = (2)::numeric)"),
+            ("(a, n) <> (1, 2)", "(a <> 1) OR (n <> (2)::numeric)"),
+            ("v SIMILAR TO 'a%'", "(v)::text ~ similar_to_escape('a%'::text)"),
+            ("a BETWEEN SYMMETRIC 1 AND 2", "((a >= 1) AND (a <= 2)) OR ((a >= 2) AND (a <= 1))"),
+            ("a NOT BETWEEN SYMMETRIC 1 AND 2", "((a < 1) OR (a > 2)) AND ((a < 2) OR (a > 1))"),
+            ("nextval('public.s') > 0", "nextval('s'::regclass) > 0"),
+            ("b'101' = b'1'", "'101'::\"bit\" = '1'::\"bit\""),
             ("v IN ('a', 'b')", "(v)::text = ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])"),
         ] {
             assert_eq!(check(project), check(db), "{project}");
@@ -406,6 +463,8 @@ mod tests {
             ("length(c) = 2", "length(c::text) = 2"),
             ("c = 'x'", "c::text = 'x'"),
             ("other.f(a) > 1", "f(a) > 1"),
+            ("(a, n) = (1, 2)", "(a = 1) OR (n = 2)"),
+            ("nextval('other.s') > 0", "nextval('s'::regclass) > 0"),
         ] {
             assert_ne!(check(a), check(b), "{a}");
         }

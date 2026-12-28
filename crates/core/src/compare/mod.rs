@@ -219,8 +219,12 @@ fn table_text(lang: &dyn Language, t: &Table, owner: bool) -> String {
     lang.write_table(&t)
 }
 
-/// The columns of the primary key; empty when it has none or the table is not a normal one.
-fn primary_key(s: &Schema, table: &QName) -> Vec<String> {
+/// The columns of the primary key; empty when it has none.
+fn primary_key(lang: &dyn Language, s: &Schema, table: &QName) -> Vec<String> {
+    if !s.tables.contains_key(table) {
+        let stmts: Vec<&Opaque> = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(table)).collect();
+        return lang.text_primary_key(&stmts);
+    }
     let keys = s.tables.get(table).into_iter().flat_map(|t| &t.constraints);
     keys.filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).next().unwrap_or_default()
 }
@@ -239,7 +243,7 @@ fn parts(lang: &dyn Language, s: &Schema, t: &Table, owner: bool) -> BTreeMap<Pa
         let mut full = f.clone();
         // Without columns a foreign key refers to the primary key, and the database names its columns.
         if full.ref_columns.is_empty() {
-            full.ref_columns = primary_key(s, &f.ref_table);
+            full.ref_columns = primary_key(lang, s, &f.ref_table);
         }
         m.insert(Part::ForeignKey { name: f.name.clone() }, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) });
     }
@@ -302,7 +306,7 @@ fn objects(lang: &dyn Language, s: &Schema, owners: &Owners) -> BTreeMap<ItemKey
             }
             let show = v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
             if matches!(&k.part, Part::Object { object } if object == "table")
-                && let Some(norm) = lang.comparable_text_table(&v, &|q| primary_key(s, q))
+                && let Some(norm) = lang.comparable_text_table(&v, &|q| primary_key(lang, s, q))
             {
                 return (k, Text { norm, show });
             }

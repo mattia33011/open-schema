@@ -97,7 +97,7 @@ pub fn normalize_type(t: &str) -> String {
         "pg_catalog.timetz" => "timetz",
         "pg_catalog.time" => "time",
         "pg_catalog.interval" => "interval",
-        other => other,
+        other => other.strip_prefix("pg_catalog.").unwrap_or(other),
     };
     format!("{short}{}", suffix.replace(", ", ","))
 }
