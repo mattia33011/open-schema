@@ -463,7 +463,7 @@ fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: 
 /// PK / UNIQUE / CHECK / FK, either table-level or column-level (`column` is that column).
 fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], table: &mut Table, names: &mut Names, annotations: Vec<Annotation>) -> Result<(), String> {
     let keys = if c.keys.is_empty() { column.to_vec() } else { strings(&c.keys) };
-    let plain = !c.deferrable && !c.initdeferred && c.including.is_empty() && c.options.is_empty() && c.indexspace.is_empty() && c.indexname.is_empty();
+    let plain = !c.without_overlaps && !c.deferrable && !c.initdeferred && c.including.is_empty() && c.options.is_empty() && c.indexspace.is_empty() && c.indexname.is_empty();
     match ConstrType::try_from(c.contype) {
         Ok(ConstrType::ConstrPrimary) if plain => {
             let name = names.pick(&c.conname, (tname, "", "pkey"));
@@ -493,7 +493,7 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
 }
 
 fn fk_from(c: &protobuf::Constraint, tname: &str, column: &[String], names: &mut Names) -> Result<ForeignKey, String> {
-    if !c.fk_del_set_cols.is_empty() || c.fk_with_period || c.fk_matchtype == "p" || !c.is_enforced {
+    if !c.fk_del_set_cols.is_empty() || c.fk_with_period || c.pk_with_period || c.fk_matchtype == "p" || !c.is_enforced {
         return unsupported(crate::lang::pick("FK con opzioni non modellate", "FK with options that are not modelled"));
     }
     let columns = if c.fk_attrs.is_empty() { column.to_vec() } else { strings(&c.fk_attrs) };

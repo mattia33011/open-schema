@@ -85,7 +85,8 @@ fn an_older_server_is_read_too() {
 }
 
 /// Written by hand, without the names and the words PostgreSQL gives back (#168).
-const BY_HAND: [&str; 12] = [
+const BY_HAND: [&str; 13] = [
+    "CREATE TABLE public.x (a int, r daterange, PRIMARY KEY (a, r WITHOUT OVERLAPS));",
     "CREATE TABLE public.x (a int4range, EXCLUDE USING gist (a WITH &&));",
     "CREATE TABLE public.x (a int, r int4range, s text, EXCLUDE USING gist (r WITH &&, (a + 1) WITH =) WHERE (s IN ('a', 'b')) DEFERRABLE);",
     "CREATE UNLOGGED TABLE public.x (id int PRIMARY KEY, n int UNIQUE CHECK (n > 0 AND n BETWEEN 1 AND 9), s varchar(9) DEFAULT 'q', CHECK (s <> ''), UNIQUE (n, s));",
