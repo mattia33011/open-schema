@@ -28,6 +28,14 @@ fn read_again(pg: &Pg, name: &str) -> ReadSchema {
     rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &[], true).await.unwrap() })
 }
 
+/// The plan from one schema to the other, run on the database that has the first.
+fn run(pg: &Pg, name: &str, from: &Schema, to: &Schema) {
+    let plan = from.dialect.language().unwrap().migrate(from, to, &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
+    assert_eq!(plan.excluded, []);
+    pg.psql(name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(changes(pg, to, &read_again(pg, name).schema), []);
+}
+
 fn changes(pg: &Pg, project: &Schema, db: &Schema) -> Vec<Change> {
     let ds = pg.datasource("t", "t");
     compare(project, db, None, &CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() }).unwrap().changes
@@ -193,9 +201,17 @@ fn the_type_changes_under_what_uses_the_column() {
     let from = read(&pg, "users", &format!("{}INSERT INTO public.x (a) VALUES (1), (2);", sql("int"))).schema;
     let mut to = from.clone();
     to.tables.values_mut().for_each(|t| t.columns[0].data_type = "bigint".into());
-    let plan = from.dialect.language().unwrap().migrate(&from, &to, &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
-    assert_eq!(plan.excluded, []);
-    pg.psql("users", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
-    assert_eq!(changes(&pg, &to, &read_again(&pg, "users").schema), []);
+    run(&pg, "users", &from, &to);
     assert_eq!(pg.value("users", "SELECT f() || ' ' || g()"), "2 4");
+}
+
+/// Both columns of a foreign key take a type that does not compare with the old one (#184).
+#[test]
+fn both_columns_of_a_foreign_key_change_type() {
+    let Some(pg) = Pg::start(None) else { return };
+    let from = read(&pg, "keys", "CREATE TABLE public.y (a int PRIMARY KEY); CREATE TABLE public.z (a int REFERENCES public.y); INSERT INTO public.y VALUES (7); INSERT INTO public.z VALUES (7);").schema;
+    let mut to = from.clone();
+    to.tables.values_mut().for_each(|t| t.columns[0].data_type = "text".into());
+    run(&pg, "keys", &from, &to);
+    assert_eq!(pg.value("keys", "SELECT string_agg(z.a, '') FROM z JOIN y USING (a)"), "7");
 }

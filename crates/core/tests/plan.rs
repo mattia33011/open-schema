@@ -1245,3 +1245,16 @@ fn a_body_postgres_reads_at_once_follows_what_it_names() {
     assert_eq!(again("s.x"), ["DROP VIEW", "DROP FUNCTION", "ALTER TABLE", "CREATE FUNCTION", "CREATE VIEW"]);
     assert_eq!(again("s.v"), ["DROP FUNCTION", "DROP VIEW", "ALTER TABLE", "CREATE VIEW", "CREATE FUNCTION"]);
 }
+
+#[test]
+fn a_foreign_key_waits_for_both_its_columns_to_change_type() {
+    let sql = |y: &str, z: &str, of: &str| format!("CREATE TABLE s.y (a {y} PRIMARY KEY); CREATE TABLE s.z (a {z}, CONSTRAINT f FOREIGN KEY (a) REFERENCES s.y{of});");
+    for of in ["", " (a)"] {
+        let v = statements(&sql("int", "bigint", of), &sql("text", "varchar(9)", of));
+        assert!(v.len() == 4 && v[0] == "ALTER TABLE s.z DROP CONSTRAINT f;" && v[3].starts_with("ALTER TABLE s.z ADD CONSTRAINT f FOREIGN KEY"), "{v:?}");
+    }
+    // PostgreSQL compares these: the key stays where it is.
+    for (a, b) in [("int", "bigint"), ("varchar(5)", "text"), ("numeric(5,2)", "numeric(9,2)")] {
+        assert_eq!(statements(&sql(a, a, ""), &sql(b, b, "")).len(), 2, "{a} {b}");
+    }
+}
