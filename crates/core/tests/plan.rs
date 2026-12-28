@@ -1196,3 +1196,52 @@ fn a_column_becomes_or_stops_being_a_serial() {
     let taken = steps(&format!("CREATE SEQUENCE s.x_id_seq;\n{}", t("int")), &format!("CREATE SEQUENCE s.x_id_seq;\n{}", t("serial")));
     assert!(taken.iter().any(|s| s == "CREATE SEQUENCE s.x_id_seq1 AS integer;"), "{taken:?}");
 }
+
+/// The statements that bring one text to the other.
+fn statements(from: &str, to: &str) -> Vec<String> {
+    let (steps, excluded) = migrate(&sch(from), &sch(to), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+    assert_eq!(excluded, []);
+    steps.into_iter().skip(1).map(|s| s.sql.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+}
+
+#[test]
+fn what_uses_a_column_goes_before_its_type_changes() {
+    let table = |a: &str| format!("CREATE TABLE s.x (a {a}, b int GENERATED ALWAYS AS (a * 2) STORED, c int GENERATED ALWAYS AS (1 + 1) STORED, CONSTRAINT k CHECK (b > 0)); COMMENT ON COLUMN s.x.b IS 'z';");
+    let (from, to) = (sch(&table("int")), sch(&table("bigint")));
+    let (steps, _) = migrate(&from, &to, &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+    // All of it belongs to the column that changes, and nothing is lost.
+    assert!(steps.iter().skip(1).all(|s| s.item.as_deref() == Some("column:s.x.a") && !s.destructive), "{steps:?}");
+    assert_eq!(
+        statements(&table("int"), &table("bigint")),
+        [
+            "ALTER TABLE s.x DROP CONSTRAINT k;",
+            "ALTER TABLE s.x DROP COLUMN b;",
+            "ALTER TABLE s.x ALTER COLUMN a TYPE bigint USING a::bigint;",
+            "ALTER TABLE s.x ADD COLUMN b integer GENERATED ALWAYS AS (a * 2) STORED;",
+            "ALTER TABLE s.x ADD CONSTRAINT k CHECK (b > 0);",
+            "COMMENT ON COLUMN s.x.b IS 'z';",
+        ]
+    );
+    assert_eq!(statements(&table("int"), "CREATE TABLE s.x (c int GENERATED ALWAYS AS (1 + 1) STORED);")[1..], ["ALTER TABLE s.x DROP COLUMN b;", "ALTER TABLE s.x DROP COLUMN a;"]);
+
+    let trigger = |a: &str, on: &str| format!("CREATE TABLE s.x (a {a}, b int); CREATE TRIGGER t BEFORE UPDATE {on} EXECUTE FUNCTION s.f();");
+    for on in ["OF a ON s.x FOR EACH ROW", "ON s.x FOR EACH ROW WHEN (new.a > 1)"] {
+        let v = statements(&trigger("int", on), &trigger("bigint", on));
+        assert!(v.len() == 3 && v[0] == "DROP TRIGGER t ON s.x;" && v[2].starts_with("CREATE TRIGGER t"), "{v:?}");
+    }
+    let on = "OF b ON s.x FOR EACH ROW";
+    assert_eq!(statements(&trigger("int", on), &trigger("bigint", on)).len(), 1);
+}
+
+#[test]
+fn a_body_postgres_reads_at_once_follows_what_it_names() {
+    let body = |of: &str| format!("CREATE FUNCTION s.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(a) FROM {of}; END;");
+    let table = |a: &str| format!("CREATE TABLE s.x (a {a}); CREATE VIEW s.v AS SELECT a FROM s.x;");
+    let order = |v: &[String]| v.iter().map(|s| s.split(' ').take(2).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>();
+    let new = |of| order(&statements("", &format!("{}{}", table("int"), body(of))));
+    assert_eq!(new("s.x"), ["CREATE SCHEMA", "CREATE TABLE", "CREATE FUNCTION", "CREATE VIEW"]);
+    assert_eq!(new("s.v"), ["CREATE SCHEMA", "CREATE TABLE", "CREATE VIEW", "CREATE FUNCTION"]);
+    let again = |of| order(&statements(&format!("{}{}", table("int"), body(of)), &format!("{}{}", table("bigint"), body(of))));
+    assert_eq!(again("s.x"), ["DROP VIEW", "DROP FUNCTION", "ALTER TABLE", "CREATE FUNCTION", "CREATE VIEW"]);
+    assert_eq!(again("s.v"), ["DROP FUNCTION", "DROP VIEW", "ALTER TABLE", "CREATE VIEW", "CREATE FUNCTION"]);
+}

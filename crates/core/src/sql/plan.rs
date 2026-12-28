@@ -753,14 +753,53 @@ fn type_unused(s: &Schema, q: &QName) -> bool {
     !named && !type_in_use(s, q, &BTreeSet::new())
 }
 
+/// Whether the type of the column is altered. A `serial` is an integer.
+fn retypes(a: &Column, b: &Column) -> bool {
+    let of = |c: &Column| serial::base(&c.data_type).map_or_else(|| c.data_type.clone(), String::from);
+    of(a) != of(b) || a.collation != b.collation
+}
+
+/// The columns dropped and added again, with the one whose change asks for it: those that
+/// [`regenerates`] says, and the generated ones that read a column of another type.
+fn created_again(a: &Table, b: &Table, sets: bool) -> BTreeMap<String, String> {
+    let pairs: Vec<(&Column, &Column)> = a.columns.iter().filter_map(|c| Some((c, b.columns.iter().find(|x| x.name == c.name)?))).collect();
+    let mut out = BTreeMap::new();
+    for (c, x) in &pairs {
+        let read = c.generated.as_ref().filter(|_| x.generated.is_some()).and_then(|g| pairs.iter().find(|(y, z)| retypes(y, z) && y.name != c.name && expr_uses_column(&g.expr, &y.name)));
+        if regenerates(c, x, sets) {
+            out.insert(c.name.clone(), c.name.clone());
+        } else if let Some((y, _)) = read {
+            out.insert(c.name.clone(), y.name.clone());
+        }
+    }
+    out
+}
+
+/// A function whose body PostgreSQL reads when it is created (`BEGIN ATOMIC`), and then keeps from
+/// changes to what it names.
+fn is_atomic(stmts: &[&Opaque]) -> bool {
+    matches!(created(stmts), Some(NodeEnum::CreateFunctionStmt(f)) if f.sql_body.is_some())
+}
+
+/// The triggers and the functions of [`is_atomic`] that use one of the columns.
+fn others_reading(columns: &[Thing], g: &Groups) -> BTreeSet<(String, QName)> {
+    let uses = |v: &[&Opaque]| {
+        let mut r = Refs::default();
+        v.iter().for_each(|o| r.add(&o.sql));
+        columns.iter().any(|c| r.uses(c))
+    };
+    g.iter().filter(|((k, _), v)| !columns.is_empty() && (k == "trigger" || (k == "function" && is_atomic(v))) && uses(v)).map(|(kq, _)| kq.clone()).collect()
+}
+
 /// The columns of `from` that are altered in a way Postgres refuses while a view reads them: another
 /// type or collation, or created again. A view still names a renamed table or column as it was.
 fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) -> Vec<Thing> {
     let mut out = vec![];
     for (q, a) in &from.tables {
         let Some(b) = to.tables.get(q) else { continue };
+        let again = created_again(a, b, sets);
         for c in &a.columns {
-            if b.columns.iter().any(|x| x.name == c.name && (x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x, sets))) {
+            if again.contains_key(&c.name) || b.columns.iter().any(|x| x.name == c.name && retypes(c, x)) {
                 let table = renames.tables.iter().find(|(_, new)| new == q).map(|(old, _)| old);
                 let column = renames.columns.iter().find(|(t, _, new)| t == q && *new == c.name).map(|(_, old, _)| old);
                 for t in std::iter::once(q).chain(table) {
@@ -775,6 +814,9 @@ fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) ->
 /// The columns that change type or go away while a policy uses them, which PostgreSQL refuses.
 pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
     let mut out = vec![];
+    let mut cur = from.clone();
+    renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).for_each(|(old, new)| rename_table_in(&mut cur, old, new));
+    renames.columns.iter().for_each(|(q, old, new)| rename_column_in(&mut cur, q, old, new));
     for o in from.opaque.iter().filter(|o| o.name.is_none() && o.sql.to_uppercase().contains("POLICY")) {
         let Ok(parsed) = pg_query::parse(&o.sql, 0) else { continue };
         let Some(NodeEnum::CreatePolicyStmt(p)) = parsed.protobuf.stmts.first().and_then(|s| s.stmt.as_ref()?.node.clone()) else { continue };
@@ -783,9 +825,10 @@ pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, ve
         for (q, a) in &from.tables {
             let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
             let Some(b) = to.tables.get(now).filter(|_| used.relations.contains(q)) else { continue };
+            let again = cur.tables.get(now).map(|a| created_again(a, b, sets_expression(version))).unwrap_or_default();
             for c in &a.columns {
                 let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
-                let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| x.data_type != c.data_type || x.collation != c.collation || regenerates(c, x, sets_expression(version)));
+                let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| retypes(c, x) || again.contains_key(name));
                 if changes && used.columns.contains(&c.name) {
                     out.push((q.clone(), c.name.clone(), p.policy_name.clone()));
                 }
@@ -928,6 +971,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             }
             continue;
         };
+        // A generated column that reads another keeps it as it is: it goes before.
+        let again = created_again(a, b, sets);
+        for (c, by) in again.iter().filter(|(c, by)| c != by) {
+            ph.alter_columns.push(st(format!("ALTER TABLE {qq} DROP COLUMN {}", quote_ident(c)), &key(q, Part::Column { name: by.clone() })));
+        }
         // A generated column may read any of the others: it goes after them.
         let (generated, plain): (Vec<&Column>, Vec<&Column>) = b.columns.iter().partition(|c| c.generated.is_some());
         for c in plain.into_iter().chain(generated) {
@@ -944,15 +992,27 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 }
                 continue;
             };
-            let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
-            alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
+            let by = again.get(&c.name);
+            // Its values are computed again: nothing is lost.
+            let k = if let Some(by) = by.filter(|by| **by != c.name) {
+                let k = key(q, Part::Column { name: by.clone() });
+                ph.alter_columns.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k));
+                k
+            } else {
+                let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
+                alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
+                k
+            };
             // A column created again has no comment yet.
-            if old.comment != c.comment || (regenerates(old, c, sets) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
+            if old.comment != c.comment || (by.is_some() && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
                 let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
                 ph.props.push(st(format!("COMMENT ON COLUMN {qq}.{qc} IS {v}"), &k));
             }
         }
-        for c in a.columns.iter().filter(|c| !b.columns.iter().any(|x| x.name == c.name)) {
+        // Here too a generated column goes before the ones it reads.
+        let mut gone: Vec<&Column> = a.columns.iter().filter(|c| !b.columns.iter().any(|x| x.name == c.name)).collect();
+        gone.sort_by_key(|c| c.generated.is_none());
+        for c in gone {
             let k = key(q, Part::Column { name: c.name.clone() });
             let qc = quote_ident(&c.name);
             let s = st(format!("ALTER TABLE {qq} DROP COLUMN {qc}"), &k);
@@ -1063,7 +1123,15 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     }
 
     let (ga, gb) = (groups(&cur), groups(to));
-    let rebuilt = views_reading(&retyped_columns(&cur, to, renames, sets), &ga);
+    let retyped = retyped_columns(&cur, to, renames, sets);
+    let mut rebuilt = views_reading(&retyped, &ga);
+    // A body that PostgreSQL has read keeps the views it names too.
+    let views: Vec<QName> = rebuilt.iter().map(|(_, q)| q.clone()).collect();
+    let others = others_reading(&retyped, &ga);
+    let on_views = ga.iter().filter(|((k, _), v)| k == "function" && !views.is_empty() && is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| views.contains(r)))).map(|(kq, _)| kq.clone());
+    let bodies: BTreeSet<QName> = others.iter().cloned().chain(on_views).filter(|(k, _)| k == "function").map(|(_, q)| q).collect();
+    rebuilt.extend(others.into_iter().filter(|(k, _)| k == "trigger"));
+    rebuilt.extend(bodies.iter().map(|q| ("function".to_string(), q.clone())));
 
     // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
@@ -1075,7 +1143,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     stale.extend(rebuilt.iter().cloned());
     // So are the views and triggers that call a function to be dropped and created again, unless
     // something else keeps it in place.
-    let remade = remade_functions(&ga, &gb);
+    let mut remade = remade_functions(&ga, &gb);
+    remade.extend(bodies.into_iter().filter(|q| gb.contains_key(&("function".to_string(), q.clone()))));
     let mut held: BTreeSet<&QName> = BTreeSet::new();
     for q in &remade {
         let mut with_users = stale.clone();
@@ -1184,8 +1253,10 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
     let vdrop = views_order(&ga);
-    let rank = |k: &str| ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0);
-    drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    // A body that PostgreSQL reads at once needs the views it names: it goes before them, and comes after.
+    let on_view = |g: &Groups, q: &QName| g.get(&("function".to_string(), q.clone())).is_some_and(|v| is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| g.contains_key(&("view".to_string(), r.clone())))));
+    let rank = |k: &str, q: &QName| if k == "function" && on_view(&ga, q) { 0 } else { ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0) };
+    drops.sort_by_key(|((k, q), _)| (rank(k, q), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
     for ((kind, q), d) in drops {
         let k = key(&q, Part::Object { object: kind.clone() });
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
@@ -1211,8 +1282,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     // The triggers of a view go with it: those that do not change are created again too.
     let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && again.contains(q) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
     let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
-    let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
-    creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    let crank = |k: &str, q: &QName| if k == "function" && on_view(&gb, q) { 7 } else { ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8) };
+    creates.sort_by_key(|((k, q), _)| (crank(k, q), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
     for ((kind, q), stmts) in creates {
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
@@ -1223,7 +1294,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             ph.late_objects.push(st(owner.clone(), &k));
             continue;
         }
-        let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
+        // Such a body needs its tables and columns as they will be, unless they need the function first.
+        let late = kind == "function" && is_atomic(stmts) && stmts.iter().any(|o| !relations(&o.sql).is_empty()) && !called_by_tables(to, q);
+        let into = if EARLY.contains(&kind.as_str()) && !late { &mut ph.early_objects } else { &mut ph.late_objects };
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
     }
 
@@ -1289,11 +1362,11 @@ fn regenerates(a: &Column, b: &Column, sets: bool) -> bool {
 fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<String>>, cur: &Schema, a: &Table, b: &Table, sets: bool) {
     let q = &a.name;
     let qq = quote_qname(q);
-    let columns: Vec<&str> = a.columns.iter().filter(|c| b.columns.iter().any(|x| x.name == c.name && regenerates(c, x, sets))).map(|c| c.name.as_str()).collect();
+    let columns = created_again(a, b, sets);
     if columns.is_empty() {
         return;
     }
-    let first = |uses: &dyn Fn(&str) -> bool| columns.iter().find(|c| uses(c)).map(|c| key(q, Part::Column { name: c.to_string() }));
+    let first = |uses: &dyn Fn(&str) -> bool| columns.iter().find(|(c, _)| uses(c)).map(|(_, by)| key(q, Part::Column { name: by.clone() }));
     // The column lists a foreign key can point at, among what is created again.
     let mut keys: Vec<(BTreeSet<&String>, ItemKey)> = vec![];
     let mut primary: &[String] = &[];
