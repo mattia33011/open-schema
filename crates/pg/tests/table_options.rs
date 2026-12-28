@@ -83,3 +83,31 @@ fn an_older_server_is_read_too() {
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     assert_eq!(r.plain[0].options, ["fillfactor=50", "a START WITH 5", "b STORAGE EXTERNAL"]);
 }
+
+/// Written by hand, without the names and the words PostgreSQL gives back (#168).
+const BY_HAND: [&str; 12] = [
+    "CREATE TABLE public.x (a int4range, EXCLUDE USING gist (a WITH &&));",
+    "CREATE TABLE public.x (a int, r int4range, s text, EXCLUDE USING gist (r WITH &&, (a + 1) WITH =) WHERE (s IN ('a', 'b')) DEFERRABLE);",
+    "CREATE UNLOGGED TABLE public.x (id int PRIMARY KEY, n int UNIQUE CHECK (n > 0 AND n BETWEEN 1 AND 9), s varchar(9) DEFAULT 'q', CHECK (s <> ''), UNIQUE (n, s));",
+    "CREATE UNLOGGED TABLE public.x (id int PRIMARY KEY, up int REFERENCES public.x, p int REFERENCES public.o ON DELETE CASCADE);",
+    "CREATE TABLE public.x (id int, a int UNIQUE DEFERRABLE INITIALLY DEFERRED, b int, UNIQUE (b) INCLUDE (a));",
+    "CREATE TABLE public.x (a int CHECK (a > 0) NO INHERIT, b int REFERENCES public.o DEFERRABLE);",
+    "CREATE TABLE public.x (id int GENERATED ALWAYS AS IDENTITY (INCREMENT 2 START 5) PRIMARY KEY) WITH (toast_tuple_target='200', fillfactor='50');",
+    "CREATE TABLE public.x (a text STORAGE extended COMPRESSION pglz, b text STORAGE main, c int NOT NULL);",
+    "CREATE TABLE public.x (id int, d date NOT NULL, PRIMARY KEY (id, d), CHECK (id IN (1, 2))) PARTITION BY RANGE (d);\nCREATE INDEX ON public.x (id);",
+    "CREATE TABLE public.y (id int, d date, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);\nCREATE TABLE public.x PARTITION OF public.y (CHECK (id > 0)) FOR VALUES FROM ('2024-01-01') TO ('2025-01-01');",
+    "CREATE TABLE public.x (b int UNIQUE, CHECK (b > 0)) INHERITS (public.o);",
+    "CREATE UNLOGGED TABLE public.x (a int, NOT NULL a);",
+];
+
+#[test]
+fn what_postgres_names_and_writes_again_is_not_a_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("template1", "CREATE EXTENSION btree_gist").unwrap();
+    for (i, sql) in BY_HAND.into_iter().enumerate() {
+        let sql = format!("CREATE EXTENSION IF NOT EXISTS btree_gist;\nCREATE TABLE public.o (id int PRIMARY KEY);\n{sql}\nCOMMENT ON COLUMN public.o.id IS 'c';");
+        let project = sch(&sql);
+        let (db, _) = read(&pg, &format!("d{i}"), &sql).following(&project, None);
+        assert_eq!(changes(&pg, &project, &db), [], "{sql}");
+    }
+}

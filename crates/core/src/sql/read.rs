@@ -316,7 +316,7 @@ fn constr(n: &Node) -> Option<&protobuf::Constraint> {
     }
 }
 
-fn table_from(cs: &protobuf::CreateStmt, inner: &[(usize, Annotation)]) -> Result<(Table, Vec<Annotation>), String> {
+pub(super) fn table_from(cs: &protobuf::CreateStmt, inner: &[(usize, Annotation)]) -> Result<(Table, Vec<Annotation>), String> {
     let rv = cs.relation.as_ref().ok_or(crate::lang::pick("CREATE TABLE senza nome", "CREATE TABLE without a name"))?;
     if rv.relpersistence != "p" {
         return unsupported(crate::lang::pick("tabella temporanea o unlogged", "temporary or unlogged table"));
@@ -366,11 +366,11 @@ fn table_from(cs: &protobuf::CreateStmt, inner: &[(usize, Annotation)]) -> Resul
 
 /// Default constraint names, Postgres convention, deduplicated with a numeric suffix.
 #[derive(Default)]
-struct Names(std::collections::HashSet<String>);
+pub(super) struct Names(std::collections::HashSet<String>);
 
 impl Names {
     /// `base` is `(table, columns, label)`, assembled and truncated like Postgres' makeObjectName.
-    fn pick(&mut self, explicit: &str, base: (&str, &str, &str)) -> String {
+    pub(super) fn pick(&mut self, explicit: &str, base: (&str, &str, &str)) -> String {
         if !explicit.is_empty() {
             self.0.insert(explicit.to_string());
             return explicit.to_string();
@@ -400,7 +400,7 @@ pub(crate) fn object_name(name1: &str, name2: &str, label: &str) -> String {
 }
 
 /// First column referenced by an expression (by position), used to name table-level CHECKs.
-fn first_column(expr: &Node) -> Option<String> {
+pub(super) fn first_column(expr: &Node) -> Option<String> {
     expr.node
         .as_ref()?
         .nodes()

@@ -130,6 +130,9 @@ pub trait Language: Sync {
     /// The table with the texts of its parts as compared: what the database writes in its own words when
     /// it gives them back does not count. Such a text is a key, not to be shown or run.
     fn comparable_table(&self, t: &Table) -> Table;
+    /// The key of a table kept as text, from its statements. `primary_key` gives the columns of the primary key
+    /// of another table. `None`: its statements are compared one by one.
+    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String>;
     /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
