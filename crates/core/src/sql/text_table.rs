@@ -265,6 +265,9 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
     let mut t = schema.tables.remove(&q)?;
     let own: Vec<String> = t.constraints.iter().filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).flatten().collect();
     for c in &mut t.columns {
+        if let Some(x) = super::serial::expanded(&q, c) {
+            *c = x;
+        }
         c.not_null |= c.identity.is_some() || own.contains(&c.name);
     }
     for f in t.foreign_keys.iter_mut().filter(|f| f.ref_columns.is_empty()) {

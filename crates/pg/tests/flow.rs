@@ -339,3 +339,38 @@ async fn a_table_with_options_stays_a_normal_one() {
     assert!(c.cmp.changes.iter().all(|x| x.id.starts_with("view:")), "{:?}", c.cmp.changes);
     assert_eq!(pg.value("dev", "SELECT reloptions::text FROM pg_class WHERE relname = 'person'"), "{fillfactor=50}");
 }
+
+/// A `serial` column is an integer with a sequence in the database (#172).
+#[tokio::test]
+async fn a_serial_column_is_not_a_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev", "test"], |_| {});
+    let file = s.root().join("schema/public/ticket.sql");
+    let write = |id: &str, rest: &str| std::fs::write(&file, format!("CREATE TABLE public.ticket (\n  id {id},\n  n integer{rest}\n);\n")).unwrap();
+    write("serial PRIMARY KEY", "");
+    align(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    // At the first contact too, without a baseline.
+    let baseline = s.root().join(".open-schema/baseline/dev");
+    std::fs::remove_dir_all(&baseline).unwrap();
+    let (_, c) = compare(&s, "dev").await;
+    assert!(c.cmp.first && c.cmp.changes.iter().all(|x| !x.id.contains("ticket")) && c.warnings.is_empty(), "{:?} {:?}", c.cmp.changes, c.warnings);
+
+    // Another integer, then no longer a serial, then a serial again over the rows that are there.
+    pg.psql("dev", "INSERT INTO public.ticket (n) VALUES (1), (2)").unwrap();
+    for id in ["bigserial PRIMARY KEY", "bigint PRIMARY KEY", "serial PRIMARY KEY"] {
+        write(id, "");
+        let (_, o) = align(&s, "dev").await;
+        assert_eq!(o.warning, None, "{id}");
+        let (_, c) = compare(&s, "dev").await;
+        assert!(c.cmp.changes.iter().all(|x| x.maybe_same || (x.id.starts_with("sequence:") && x.project.is_none())), "{id}: {:?}", c.cmp.changes);
+        assert!(c.warnings.is_empty(), "{id}: {:?}", c.warnings);
+    }
+    pg.psql("dev", "INSERT INTO public.ticket (n) VALUES (3)").unwrap();
+    assert_eq!(pg.value("dev", "SELECT string_agg(id::text, ',' ORDER BY id) FROM public.ticket"), "1,2,3");
+
+    // A sequence with options of its own is said, and stays.
+    pg.psql("test", "CREATE TABLE public.ticket (id serial PRIMARY KEY, n integer); ALTER SEQUENCE public.ticket_id_seq INCREMENT BY 5").unwrap();
+    let (_, c) = compare(&s, "test").await;
+    assert!(c.cmp.changes.iter().all(|x| !x.id.contains("ticket")) && c.warnings.iter().any(|w| w.contains("public.ticket_id_seq")), "{:?} {:?}", c.cmp.changes, c.warnings);
+}

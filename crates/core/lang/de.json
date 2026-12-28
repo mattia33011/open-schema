@@ -410,6 +410,7 @@
  "{path} is not in conflict": "{path} ist nicht im Konflikt",
  "{p} is not valid: fix the file before changing the diagram": "{p} ist nicht gültig: Korrigiere die Datei, bevor du das Diagramm änderst",
  "{q} already exists: change it with the other operations or with SetTableSql": "{q} existiert bereits: Ändere sie mit den anderen Operationen oder mit SetTableSql",
+ "{q}.{column}: the sequence {sequence} has options that “serial” does not have, not compared": "{q}.{column}: Die Sequenz {sequence} hat Optionen, die „serial“ nicht hat, nicht verglichen",
  "{q}: options in the database that the Project does not have, not compared: {options}": "{q}: Optionen in der Datenbank, die das Projekt nicht hat, nicht verglichen: {options}",
  "{table} has no readable columns": "{table} hat keine lesbaren Spalten",
  "{t} is not in the diagram": "{t} ist nicht im Diagramm",
