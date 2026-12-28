@@ -1314,3 +1314,11 @@ fn objects_come_after_the_ones_they_name() {
     let v = open_schema_core::ddl::full_script(&sch(body)).unwrap();
     assert!(v.last().unwrap().contains("FUNCTION s.f"), "{v:?}");
 }
+
+#[test]
+fn partitions_go_before_their_table() {
+    let sql = "CREATE TABLE s.p (a int, b int) PARTITION BY LIST (a); CREATE TABLE s.q PARTITION OF s.p FOR VALUES IN (1) PARTITION BY LIST (b); CREATE TABLE s.r PARTITION OF s.q FOR VALUES IN (1); CREATE TABLE s.a (c int) INHERITS (s.z); CREATE UNLOGGED TABLE s.z (a int);";
+    let v = statements(sql, "");
+    let at = |n: &str| v.iter().position(|s| s == &format!("DROP TABLE s.{n};")).unwrap();
+    assert!(at("r") < at("q") && at("q") < at("p") && at("a") < at("z"), "{v:?}");
+}

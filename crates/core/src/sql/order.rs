@@ -1,5 +1,6 @@
 //! The order among objects kept as text: each comes after the ones it names.
 
+use super::facts::relations;
 use super::pg::{quote_ident, quote_qname};
 use super::plan::{calls, mentions, reads_body};
 use crate::ddl::topo;
@@ -28,20 +29,22 @@ fn read_now(sql: &str) -> (String, bool) {
     }
 }
 
-/// For each object the others it needs, by position. Only types, sequences and functions are looked for.
+/// For each object the others it needs, by position. Only types, sequences and functions are looked for,
+/// and the tables that a table names.
 fn needs(objects: &[(&str, &QName, Vec<&str>)]) -> BTreeMap<usize, BTreeSet<usize>> {
     let names: Vec<(String, Option<String>)> = objects.iter().map(|(_, q, _)| (quote_qname(q), (q.schema == "public").then(|| quote_ident(&q.name)))).collect();
     let one = |(i, (kind, q, stmts)): (usize, &(&str, &QName, Vec<&str>))| {
         let texts: Vec<(String, bool)> = stmts.iter().map(|s| read_now(s)).collect();
+        let read: BTreeSet<QName> = if *kind == "table" { stmts.iter().flat_map(|s| relations(s)).collect() } else { BTreeSet::new() };
         let used = |j: usize| {
             let (other, name, _) = &objects[j];
             let (full, bare) = &names[j];
             (*other, *name) != (*kind, *q)
-                && texts.iter().any(|(text, by_name)| match *other {
+                && if *other == "table" { *kind == "table" && read.contains(name) } else { texts.iter().any(|(text, by_name)| match *other {
                     "function" if !by_name => calls(text, name),
                     "function" | "type" | "sequence" => mentions(text, full) || bare.as_ref().is_some_and(|b| mentions(text, b)),
                     _ => false,
-                })
+                }) }
         };
         (i, (0..objects.len()).filter(|j| used(*j)).collect())
     };

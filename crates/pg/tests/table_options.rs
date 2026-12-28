@@ -247,3 +247,17 @@ fn types_and_functions_are_created_in_the_order_they_need() {
     let script = open_schema_core::ddl::full_script(&one).unwrap().join("\n");
     assert_eq!(changes(&pg, &one, &read(&pg, "three", &script).schema), []);
 }
+
+/// A partitioned table goes with its partitions, a table with the ones that inherit from it (#188).
+#[test]
+fn partitions_are_dropped_before_their_table() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.p (a int, b int) PARTITION BY LIST (a);
+        CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1) PARTITION BY LIST (b);
+        CREATE TABLE public.p2 PARTITION OF public.p1 FOR VALUES IN (1);
+        CREATE UNLOGGED TABLE public.a (a int);
+        CREATE UNLOGGED TABLE public.b (c int) INHERITS (public.a);";
+    let one = read(&pg, "one", sql).schema;
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "one", &one, &empty);
+}

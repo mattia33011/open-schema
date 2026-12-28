@@ -1323,11 +1323,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let rank = |k: &str, q: &QName| if k == "function" && on_view(&ga, q) { 0 } else { ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0) };
     drops.sort_by_key(|((k, q), _)| (rank(k, q), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
     // Among those that can name one another, the ones that do go first.
-    let named_by = |k: &str, q: &QName| matches!(k, "function" | "sequence" | "type") && !(k == "function" && on_view(&ga, q));
+    let named_by = |k: &str, q: &QName| matches!(k, "table" | "function" | "sequence" | "type") && !(k == "function" && on_view(&ga, q));
     let (some, mut others): (Vec<Drop>, Vec<Drop>) = drops.into_iter().partition(|((k, q), _)| named_by(k, q));
     let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|(kq, _)| (kq.0.as_str(), &kq.1, ga[kq].iter().map(|o| o.sql.as_str()).collect())).collect();
     let sorted: Vec<Drop> = super::order::removal(&texts).into_iter().map(|i| some[i].clone()).collect();
-    let at = others.iter().position(|((k, q), _)| rank(k, q) > 2).unwrap_or(others.len());
+    let at = others.iter().position(|((k, q), _)| rank(k, q) > 1).unwrap_or(others.len());
     others.splice(at..at, sorted);
     for ((kind, q), d) in others {
         let k = key(&q, Part::Object { object: kind.clone() });
