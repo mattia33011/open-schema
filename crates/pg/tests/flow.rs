@@ -473,3 +473,22 @@ async fn sync_keeps_the_exact_text_of_bodies_and_strings() {
     let body = "SELECT string_agg(md5(prosrc), ',' ORDER BY proname) FROM pg_proc WHERE proname IN ('f', 'g')";
     assert_eq!(pg.value("again", body), pg.value("dev", body));
 }
+
+/// A view with triggers, a function with the name of a view or of a table: each keeps its own comments.
+#[tokio::test]
+async fn sync_of_objects_with_the_same_name_leaves_nothing() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql(
+        "dev",
+        "CREATE VIEW store.w AS SELECT 1 AS a; COMMENT ON VIEW store.w IS 'v'; COMMENT ON COLUMN store.w.a IS 'c'; CREATE FUNCTION store.w() RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE VIEW store.u AS SELECT 1 AS a; COMMENT ON COLUMN store.u.a IS 'c';
+        CREATE FUNCTION store.trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER t INSTEAD OF INSERT ON store.u FOR EACH ROW EXECUTE FUNCTION store.trg();
+        CREATE TABLE store.p (id int) PARTITION BY RANGE (id); CREATE INDEX p_i ON store.p (id); COMMENT ON TABLE store.p IS 'p'; CREATE FUNCTION store.p() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    assert!(Project::open(s.root()).unwrap().save().unwrap().written.is_empty());
+}
