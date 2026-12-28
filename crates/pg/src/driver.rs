@@ -27,8 +27,7 @@ impl Driver for Postgres {
 
 async fn schema(link: &mut Link, ds: &Datasource, scope: &[String], grants: bool) -> Result<ReadSchema, String> {
     let ds = Datasource { scope: scope.to_vec(), ..ds.clone() };
-    let (schema, warnings) = read_schema(link, &ds, grants).await?;
-    Ok(ReadSchema { schema, warnings })
+    read_schema(link, &ds, grants).await
 }
 
 impl driver::Reader for Reader {

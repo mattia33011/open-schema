@@ -11,9 +11,11 @@
 pub mod baseline;
 pub mod grants;
 pub mod key;
+pub mod options;
 pub mod sync;
 
 pub use key::{object_name, ItemKey, Part};
+pub use options::{follow_project, PlainTable};
 
 use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource};
 use crate::model::*;

@@ -2,7 +2,7 @@
 //! environment, read the database, compare, plan, apply and keep the baseline (SPEC §5).
 
 use crate::apply::{self, Outcome};
-use crate::driver::{Driver, ReadSchema, Reader, Stats, TableRows, TestReport, Writer};
+use crate::driver::{Driver, Reader, Stats, TableRows, TestReport, Writer};
 use crate::secret::{Password, Secrets};
 use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
@@ -174,15 +174,16 @@ const GRANTS: bool = true;
 pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
     let start = Instant::now();
     let mut conn = Conn::open(driver, &target.ds, secrets).await?;
-    let ReadSchema { schema: db, mut warnings } = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
+    let read = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
     let server = conn.reader.server().clone();
-    warnings.extend(ssl_warning(&target.ds, target.protected));
     // The baseline of another database (the datasource was edited) would show its tables as removed.
     let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
     let (base, meta) = match stored {
         Some((b, m)) => (Some(b), Some(m)),
         None => (None, None),
     };
+    let (db, mut warnings) = read.following(&project.schema, base.as_ref());
+    warnings.extend(ssl_warning(&target.ds, target.protected));
     let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?)?;
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let c = Compared { version: server.version, database: server.database, source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
@@ -211,7 +212,7 @@ pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o
     open_schema_core::datasource::check_apply(&c.target.ds, c.target.protected, &conn.reader.server().database, confirm)?;
     let mut writer = conn.driver.write(&conn.ds, conn.password.as_ref()).await?;
     let now = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
-    if now.schema != c.db {
+    if now.following(&project.schema, c.base.as_ref()).0 != c.db {
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
     let mut out = apply::execute(&mut *writer, &c.target.ds, c.target.protected, confirm, p, o).await?;
@@ -228,16 +229,17 @@ pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o
 /// Reads the database back and stores the baseline of the applied items.
 async fn baseline_after_apply(writer: &mut dyn Writer, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
     let after = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
+    let (after, _) = after.following(&project.schema, c.base.as_ref());
     let co = options(project, &c.target)?;
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
-    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after.schema, &co), &c.cmp, &applied);
+    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
     baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{Answer, Server};
+    use crate::driver::{Answer, ReadSchema, Server};
 
     /// A database without schemas and statistics: only what is mandatory.
     struct Plain(Server);
@@ -259,7 +261,7 @@ mod tests {
             &self.0
         }
         fn schema<'a>(&'a mut self, _: &'a Datasource, _: &'a [String], _: bool) -> Answer<'a, ReadSchema> {
-            Box::pin(async { Ok(ReadSchema { schema: Schema::default(), warnings: vec![] }) })
+            Box::pin(async { Ok(ReadSchema { schema: Schema::default(), plain: vec![], warnings: vec![] }) })
         }
         fn rows<'a>(&'a mut self, _: &'a QName, filter: &'a str, limit: u32) -> Answer<'a, TableRows> {
             Box::pin(async move { Ok(TableRows { columns: vec![filter.into()], rows: vec![vec![Some(limit.to_string())]] }) })

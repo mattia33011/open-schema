@@ -315,3 +315,27 @@ async fn a_view_created_again_keeps_the_privileges_given_by_hand() {
     assert_eq!(pg.value("dev", "SELECT has_table_privilege('report', 'store.v_order_total', 'SELECT')"), "t");
     assert_clean(&s, "dev").await;
 }
+
+/// Options that the Project does not have (#165): the table stays a normal one through Apply, rename included.
+#[tokio::test]
+async fn a_table_with_options_stays_a_normal_one() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql("dev", "ALTER TABLE public.\"user\" SET (fillfactor = 50)").unwrap();
+    let (_, c) = compare(&s, "dev").await;
+    assert!(c.cmp.changes.is_empty() && c.warnings.iter().any(|w| w.contains("public.user") && w.contains("fillfactor=50")), "{:?} {:?}", c.cmp.changes, c.warnings);
+
+    edit(&s, vec![ModelOp::RenameColumn { table: user(), column: "tags".into(), new_name: "labels".into() }]);
+    let (_, o) = align(&s, "dev").await;
+    assert_eq!(o.warning, None);
+    assert_clean(&s, "dev").await;
+    let to = QName::new("public", "person");
+    edit(&s, vec![ModelOp::RenameTable { table: user(), new_name: to }]);
+    let (p, _) = align(&s, "dev").await;
+    assert!(p.steps.iter().any(|x| x.sql.contains("RENAME TO")) && p.steps.iter().all(|x| !x.sql.contains("DROP TABLE")), "{:?}", p.steps);
+    // The views keep the old name in the Project: they are flagged, not changed.
+    let (_, c) = compare(&s, "dev").await;
+    assert!(c.cmp.changes.iter().all(|x| x.id.starts_with("view:")), "{:?}", c.cmp.changes);
+    assert_eq!(pg.value("dev", "SELECT reloptions::text FROM pg_class WHERE relname = 'person'"), "{fillfactor=50}");
+}

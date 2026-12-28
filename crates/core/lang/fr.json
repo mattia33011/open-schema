@@ -410,6 +410,7 @@
  "{path} is not in conflict": "{path} n’est pas en conflit",
  "{p} is not valid: fix the file before changing the diagram": "{p} n’est pas valide : corrigez le fichier avant de modifier le diagramme",
  "{q} already exists: change it with the other operations or with SetTableSql": "{q} existe déjà : modifiez-la avec les autres opérations ou avec SetTableSql",
+ "{q}: options in the database that the Project does not have, not compared: {options}": "{q} : options de la base de données absentes du Projet, non comparées : {options}",
  "{table} has no readable columns": "{table} n’a pas de colonnes lisibles",
  "{t} is not in the diagram": "{t} n’est pas dans le diagramme",
  "{{n}} values longer than {n} characters": "{{n}} valeurs de plus de {n} caractères",
