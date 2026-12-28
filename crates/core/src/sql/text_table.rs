@@ -2,7 +2,7 @@
 //! PostgreSQL gives and the words it uses do not count; the rest is added to the key as it is.
 
 use super::alike::{self, simplify, text, types};
-use super::read::{first_column, table_from, Item, Names, Stmt};
+use super::read::{only_column, table_from, Item, Names, Stmt};
 use super::same::{normalize_stmt, sequence, type_of};
 use super::{pg, write};
 use crate::model::*;
@@ -136,7 +136,7 @@ fn name(c: &mut Constr, table: &str, column: Option<&str>, names: &mut Names) {
         Ok(ConstrPrimary) => (String::new(), "pkey"),
         Ok(ConstrUnique) => (with_included(columns(&c.keys)), "key"),
         Ok(ConstrForeign) => (columns(&c.fk_attrs), "fkey"),
-        Ok(ConstrCheck) => (column.map(String::from).or_else(|| c.raw_expr.as_deref().and_then(first_column)).unwrap_or_default(), "check"),
+        Ok(ConstrCheck) => (c.raw_expr.as_deref().and_then(only_column).unwrap_or_default(), "check"),
         Ok(ConstrExclusion) => {
             // Each exclusion is a list: the element, and its operator.
             let element = |n: &Node| match &n.node {

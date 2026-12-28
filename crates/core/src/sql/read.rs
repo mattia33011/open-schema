@@ -399,18 +399,23 @@ pub(crate) fn object_name(name1: &str, name2: &str, label: &str) -> String {
     if b.is_empty() { format!("{a}_{label}") } else { format!("{a}_{b}_{label}") }
 }
 
-/// First column referenced by an expression (by position), used to name table-level CHECKs.
-pub(super) fn first_column(expr: &Node) -> Option<String> {
-    expr.node
-        .as_ref()?
-        .nodes()
-        .into_iter()
-        .filter_map(|(n, ..)| match n {
-            pg_query::NodeRef::ColumnRef(c) => strings(&c.fields).last().cloned().map(|name| (c.location, name)),
-            _ => None,
-        })
-        .min_by_key(|(loc, _)| *loc)
-        .map(|(_, n)| n)
+/// The column that names a CHECK without a name: Postgres puts it there only when the expression uses exactly one.
+pub(super) fn only_column(expr: &Node) -> Option<String> {
+    fn walk(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+        if let Some(c) = v.get("ColumnRef") {
+            let last = c["fields"].as_array().and_then(|f| f.last());
+            out.extend(last.and_then(|n| n["node"]["String"]["sval"].as_str()).map(String::from));
+            return;
+        }
+        match v {
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let mut columns = std::collections::BTreeSet::new();
+    walk(&serde_json::to_value(expr).ok()?, &mut columns);
+    (columns.len() == 1).then(|| columns.pop_first()).flatten()
 }
 
 fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: &mut Names, annotations: Vec<Annotation>) -> Result<Column, String> {
@@ -474,10 +479,7 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
             table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, annotations });
         }
         Ok(ConstrType::ConstrCheck) if !c.is_no_inherit && !c.skip_validation && c.is_enforced => {
-            let col = match column {
-                [col] => Some(col.clone()),
-                _ => c.raw_expr.as_deref().and_then(first_column),
-            };
+            let col = c.raw_expr.as_deref().and_then(only_column);
             let name = names.pick(&c.conname, (tname, col.as_deref().unwrap_or(""), "check"));
             let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("CHECK vuoto", "empty CHECK"))?)?;
             table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Check { expr }, annotations });
