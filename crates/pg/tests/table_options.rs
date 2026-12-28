@@ -229,3 +229,21 @@ fn a_name_goes_from_one_kind_of_object_to_another() {
         run(&pg, &two, &b, &a);
     }
 }
+
+/// Types and functions that need one another, against the order of their names (#187).
+#[test]
+fn types_and_functions_are_created_in_the_order_they_need() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE DOMAIN public.z AS int CHECK (VALUE > 0);
+        CREATE FUNCTION public.y(q int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+        CREATE DOMAIN public.a AS public.z CHECK (public.y(VALUE) > 0);
+        CREATE TYPE public.c AS ENUM ('x');
+        CREATE TYPE public.b AS (q public.c, r public.a[]);
+        CREATE TABLE public.t (a public.b);";
+    let one = read(&pg, "one", sql).schema;
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &one);
+    run(&pg, "two", &one, &empty);
+    let script = open_schema_core::ddl::full_script(&one).unwrap().join("\n");
+    assert_eq!(changes(&pg, &one, &read(&pg, "three", &script).schema), []);
+}
