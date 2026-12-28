@@ -357,6 +357,11 @@ pub(crate) fn rename_column_in(s: &mut Schema, q: &QName, from: &str, to: &str) 
     let Some(t) = s.tables.get_mut(q) else { return };
     let Some(c) = t.columns.iter_mut().find(|c| c.name == from) else { return };
     c.name = to.to_string();
+    for g in t.columns.iter_mut().filter_map(|c| c.generated.as_mut()) {
+        if let Ok(e) = lang.rename_column_in_expr(&g.expr, from, to) {
+            g.expr = e;
+        }
+    }
     for k in &mut t.constraints {
         match &mut k.kind {
             ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => rename(columns),

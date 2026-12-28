@@ -19,6 +19,10 @@ fn sch(sql: &str) -> Schema {
 fn read(pg: &Pg, name: &str, sql: &str) -> ReadSchema {
     pg.psql("postgres", &format!("CREATE DATABASE {name}")).unwrap();
     pg.psql(name, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    read_again(pg, name)
+}
+
+fn read_again(pg: &Pg, name: &str) -> ReadSchema {
     let ds = pg.datasource("t", name);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &[], true).await.unwrap() })
@@ -173,4 +177,25 @@ fn small_parts_are_read_and_run_again() {
     assert_eq!(changes(&pg, &sch(sql), &first.schema), []);
     let script = open_schema_core::ddl::full_script(&first.schema).unwrap().join("\n");
     assert_eq!(changes(&pg, &first.schema, &read(&pg, "two", &script).schema), [], "{script}");
+}
+
+/// What uses a column whose type changes is dropped before and created again after (#183).
+#[test]
+fn the_type_changes_under_what_uses_the_column() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |a: &str| format!("CREATE TABLE public.x (a {a}, n int, b int GENERATED ALWAYS AS (a * 2) STORED UNIQUE, CHECK (b > 0));
+        CREATE VIEW public.v AS SELECT a, b FROM public.x;
+        CREATE FUNCTION public.t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+        CREATE TRIGGER one BEFORE UPDATE OF a ON public.x FOR EACH ROW EXECUTE FUNCTION public.t();
+        CREATE TRIGGER two AFTER UPDATE ON public.x FOR EACH ROW WHEN (NEW.b > 1) EXECUTE FUNCTION public.t();
+        CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(a) FROM public.x; END;
+        CREATE FUNCTION public.g() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(b) FROM public.v; END;");
+    let from = read(&pg, "users", &format!("{}INSERT INTO public.x (a) VALUES (1), (2);", sql("int"))).schema;
+    let mut to = from.clone();
+    to.tables.values_mut().for_each(|t| t.columns[0].data_type = "bigint".into());
+    let plan = from.dialect.language().unwrap().migrate(&from, &to, &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
+    assert_eq!(plan.excluded, []);
+    pg.psql("users", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(changes(&pg, &to, &read_again(&pg, "users").schema), []);
+    assert_eq!(pg.value("users", "SELECT f() || ' ' || g()"), "2 4");
 }
