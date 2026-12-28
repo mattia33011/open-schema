@@ -154,7 +154,7 @@ fn other_words_are_not_differences() {
           s text GENERATED ALWAYS AS (t || 'x') STORED, p numeric(12,2) GENERATED ALWAYS AS (n * (1 + n / 100)) STORED,
           CONSTRAINT k1 CHECK (extract(year FROM d) > 2000), CONSTRAINT k2 CHECK (c = upper(c)), CONSTRAINT k3 CHECK (x.a > 0), CONSTRAINT k4 CHECK (f(a) > 0));
         CREATE INDEX i ON public.x USING gin (t gin_trgm_ops);";
-    assert_eq!(changes(&pg, &sch(sql), &read(&pg, "words", sql).schema), []);
+    assert_eq!(changes(&pg, &sch(sql), &read(&pg, "words", &sql.replace("EXTENSION", "EXTENSION IF NOT EXISTS")).schema), []);
 }
 
 /// Partitions with columns of their own, unlogged sequences, collations inside a type (#175).
