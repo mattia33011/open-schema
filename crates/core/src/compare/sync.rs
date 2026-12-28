@@ -5,7 +5,7 @@ use crate::model::*;
 use crate::ops::ModelOp;
 use crate::sql::write::terminate;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One item of a schema, as stored in it.
 #[derive(Clone, Debug, PartialEq)]
@@ -291,6 +291,19 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
 }
 
 use super::Side;
+
+/// The objects that the plan created again with the words of the Project: the database gives them back in
+/// new words, though nobody changed them. `ran`: the statements that were run.
+pub fn follow_created_again(b: &mut Baseline, project: &Schema, db_after: &Schema, cmp: &Comparison, ran: &[&str]) {
+    let changed: BTreeSet<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    for o in project.opaque.iter().filter(|o| ran.iter().any(|s| s.trim_end_matches(';') == o.sql.trim_end().trim_end_matches(';'))) {
+        let Some(name) = o.name.clone() else { continue };
+        let k = ItemKey::new(name, Part::Object { object: o.kind.clone() });
+        if !changed.contains(&k.id()) {
+            copy(&mut b.db, db_after, &k);
+        }
+    }
+}
 
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
     set_part(into, k, get_part(from, k));

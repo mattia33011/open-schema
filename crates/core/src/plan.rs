@@ -160,6 +160,8 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
             excluded.push((id, crate::tr!("La policy {by} usa la colonna: eliminala, applica la modifica e ricreala a mano", "The policy {by} uses the column: drop it, apply the change and create it again by hand")));
         }
     }
+    let changed: BTreeSet<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    lang.follow_types(&d, &mut target, &p, &renames, &|k| !changed.contains(&k.id()));
     let made = lang.migrate(&d, &target, &renames, o, version, &|r| role_to_db(co.ds, r));
     excluded.extend(made.excluded);
     Ok(Plan { steps: made.steps, excluded })

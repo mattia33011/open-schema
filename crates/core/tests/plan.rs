@@ -1322,3 +1322,13 @@ fn partitions_go_before_their_table() {
     let at = |n: &str| v.iter().position(|s| s == &format!("DROP TABLE s.{n};")).unwrap();
     assert!(at("r") < at("q") && at("q") < at("p") && at("a") < at("z"), "{v:?}");
 }
+
+#[test]
+fn expressions_on_a_column_of_another_type_are_read_again() {
+    let sql = |t: &str| format!("CREATE TYPE s.e AS ENUM ('a'); CREATE TABLE s.x (k {t}, n int, CONSTRAINT c CHECK (k <> 'b'), CONSTRAINT d CHECK (n > 0)); CREATE INDEX i ON s.x (n) WHERE k = 'a'; CREATE INDEX j ON s.x (k); CREATE INDEX l ON s.x (n) WHERE n > 0;");
+    let v = statements(&sql("text"), &sql("s.e"));
+    assert_eq!([&v[0], &v[1]], ["ALTER TABLE s.x DROP CONSTRAINT c;", "DROP INDEX s.i;"]);
+    assert!(v.len() == 5 && v[3] == "ALTER TABLE s.x ADD CONSTRAINT c CHECK (k <> 'b');" && v[4].starts_with("CREATE INDEX i "), "{v:?}");
+    // PostgreSQL compares these as they are.
+    assert_eq!(statements(&sql("text"), &sql("varchar(9)")).len(), 1);
+}

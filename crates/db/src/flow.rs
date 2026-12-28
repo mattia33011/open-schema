@@ -5,7 +5,7 @@ use crate::apply::{self, Outcome};
 use crate::driver::{Driver, Reader, Stats, TableRows, TestReport, Writer};
 use crate::secret::{Password, Secrets};
 use open_schema_core::compare::baseline::{self, Meta, Source};
-use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
+use open_schema_core::compare::sync::{base_after_apply, base_after_sync, follow_created_again, SyncChoice};
 use open_schema_core::compare::{follow_serials, compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, SslMode, Targets};
 use open_schema_core::model::{QName, Schema, Severity};
@@ -223,7 +223,7 @@ pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o
     let ids = apply::applied_items(&out);
     // The database has changed: from here on a failure is a warning, never the loss of the outcome.
     if !ids.is_empty()
-        && let Err(e) = baseline_after_apply(&mut *writer, project, c, &ids).await
+        && let Err(e) = baseline_after_apply(&mut *writer, project, c, p, &ids).await
     {
         out.warning = Some(open_schema_core::tr!("Le modifiche sono nel database, ma la baseline non è stata aggiornata: {e}", "The changes are in the database, but the baseline was not updated: {e}"));
     }
@@ -231,12 +231,15 @@ pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o
 }
 
 /// Reads the database back and stores the baseline of the applied items.
-async fn baseline_after_apply(writer: &mut dyn Writer, project: &Project, c: &Compared, ids: &[String]) -> Result<(), String> {
+async fn baseline_after_apply(writer: &mut dyn Writer, project: &Project, c: &Compared, p: &Plan, ids: &[String]) -> Result<(), String> {
     let after = writer.schema(&c.target.ds, &c.target.ds.scope, GRANTS).await?;
     let (after, _) = after.following(&project.schema, c.base.as_ref());
     let co = options(project, &c.target)?;
     let applied: Vec<_> = c.cmp.changes.iter().filter(|ch| ids.contains(&ch.id)).collect();
-    let b = base_after_apply(c.base.clone(), &prepare_project(&project.schema, &co), &prepare_db(&after, &co), &c.cmp, &applied);
+    let (mine, after) = (prepare_project(&project.schema, &co), prepare_db(&after, &co));
+    let mut b = base_after_apply(c.base.clone(), &mine, &after, &c.cmp, &applied);
+    let ran: Vec<&str> = p.steps.iter().filter(|s| s.item.as_ref().is_some_and(|i| ids.contains(i))).map(|s| s.sql.as_str()).collect();
+    follow_created_again(&mut b, &mine, &after, &c.cmp, &ran);
     baseline::save(&project.root, &c.target.ds.id, &b, &Meta { synced_at: iso_utc(SystemTime::now()), server_version: c.version.clone(), source: Some(c.source.clone()) })
 }
 
