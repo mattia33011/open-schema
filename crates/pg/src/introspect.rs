@@ -452,7 +452,8 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     );
     for r in rows(tx, &composites).await? {
         let (names, types): (Option<Vec<String>>, Option<Vec<String>>) = (r.get(2), r.get(3));
-        let (schemas, collations): (Option<Vec<Option<String>>>, Option<Vec<Option<String>>>) = (r.get(4), r.get(5));
+        type Names = Option<Vec<Option<String>>>;
+        let (schemas, collations): (Names, Names) = (r.get(4), r.get(5));
         let collations = schemas.unwrap_or_default().into_iter().zip(collations.unwrap_or_default()).map(|(s, n)| Some(QName::new(s?, n?)));
         push_type(qn(&r, 0), TypeKind::Composite(names.unwrap_or_default().into_iter().zip(types.unwrap_or_default()).zip(collations).map(|((n, t), c)| (n, t, c)).collect()));
     }
