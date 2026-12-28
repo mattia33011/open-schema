@@ -31,15 +31,15 @@ fn io(e: std::io::Error) -> (i32, String) {
 
 /// Items Applica takes by default: Project-side and first-contact differences, not conflicts,
 /// guesses from the database or blocked items; on first contact, never what only the database has
-/// (applying it would drop it), nor a view that may be the same: see [`left_out`].
+/// (applying it would drop it), nor what may be the same: see [`left_out`].
 pub fn default_apply(cmp: &Comparison) -> Vec<String> {
     let only_db = |c: &Change| c.side == Side::TwoWay && c.project.is_none();
     cmp.changes.iter().filter(|c| matches!(c.side, Side::Project | Side::TwoWay) && !only_db(c) && c.blocked.is_none() && !c.maybe_same && !c.rename.as_ref().is_some_and(|r| r.proposed)).map(|c| c.id.clone()).collect()
 }
 
-/// The views that may be the same in the database, with the reason why Applica leaves them out.
+/// What may be the same in the database, with the reason why Applica leaves them out.
 pub fn left_out(cmp: &Comparison) -> Vec<(String, String)> {
-    let why = open_schema_core::lang::pick("Può essere la stessa vista, scritta dal database a modo suo: confrontala nell'app", "It may be the same view, written by the database in its own way: compare it in the app");
+    let why = open_schema_core::lang::pick("Può essere la stessa, scritta dal database a modo suo: confrontala nell'app", "It may be the same one, written by the database in its own way: compare it in the app");
     cmp.changes.iter().filter(|c| c.maybe_same).map(|c| (c.id.clone(), why.to_string())).collect()
 }
 

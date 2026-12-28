@@ -127,7 +127,7 @@
  "Invalid value for the SSH tunnel: {v:?}": "Ongeldige waarde voor de SSH-tunnel: {v:?}",
  "Invalid {what}: {v:?}": "{what} ongeldig: {v:?}",
  "It depends on {}, which has to wait: apply it afterwards": "Hangt af van {}, dat moet wachten: pas het daarna toe",
- "It may be the same view, written by the database in its own way: compare it in the app": "Het kan dezelfde view zijn, door de database op eigen wijze geschreven: vergelijk hem in de app",
+ "It may be the same one, written by the database in its own way: compare it in the app": "Het kan dezelfde zijn, door de database op eigen wijze geschreven: vergelijk hem in de app",
  "It uses the value {} just added to the enum {}: apply it afterwards": "Gebruikt de waarde {} die net aan de enum {} is toegevoegd: pas het daarna toe",
  "JSON fields: {}": "JSON-velden: {}",
  "Lint errors in the Project: left out of Apply": "Lintfouten in het Project: buiten Toepassen gelaten",

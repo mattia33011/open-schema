@@ -598,7 +598,7 @@
  "The connections to PostgreSQL. The Project chooses which one each environment uses; the configuration stays on your computer, outside the Project.": "Die Verbindungen zu PostgreSQL. Das Projekt legt fest, welche jede Umgebung nutzt; die Konfiguration bleibt auf deinem Computer, außerhalb des Projekts.",
  "The constraint {0} is used by {1}: it cannot be removed.": "Das Constraint {0} wird von {1} verwendet: Es kann nicht entfernt werden.",
  "The database has no schemas.": "Die Datenbank hat keine Schemas.",
- "The database writes views in its own way: compare the two texts before applying it": "Die Datenbank schreibt Views auf ihre Weise: vor dem Anwenden beide Texte vergleichen",
+ "The database writes it in its own way: compare the two texts before applying it": "Die Datenbank schreibt sie auf ihre Weise: vor dem Anwenden beide Texte vergleichen",
  "The diagram has no tables.": "Das Diagramm hat keine Tabellen.",
  "The diagram is empty: add some tables, or analyze from \"All tables\".": "Das Diagramm ist leer: Füge Tabellen hinzu oder analysiere von „Alle Tabellen“ aus.",
  "The diagram with zoom and pan, and below it the documentation of its tables": "Das Diagramm mit Zoom und Verschieben, darunter die Dokumentation seiner Tabellen",

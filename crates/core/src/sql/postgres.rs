@@ -110,8 +110,8 @@ impl Language for Postgres {
         rewrite::rename_in_trigger(definition, from, to)
     }
 
-    fn rewrites_views(&self) -> bool {
-        true
+    fn rewrites(&self, kind: &str, sql: &str) -> bool {
+        kind == "view" || (kind == "function" && plan::reads_body(sql))
     }
 
     fn comparable_statement(&self, sql: &str) -> String {

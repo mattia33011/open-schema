@@ -127,7 +127,7 @@
  "Invalid value for the SSH tunnel: {v:?}": "Valor no válido para el túnel SSH: {v:?}",
  "Invalid {what}: {v:?}": "{what} no válido: {v:?}",
  "It depends on {}, which has to wait: apply it afterwards": "Depende de {}, que tiene que esperar: aplícalo después",
- "It may be the same view, written by the database in its own way: compare it in the app": "Puede ser la misma vista, escrita por la base de datos a su manera: compárala en la aplicación",
+ "It may be the same one, written by the database in its own way: compare it in the app": "Puede ser la misma, escrita por la base de datos a su manera: compárala en la aplicación",
  "It uses the value {} just added to the enum {}: apply it afterwards": "Usa el valor {} recién añadido al enum {}: aplícalo después",
  "JSON fields: {}": "Campos JSON: {}",
  "Lint errors in the Project: left out of Apply": "Errores de lint en el Proyecto: excluido de Aplicar",

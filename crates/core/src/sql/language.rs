@@ -120,8 +120,8 @@ pub trait Language: Sync {
     /// The trigger with every mention of the table `from` changed to `to`.
     fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String>;
 
-    /// Whether the database writes a view again in its own words instead of keeping the text it was given.
-    fn rewrites_views(&self) -> bool;
+    /// Whether the database writes the object again in its own words instead of keeping the text it was given.
+    fn rewrites(&self, kind: &str, sql: &str) -> bool;
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
     /// The columns of `from` whose change cannot run because of something the comparison does not show,
