@@ -134,3 +134,20 @@ fn index_options_are_read() {
     assert_eq!(db.tables.values().next().unwrap().indexes.len(), 2);
     assert_eq!(changes(&pg, &sch(sql), &db), []);
 }
+
+/// What PostgreSQL writes again in defaults, generated columns, functions and domains (#177).
+#[test]
+fn other_words_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("template1", "CREATE EXTENSION pg_trgm").unwrap();
+    let sql = "CREATE EXTENSION IF NOT EXISTS pg_trgm;
+        CREATE FUNCTION public.f(a int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+        CREATE FUNCTION public.g(IN a int DEFAULT 1, VARIADIC b text[] DEFAULT '{}') RETURNS TABLE (x int, y text) LANGUAGE sql STRICT STABLE SECURITY DEFINER PARALLEL SAFE COST 10 ROWS 5 SET search_path = public AS $$ SELECT 1, 'a' $$;
+        CREATE DOMAIN public.d AS numeric(5,2) DEFAULT 1 NOT NULL CONSTRAINT p CHECK (VALUE > 0) CHECK (VALUE < 9) CHECK (VALUE <> 5);
+        CREATE TABLE public.x (a int, n numeric(12,2), d date, c char(2), t text,
+          g text[] DEFAULT ARRAY['a'], l text DEFAULT 'a' || 'b', q real DEFAULT -1.5, r text DEFAULT upper('a'), m timestamptz DEFAULT now() + interval '1 day',
+          s text GENERATED ALWAYS AS (t || 'x') STORED, p numeric(12,2) GENERATED ALWAYS AS (n * (1 + n / 100)) STORED,
+          CONSTRAINT k1 CHECK (extract(year FROM d) > 2000), CONSTRAINT k2 CHECK (c = upper(c)), CONSTRAINT k3 CHECK (x.a > 0), CONSTRAINT k4 CHECK (f(a) > 0));
+        CREATE INDEX i ON public.x USING gin (t gin_trgm_ops);";
+    assert_eq!(changes(&pg, &sch(sql), &read(&pg, "words", sql).schema), []);
+}

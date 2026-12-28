@@ -90,9 +90,50 @@ fn simple_cast(v: &Value, types: &Types) -> Option<Value> {
     ((to == "text" && varchar) || (to == "text[]" && texts)).then(|| arg.clone())
 }
 
+/// Whether the value is a `numeric`, as far as it can be told: an integer constant beside it becomes one.
+fn is_numeric(v: &Value, types: &Types) -> bool {
+    if let Some(e) = node(v, "AExpr") {
+        let arithmetic = e["name"].as_array().and_then(|n| n.last()).and_then(|n| n["node"]["String"]["sval"].as_str()).is_some_and(|o| matches!(o, "+" | "-" | "*" | "/" | "%"));
+        return arithmetic && (is_numeric(&e["lexpr"], types) || is_numeric(&e["rexpr"], types));
+    }
+    column_type(v, types) == Some("numeric") || cast(v).is_some_and(|(_, t)| t == "numeric") || node(v, "AConst").is_some_and(|c| !c["val"]["Fval"].is_null())
+}
+
+/// Functions that take a `text` only: a shorter character type is cast to it without saying.
+const OF_TEXT: [&str; 10] = ["upper", "lower", "btrim", "ltrim", "rtrim", "substring", "replace", "left", "right", "md5"];
+
+fn text_function(v: &Value) -> bool {
+    node(v, "FuncCall").and_then(|f| f["funcname"].as_array()?.last()?["node"]["String"]["sval"].as_str()).is_some_and(|n| OF_TEXT.contains(&n))
+}
+
+/// `c::text` is `c` where nothing but a `text` fits.
+fn uncast_column(v: &mut Value, types: &Types) {
+    if let Some((arg, t)) = cast(v)
+        && t == "text"
+        && column_type(arg, types) == Some("bpchar")
+    {
+        *v = arg.clone();
+    }
+}
+
 fn simple_operation(e: &mut Value, types: &Types) -> Option<Value> {
     let kind = AExprKind::try_from(e["kind"].as_i64()? as i32).ok()?;
     let op = e["name"].as_array()?.last()?["node"]["String"]["sval"].as_str()?.to_string();
+    let compares = matches!(op.as_str(), "=" | "<>" | "<" | ">" | "<=" | ">=");
+    if compares || matches!(op.as_str(), "+" | "-" | "*" | "/" | "%") {
+        if compares || is_numeric(&e["rexpr"], types) {
+            uncast(&mut e["lexpr"], "numeric");
+        }
+        if compares || is_numeric(&e["lexpr"], types) {
+            uncast(&mut e["rexpr"], "numeric");
+        }
+    }
+    if compares && text_function(&e["rexpr"]) {
+        uncast_column(&mut e["lexpr"], types);
+    }
+    if compares && text_function(&e["lexpr"]) {
+        uncast_column(&mut e["rexpr"], types);
+    }
     // A constant takes the type of the column it is compared with.
     if let Some(t) = column_type(&e["lexpr"], types) {
         let r = &mut e["rexpr"]["node"];
@@ -144,8 +185,40 @@ pub(super) fn simplify(v: &mut Value, types: &Types) {
             } else if let Some(s) = v.get_mut("node").and_then(|n| n.get_mut("AExpr")).and_then(|e| simple_operation(e, types)) {
                 *v = s;
             }
+            if text_function(v) {
+                v["node"]["FuncCall"]["args"].as_array_mut().into_iter().flatten().for_each(|a| uncast_column(a, types));
+            }
+            unqualify(v);
             flatten(v);
         }
+        _ => {}
+    }
+}
+
+/// `public.f(x)` is `f(x)`: a name without a schema is of `public`, or of PostgreSQL. An operator class is found by its name.
+fn unqualify(v: &mut Value) {
+    if let Some(names) = v.get_mut("funcname").and_then(Value::as_array_mut)
+        && names.len() == 2
+        && names[0]["node"]["String"]["sval"].as_str().is_some_and(|s| matches!(s, "public" | "pg_catalog"))
+    {
+        names.remove(0);
+    }
+    if let Some(names) = v.get_mut("opclass").and_then(Value::as_array_mut)
+        && names.len() == 2
+    {
+        names.remove(0);
+    }
+}
+
+/// In the expressions of a table `t.a` can only be its column `a`.
+fn own_columns(v: &mut Value) {
+    if let Some(fields) = v.get_mut("ColumnRef").and_then(|c| c["fields"].as_array_mut()) {
+        fields.drain(..fields.len().saturating_sub(1));
+        return;
+    }
+    match v {
+        Value::Array(a) => a.iter_mut().for_each(own_columns),
+        Value::Object(m) => m.values_mut().for_each(own_columns),
         _ => {}
     }
 }
@@ -172,6 +245,7 @@ pub(super) fn text(mut v: Value) -> String {
 
 fn key(sql: &str, types: &Types) -> Option<String> {
     let mut v = serde_json::to_value(pg_query::parse(sql, 0).ok()?.protobuf.stmts).ok()?;
+    own_columns(&mut v);
     simplify(&mut v, types);
     Some(text(v))
 }
@@ -182,6 +256,7 @@ fn index_key(definition: &str, types: &Types) -> Option<String> {
     let NodeEnum::IndexStmt(i) = stmts.first_mut()?.stmt.as_mut()?.node.as_mut()? else { return None };
     let options = super::text_table::options(&std::mem::take(&mut i.options))?;
     let mut v = serde_json::to_value(stmts).ok()?;
+    own_columns(&mut v);
     simplify(&mut v, types);
     Some(format!("{} {options}", text(v)))
 }
@@ -200,6 +275,14 @@ pub(crate) fn table(t: &Table) -> Table {
     for c in &mut out.columns {
         c.default = super::same::default_text(c);
         c.data_type = one_dimension(&c.data_type);
+    }
+    if out.columns.iter().any(|c| c.default.is_some() || c.generated.is_some()) {
+        let types = types(t);
+        for e in out.columns.iter_mut().flat_map(|c| c.default.iter_mut().chain(c.generated.iter_mut().map(|g| &mut g.expr))) {
+            if let Some(k) = key(&format!("SELECT {e}"), &types) {
+                *e = k;
+            }
+        }
     }
     let checks = t.constraints.iter().any(|c| matches!(c.kind, ConstraintKind::Check { .. }));
     if !checks && t.indexes.is_empty() {
@@ -230,6 +313,9 @@ pub(crate) fn object(sql: &str) -> Option<String> {
             let f = &mut v["node"]["CreateFunctionStmt"];
             // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
             f["replace"] = false.into();
+            if let Some(options) = f["options"].as_array_mut() {
+                options.sort_by_key(|o| o["node"]["DefElem"]["defname"].as_str().unwrap_or_default().to_string());
+            }
             for p in f["parameters"].as_array_mut().into_iter().flatten() {
                 let p = &mut p["node"]["FunctionParameter"];
                 if p["mode"] == FunctionParameterMode::FuncParamDefault as i32 {
@@ -243,10 +329,19 @@ pub(crate) fn object(sql: &str) -> Option<String> {
         NodeEnum::CreateDomainStmt(_) => {
             let d = &mut v["node"]["CreateDomainStmt"];
             let name = d["domainname"].as_array()?.last()?["node"]["String"]["sval"].as_str()?.to_string();
-            let checks = d["constraints"].as_array_mut().into_iter().flatten().map(|c| &mut c["node"]["Constraint"]);
-            // The name PostgreSQL gives to the first check that has none.
-            if let Some(c) = checks.filter(|c| c["contype"] == pg_query::protobuf::ConstrType::ConstrCheck as i32).find(|c| c["conname"] == "") {
-                c["conname"] = format!("{name}_check").into();
+            // The names PostgreSQL gives to the checks that have none, and its order.
+            let constraints = d["constraints"].as_array_mut();
+            let is_check = |c: &Value| c["node"]["Constraint"]["contype"] == pg_query::protobuf::ConstrType::ConstrCheck as i32;
+            let named = |c: &Value| c["node"]["Constraint"]["conname"].as_str().unwrap_or_default().to_string();
+            if let Some(constraints) = constraints {
+                let mut names = super::read::Names::default();
+                constraints.iter().map(named).filter(|n| !n.is_empty()).for_each(|n| {
+                    names.pick(&n, ("", "", ""));
+                });
+                for c in constraints.iter_mut().filter(|c| is_check(c) && named(c).is_empty()) {
+                    c["node"]["Constraint"]["conname"] = names.pick("", (&name, "", "check")).into();
+                }
+                constraints.sort_by_key(|c| (named(c), c["node"]["Constraint"]["contype"].as_i64()));
             }
         }
         _ => return None,
@@ -260,7 +355,7 @@ mod tests {
     use super::*;
 
     fn check(expr: &str) -> String {
-        let cols = [("a", "int4"), ("n", "numeric"), ("s", "text"), ("v", "varchar"), ("d", "date")];
+        let cols = [("a", "int4"), ("n", "numeric"), ("s", "text"), ("v", "varchar"), ("d", "date"), ("c", "bpchar")];
         key(&format!("SELECT {expr}"), &cols.map(|(c, t)| (c.to_string(), t.to_string())).to_vec()).unwrap()
     }
 
@@ -279,6 +374,10 @@ mod tests {
             ("n > -1.5", "n > '-1.5'::numeric"),
             ("d > '2020-01-01'", "d > '2020-01-01'::date"),
             ("v = 'q'", "(v)::text = 'q'::text"),
+            ("n * (1 + n / 100) > 5", "(n * ((1)::numeric + (n / (100)::numeric))) > (5)::numeric"),
+            ("extract(year FROM d) > 2000", "EXTRACT(year FROM d) > (2000)::numeric"),
+            ("c = upper(c)", "(c)::text = upper((c)::text)"),
+            ("t.a > 0 AND public.f(a) > 1", "(a > 0) AND (f(a) > 1)"),
             ("v IN ('a', 'b')", "(v)::text = ANY ((ARRAY['a'::character varying, 'b'::character varying])::text[])"),
         ] {
             assert_eq!(check(project), check(db), "{project}");
@@ -301,10 +400,17 @@ mod tests {
             ("a::text = '1'", "a = '1'"),
             ("a > 1", "a::numeric > 1"),
             ("s = 'abc'::varchar(2)", "s = 'abc'"),
+            // Not the same number, and not the same length.
+            ("a / 2 > 1", "a / 2::numeric > 1"),
+            ("length(c) = 2", "length(c::text) = 2"),
+            ("c = 'x'", "c::text = 'x'"),
+            ("other.f(a) > 1", "f(a) > 1"),
         ] {
             assert_ne!(check(a), check(b), "{a}");
         }
         assert_ne!(object("CREATE DOMAIN d AS text CHECK (VALUE <> '')"), object("CREATE DOMAIN d AS text CONSTRAINT other CHECK (VALUE <> '')"));
+        assert_ne!(object("CREATE DOMAIN d AS int CHECK (VALUE > 0) CHECK (VALUE < 9)"), object("CREATE DOMAIN d AS int CHECK (VALUE > 0) CHECK (VALUE < 8)"));
+        assert_ne!(object("CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql STRICT AS 'SELECT 1'"), object("CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql STABLE AS 'SELECT 1'"));
         assert_ne!(object("CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1'"), object("CREATE FUNCTION f(OUT a int) RETURNS int LANGUAGE sql AS 'SELECT 1'"));
     }
 }
