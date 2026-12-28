@@ -9,7 +9,7 @@ use pg_query::NodeEnum;
 use serde_json::{json, Value};
 
 /// The columns an expression may name, with the key of their type.
-type Types = Vec<(String, String)>;
+pub(super) type Types = Vec<(String, String)>;
 
 const TEXT: [&str; 3] = ["text", "varchar", "bpchar"];
 
@@ -20,7 +20,7 @@ fn type_key(t: &Value) -> Option<String> {
     (!list("typmods")).then(|| format!("{name}{}", if list("array_bounds") { "[]" } else { "" }))
 }
 
-fn types(t: &Table) -> Types {
+pub(super) fn types(t: &Table) -> Types {
     let key = |c: &Column| {
         let mut v = serde_json::to_value(type_of(&c.data_type)?).ok()?;
         v["typmods"] = Value::Null;
@@ -133,7 +133,7 @@ fn simple_operation(e: &mut Value, types: &Types) -> Option<Value> {
 }
 
 /// From the leaves up: positions go away, and what PostgreSQL rewrites takes one form.
-fn simplify(v: &mut Value, types: &Types) {
+pub(super) fn simplify(v: &mut Value, types: &Types) {
     match v {
         Value::Array(a) => a.iter_mut().for_each(|x| simplify(x, types)),
         Value::Object(m) => {
@@ -165,7 +165,7 @@ fn flatten(v: &mut Value) {
 }
 
 /// The order of the fields depends on how `serde_json` is built: here it is always the same.
-fn text(mut v: Value) -> String {
+pub(super) fn text(mut v: Value) -> String {
     v.sort_all_objects();
     v.to_string()
 }

@@ -216,6 +216,12 @@ fn table_text(lang: &dyn Language, t: &Table, owner: bool) -> String {
     lang.write_table(&t)
 }
 
+/// The columns of the primary key; empty when it has none or the table is not a normal one.
+fn primary_key(s: &Schema, table: &QName) -> Vec<String> {
+    let keys = s.tables.get(table).into_iter().flat_map(|t| &t.constraints);
+    keys.filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).next().unwrap_or_default()
+}
+
 /// The parts of one table present on both sides; `s` is the schema it belongs to.
 fn parts(lang: &dyn Language, s: &Schema, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
@@ -230,8 +236,7 @@ fn parts(lang: &dyn Language, s: &Schema, t: &Table, owner: bool) -> BTreeMap<Pa
         let mut full = f.clone();
         // Without columns a foreign key refers to the primary key, and the database names its columns.
         if full.ref_columns.is_empty() {
-            let keys = s.tables.get(&f.ref_table).into_iter().flat_map(|r| &r.constraints);
-            full.ref_columns = keys.filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).next().unwrap_or_default();
+            full.ref_columns = primary_key(s, &f.ref_table);
         }
         m.insert(Part::ForeignKey { name: f.name.clone() }, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) });
     }
@@ -292,9 +297,14 @@ fn objects(lang: &dyn Language, s: &Schema, owners: &Owners) -> BTreeMap<ItemKey
             {
                 return (k, t);
             }
+            let show = v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
+            if matches!(&k.part, Part::Object { object } if object == "table")
+                && let Some(norm) = lang.comparable_text_table(&v, &|q| primary_key(s, q))
+            {
+                return (k, Text { norm, show });
+            }
             let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_statement(&o.sql)).collect();
             norm.sort();
-            let show = v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
             (k, Text { norm: norm.join(";\n"), show })
         })
         .collect()
