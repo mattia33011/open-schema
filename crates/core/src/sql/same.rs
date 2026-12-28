@@ -1,7 +1,7 @@
 //! Two ways of writing the same thing: Postgres gives back a default with its type (`'a'::text`) and
 //! a sequence with every option, the Project may leave them out.
 
-use super::language::Sequence;
+use super::language::{Domains, Sequence};
 use super::plan::{created, signature_type, text_of};
 use crate::model::*;
 use crate::sql::pg::{literal, quote_ident, quote_qname};
@@ -232,7 +232,12 @@ fn unqualified(sql: &str, parsed: &pg_query::protobuf::ParseResult) -> Option<St
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
-    if let Some(key) = super::alike::object(sql) {
+    normalize_with(sql, &Domains::new())
+}
+
+/// The same, where the domains say what a cast adds.
+pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
+    if let Some(key) = super::alike::object(sql, domains) {
         return key;
     }
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).

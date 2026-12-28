@@ -2,6 +2,7 @@
 //! PostgreSQL gives and the words it uses do not count; the rest is added to the key as it is.
 
 use super::alike::{self, simplify, text, types};
+use super::language::Domains;
 use super::read::{only_column, table_from, Item, Names, Stmt};
 use super::same::{normalize_stmt, sequence, type_of};
 use super::{pg, write};
@@ -248,7 +249,7 @@ pub(super) fn primary_key(stmts: &[&Opaque]) -> Vec<String> {
 
 /// `primary_key`: the columns a foreign key without columns refers to. `None` when the statements are not
 /// those of one table, or have something that cannot be told apart.
-pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String> {
+pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String> {
     let (mut create, mut added, mut rest) = (None, vec![], vec![]);
     for o in stmts {
         let mut parsed = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts;
@@ -285,13 +286,13 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
     for f in t.foreign_keys.iter_mut().filter(|f| f.ref_columns.is_empty()) {
         f.ref_columns = if f.ref_table == q { own.clone() } else { primary_key(&f.ref_table) };
     }
-    let types = types(&t);
+    let types = types(&t, domains);
     for e in exclusions {
         extras.push(json(e, &types)?);
     }
     extras.extend(schema.opaque.iter().map(|o| normalize_stmt(&o.sql)));
 
-    let t = alike::table(&t);
+    let t = alike::table(&t, domains);
     let comment = |c: &Column| c.comment.as_ref().map(|x| format!(" -- {x:?}")).unwrap_or_default();
     let mut lines = vec![format!("{q} {:?} {:?}", t.owner, t.comment)];
     lines.extend(t.columns.iter().map(|c| write::column_line(c) + &comment(c)));
