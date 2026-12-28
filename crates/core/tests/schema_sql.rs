@@ -157,7 +157,7 @@ fn implicit_names_follow_postgres() {
     let (schema, issues) = load(&[("a.sql", "create table t (a int, b int, check (b > a)); create index on t (a); create index on t (a);")]);
     assert!(issues.iter().all(|i| i.severity != Severity::Error), "{issues:?}");
     let t = &schema.tables[&QName::new("public", "t")];
-    assert_eq!(t.constraints[0].name, "t_b_check", "first column referenced by the expression");
+    assert_eq!(t.constraints[0].name, "t_check", "more than one column: none in the name");
     assert_eq!(t.indexes.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["t_a_idx", "t_a_idx1"]);
     let long = "x".repeat(70);
     let (s2, _) = load(&[("b.sql", &format!("create table {long} (id int primary key);"))]);
