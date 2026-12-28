@@ -186,5 +186,5 @@ pub(super) fn plain_columns(i: &Index) -> bool {
     let d = &i.definition;
     let Some(open) = d.find(" (").map(|p| p + 2) else { return false };
     let Some(close) = d[open..].find(')').map(|p| p + open) else { return false };
-    !i.unique && !d.contains(" WHERE ") && !d.contains(" USING ") && !d.contains(" INCLUDE ") && d[open..close] == pg::quote_list(&i.columns)
+    !i.unique && !d.contains(" WHERE ") && !d.contains(" USING ") && !d.contains(" INCLUDE ") && !d.contains(" WITH (") && d[open..close] == pg::quote_list(&i.columns)
 }

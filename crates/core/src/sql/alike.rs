@@ -176,6 +176,16 @@ fn key(sql: &str, types: &Types) -> Option<String> {
     Some(text(v))
 }
 
+/// `fillfactor = 50` comes back as `fillfactor='50'`.
+fn index_key(definition: &str, types: &Types) -> Option<String> {
+    let mut stmts = pg_query::parse(definition, 0).ok()?.protobuf.stmts;
+    let NodeEnum::IndexStmt(i) = stmts.first_mut()?.stmt.as_mut()?.node.as_mut()? else { return None };
+    let options = super::text_table::options(&std::mem::take(&mut i.options))?;
+    let mut v = serde_json::to_value(stmts).ok()?;
+    simplify(&mut v, types);
+    Some(format!("{} {options}", text(v)))
+}
+
 /// `text[][]` and `text[3]` are `text[]`: PostgreSQL does not keep the dimensions.
 fn one_dimension(t: &str) -> String {
     match t.split_once('[') {
@@ -204,7 +214,7 @@ pub(crate) fn table(t: &Table) -> Table {
         }
     }
     for i in &mut out.indexes {
-        i.definition = key(&i.definition, &types).unwrap_or_else(|| std::mem::take(&mut i.definition));
+        i.definition = index_key(&i.definition, &types).unwrap_or_else(|| std::mem::take(&mut i.definition));
     }
     out
 }
