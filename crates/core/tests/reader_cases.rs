@@ -257,8 +257,10 @@ fn warnings_point_at_their_line() {
 fn small_naming_and_typing_rules() {
     let types = |sql: &str| load(sql).0.tables.values().next().unwrap().columns.iter().map(|c| c.data_type.clone()).collect::<Vec<_>>();
     assert_eq!(types("CREATE TABLE t (a bpchar(3), b bpchar);"), ["char(3)", "bpchar"]);
-    // A column CHECK is named after its column, even when the expression starts with another one.
+    // A CHECK is named after a column only when it uses exactly one, also when it is written next to a column.
     let (s, _) = load("CREATE TABLE t (a int, b int CHECK (a < b));");
+    assert_eq!(s.tables.values().next().unwrap().constraints[0].name, "t_check");
+    let (s, _) = load("CREATE TABLE t (a int, b int, CHECK (b > 0 AND b < 9));");
     assert_eq!(s.tables.values().next().unwrap().constraints[0].name, "t_b_check");
     // Implicit names are cut to 63 bytes, and one of exactly 63 is kept whole.
     let col = "c".repeat(56); // tt_ + 56 + _key = 63 bytes

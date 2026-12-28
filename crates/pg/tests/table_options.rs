@@ -84,6 +84,18 @@ fn an_older_server_is_read_too() {
     assert_eq!(r.plain[0].options, ["fillfactor=50", "a START WITH 5", "b STORAGE EXTERNAL"]);
 }
 
+/// Checks without a name take the one PostgreSQL gives (#174).
+#[test]
+fn checks_are_named_as_postgres_does() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TYPE public.c AS (f int);\nCREATE TABLE public.x (a int CHECK (a > 0), b int CHECK (b > a), c int CHECK (true), k public.c, \"D e\" int, \
+        CHECK (a > 0 AND b > 0), CHECK (a > 1 OR a < -1), CHECK ((k).f > 0), CHECK (b > 2), CHECK (\"D e\" > 0), CHECK (1 > 0), CHECK (b > 0 AND a > 0));";
+    let names = |s: &Schema| s.tables.values().next().unwrap().constraints.iter().map(|c| (c.name.clone(), format!("{:?}", c.kind))).collect::<std::collections::BTreeMap<_, _>>();
+    let (project, db) = (sch(sql), read(&pg, "names", sql).schema);
+    assert_eq!(names(&project).into_keys().collect::<Vec<_>>(), names(&db).into_keys().collect::<Vec<_>>());
+    assert_eq!(changes(&pg, &project, &db), []);
+}
+
 /// Written by hand, without the names and the words PostgreSQL gives back (#168).
 const BY_HAND: [&str; 13] = [
     "CREATE TABLE public.x (a int, r daterange, PRIMARY KEY (a, r WITHOUT OVERLAPS));",
