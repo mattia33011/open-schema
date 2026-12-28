@@ -7,6 +7,7 @@ use open_schema_core::compare::PlainTable;
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
+use open_schema_core::sql::read::Item;
 use open_schema_core::sql::{assemble, parse_file};
 use open_schema_db::driver::ReadSchema;
 use std::collections::HashMap;
@@ -41,8 +42,8 @@ pub struct TypeRow {
 pub enum TypeKind {
     Enum(Vec<String>),
     Domain { base: String, collation: Option<QName>, default: Option<String>, not_null: bool, /** `(name, pg_get_constraintdef)` */ checks: Vec<(String, String)> },
-    /// `(attribute, type)`.
-    Composite(Vec<(String, String)>),
+    /// `(attribute, type, collation)`.
+    Composite(Vec<(String, String, Option<QName>)>),
     Range { subtype: String },
 }
 
@@ -53,6 +54,7 @@ pub struct SequenceRow {
     /// `start, increment, min, max, cache` as numbers in text.
     pub numbers: [String; 5],
     pub cycle: bool,
+    pub unlogged: bool,
     /// `(table, column)` for a serial column.
     pub owned_by: Option<(QName, String)>,
 }
@@ -126,6 +128,8 @@ pub struct ConstraintRow {
     pub def: String,
     /// As for columns.
     pub inherited: bool,
+    /// `WITH (…)` and tablespace of the index behind a primary key or a unique constraint.
+    pub storage: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -179,6 +183,39 @@ fn column_defs(cat: &Catalog, r: &Relation) -> Vec<String> {
     own.map(|c| (c, column_rest(c))).filter(|(_, rest)| !rest.is_empty()).map(|(c, rest)| format!("{} WITH OPTIONS{rest}", quote_ident(&c.name))).collect()
 }
 
+/// What a partition says of its columns: a default or a `NOT NULL` that its parent does not have.
+fn partition_columns(cat: &Catalog, r: &Relation) -> String {
+    let parent = r.partition_of.as_ref().and_then(|(p, _)| cat.relations.iter().find(|x| &x.name == p));
+    let own = |c: &ColumnRow| {
+        let up = parent?.columns.iter().find(|x| x.name == c.name)?;
+        let mut s = String::new();
+        if c.default != up.default && c.generated.is_empty() {
+            s += &format!(" DEFAULT {}", c.default.as_deref().unwrap_or("NULL"));
+        }
+        if c.not_null && !up.not_null {
+            s += " NOT NULL";
+        }
+        (!s.is_empty()).then(|| format!("{}{s}", quote_ident(&c.name)))
+    };
+    let own: Vec<String> = r.columns.iter().filter_map(own).collect();
+    if own.is_empty() { String::new() } else { format!(" ({})", own.join(", ")) }
+}
+
+impl ConstraintRow {
+    /// Whether the model has no place for this foreign key: it stays in the text of its table.
+    fn only_text(&self) -> bool {
+        self.kind == 'f' && parse_file(&format!("ALTER TABLE t ADD CONSTRAINT c {}", self.def)).is_ok_and(|(s, _)| s.iter().any(|s| matches!(s.item, Item::Opaque { .. })))
+    }
+
+    fn definition(&self) -> String {
+        // The storage goes after the last list of columns, before `DEFERRABLE`.
+        match (&self.storage, self.def.rfind(')')) {
+            (Some(s), Some(at)) => format!("{}{s}{}", &self.def[..=at], &self.def[at + 1..]),
+            _ => self.def.clone(),
+        }
+    }
+}
+
 /// `name=value` as SQL.
 fn storage_option(o: &str) -> String {
     let (name, value) = o.split_once('=').unwrap_or((o, "true"));
@@ -201,6 +238,8 @@ impl Relation {
             let own = c.sequence.iter().cloned().chain(c.storage.iter().map(|s| format!("STORAGE {s}"))).chain(c.compression.iter().map(|m| format!("COMPRESSION {m}")));
             out.extend(own.map(|x| format!("{} {x}", quote_ident(&c.name))));
         }
+        out.extend(self.constraints.iter().filter_map(|k| k.storage.as_ref().map(|s| format!("{}{s}", quote_ident(&k.name)))));
+        out.extend(self.constraints.iter().filter(|k| k.only_text()).map(|k| format!("{} {}", quote_ident(&k.name), k.def)));
         out
     }
 
@@ -209,7 +248,8 @@ impl Relation {
         for c in &mut r.columns {
             (c.sequence, c.storage, c.compression, c.inherited) = (None, None, None, false);
         }
-        r.constraints.iter_mut().for_each(|k| k.inherited = false);
+        r.constraints.retain(|k| !k.only_text());
+        r.constraints.iter_mut().for_each(|k| (k.inherited, k.storage) = (false, None));
         r
     }
 }
@@ -248,7 +288,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 }
                 s + ";"
             }
-            TypeKind::Composite(attrs) => format!("CREATE TYPE {q} AS ({});", attrs.iter().map(|(n, t)| format!("{} {t}", quote_ident(n))).collect::<Vec<_>>().join(", ")),
+            TypeKind::Composite(attrs) => format!("CREATE TYPE {q} AS ({});", attrs.iter().map(|(n, t, co)| format!("{} {t}{}", quote_ident(n), co.as_ref().map(|c| format!(" COLLATE {}", collation(c))).unwrap_or_default())).collect::<Vec<_>>().join(", ")),
             TypeKind::Range { subtype } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype});"),
         };
         add(&t.name.to_string(), sql);
@@ -257,7 +297,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         let q = quote_qname(&s.name);
         let [start, inc, min, max, cache] = &s.numbers;
         let cycle = if s.cycle { " CYCLE" } else { "" };
-        add(&s.name.to_string(), format!("CREATE SEQUENCE {q} AS {} INCREMENT BY {inc} MINVALUE {min} MAXVALUE {max} START WITH {start} CACHE {cache}{cycle};", s.data_type));
+        add(&s.name.to_string(), format!("CREATE {}SEQUENCE {q} AS {} INCREMENT BY {inc} MINVALUE {min} MAXVALUE {max} START WITH {start} CACHE {cache}{cycle};", if s.unlogged { "UNLOGGED " } else { "" }, s.data_type));
         if let Some((t, c)) = &s.owned_by {
             add(&s.name.to_string(), format!("ALTER SEQUENCE {q} OWNED BY {}.{};", quote_qname(t), quote_ident(c)));
         }
@@ -273,13 +313,13 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             }
             None => {
                 let mut s = format!("CREATE {}TABLE {q}", if r.unlogged { "UNLOGGED " } else { "" });
-                let (o, inline) = (&r.options, |k: &ConstraintRow| !child && k.kind != 'f' && !k.inherited);
+                let (o, inline) = (&r.options, |k: &ConstraintRow| !child && !k.inherited && (k.kind != 'f' || k.only_text()));
                 let elems: Vec<String> = if child { vec![] } else { column_defs(cat, r) }
                     .into_iter()
-                    .chain(r.constraints.iter().filter(|k| inline(k)).map(|k| format!("CONSTRAINT {} {}", quote_ident(&k.name), k.def)))
+                    .chain(r.constraints.iter().filter(|k| inline(k)).map(|k| format!("CONSTRAINT {} {}", quote_ident(&k.name), k.definition())))
                     .collect();
                 match &r.partition_of {
-                    Some((p, bound)) => s += &format!(" PARTITION OF {} {bound}", quote_qname(p)),
+                    Some((p, bound)) => s += &format!(" PARTITION OF {}{} {bound}", quote_qname(p), partition_columns(cat, r)),
                     None if o.of_type.is_some() => {
                         s += &format!(" OF {}", o.of_type.as_deref().unwrap_or_default());
                         if !elems.is_empty() {
@@ -308,8 +348,8 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             }
         };
         add(&label, create);
-        for k in r.constraints.iter().filter(|k| (child || k.kind == 'f') && !k.inherited) {
-            add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} {};", quote_ident(&k.name), k.def));
+        for k in r.constraints.iter().filter(|k| (child || (k.kind == 'f' && !k.only_text())) && !k.inherited) {
+            add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} {};", quote_ident(&k.name), k.definition()));
         }
         for i in &r.indexes {
             add(&label, format!("{i};"));
@@ -404,13 +444,17 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     }
     let composites = ty(
         "(SELECT array_agg(a.attname::text ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), \
-         (SELECT array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped)",
+         (SELECT array_agg(format_type(a.atttypid, a.atttypmod) ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), \
+         (SELECT array_agg(cn.nspname::text ORDER BY a.attnum) FROM pg_attribute a JOIN pg_type at ON at.oid = a.atttypid LEFT JOIN pg_collation co ON co.oid = a.attcollation AND a.attcollation <> at.typcollation LEFT JOIN pg_namespace cn ON cn.oid = co.collnamespace WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped), \
+         (SELECT array_agg(co.collname::text ORDER BY a.attnum) FROM pg_attribute a JOIN pg_type at ON at.oid = a.atttypid LEFT JOIN pg_collation co ON co.oid = a.attcollation AND a.attcollation <> at.typcollation WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped)",
         "JOIN pg_class c ON c.oid = t.typrelid",
         "AND t.typtype = 'c' AND c.relkind = 'c'",
     );
     for r in rows(tx, &composites).await? {
         let (names, types): (Option<Vec<String>>, Option<Vec<String>>) = (r.get(2), r.get(3));
-        push_type(qn(&r, 0), TypeKind::Composite(names.unwrap_or_default().into_iter().zip(types.unwrap_or_default()).collect()));
+        let (schemas, collations): (Option<Vec<Option<String>>>, Option<Vec<Option<String>>>) = (r.get(4), r.get(5));
+        let collations = schemas.unwrap_or_default().into_iter().zip(collations.unwrap_or_default()).map(|(s, n)| Some(QName::new(s?, n?)));
+        push_type(qn(&r, 0), TypeKind::Composite(names.unwrap_or_default().into_iter().zip(types.unwrap_or_default()).zip(collations).map(|((n, t), c)| (n, t, c)).collect()));
     }
     let ranges = ty(
         "format_type(g.rngsubtype, NULL), (g.rngcanonical = 0 AND g.rngsubdiff = 0 AND (g.rngcollation = 0 OR g.rngcollation = st.typcollation) AND EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = g.rngsubopc AND oc.opcdefault))",
@@ -430,7 +474,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         "SELECT n.nspname::text, c.relname::text, format_type(s.seqtypid, NULL), s.seqstart::text, s.seqincrement::text, s.seqmin::text, s.seqmax::text, s.seqcache::text, s.seqcycle, \
          (SELECT array[tn.nspname::text, tc.relname::text, a.attname::text] FROM pg_depend d JOIN pg_class tc ON tc.oid = d.refobjid JOIN pg_namespace tn ON tn.oid = tc.relnamespace \
           JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid \
-          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'a') \
+          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'a'), c.relpersistence = 'u' \
          FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE {ns} AND {} AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i') ORDER BY 1, 2",
         not_ext("pg_class", "c.oid")
@@ -439,7 +483,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         let name = qn(&r, 0);
         if included(ds, &name) {
             let owned_by = r.get::<_, Option<Vec<String>>>(9).map(|o| (QName::new(&o[0], &o[1]), o[2].clone()));
-            cat.sequences.push(SequenceRow { name, data_type: r.get(2), numbers: [r.get(3), r.get(4), r.get(5), r.get(6), r.get(7)], cycle: r.get(8), owned_by });
+            cat.sequences.push(SequenceRow { name, data_type: r.get(2), numbers: [r.get(3), r.get(4), r.get(5), r.get(6), r.get(7)], cycle: r.get(8), unlogged: r.get(10), owned_by });
         }
     }
 
@@ -522,9 +566,14 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         }
     }
     // Inherited constraints, indexes and triggers of partitions come from the parent.
-    for r in rows(tx, "SELECT k.conrelid, k.conname::text, k.contype::text, pg_get_constraintdef(k.oid), k.coninhcount > 0 AND NOT k.conislocal FROM pg_constraint k WHERE k.conrelid <> 0 AND k.contype IN ('p', 'u', 'c', 'x', 'f') AND k.conparentid = 0 ORDER BY k.conrelid, k.conname").await? {
+    for r in rows(tx, "SELECT k.conrelid, k.conname::text, k.contype::text, pg_get_constraintdef(k.oid), k.coninhcount > 0 AND NOT k.conislocal, \
+        CASE WHEN k.contype IN ('p', 'u') THEN ic.reloptions END, CASE WHEN k.contype IN ('p', 'u') THEN ts.spcname::text END \
+        FROM pg_constraint k LEFT JOIN pg_class ic ON ic.oid = k.conindid LEFT JOIN pg_tablespace ts ON ts.oid = ic.reltablespace WHERE k.conrelid <> 0 AND k.contype IN ('p', 'u', 'c', 'x', 'f') AND k.conparentid = 0 ORDER BY k.conrelid, k.conname").await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
-            cat.relations[i].constraints.push(ConstraintRow { name: r.get(1), kind: r.get::<_, String>(2).chars().next().unwrap_or('c'), def: r.get(3), inherited: r.get(4) });
+            let with = r.get::<_, Option<Vec<String>>>(5).map(|o| format!(" WITH ({})", o.iter().map(|w| storage_option(w)).collect::<Vec<_>>().join(", ")));
+            let tablespace = r.get::<_, Option<String>>(6).map(|t| format!(" USING INDEX TABLESPACE {}", quote_ident(&t)));
+            let storage = with.into_iter().chain(tablespace).reduce(|a, b| a + &b);
+            cat.relations[i].constraints.push(ConstraintRow { name: r.get(1), kind: r.get::<_, String>(2).chars().next().unwrap_or('c'), def: r.get(3), inherited: r.get(4), storage });
         }
     }
     // A partitioned index prints `ON ONLY`: without it, creating the index also creates the partitions' ones.
@@ -658,7 +707,7 @@ mod tests {
         let mut c = column(EVIL, "text");
         c.comment = Some("'; DROP TABLE v; --".into());
         t.columns = vec![c];
-        t.constraints = vec![ConstraintRow { name: EVIL.into(), kind: 'f', def: format!("FOREIGN KEY (\"{}\") REFERENCES a.b(id)", EVIL.replace('"', "\"\"")), inherited: false }];
+        t.constraints = vec![ConstraintRow { name: EVIL.into(), kind: 'f', def: format!("FOREIGN KEY (\"{}\") REFERENCES a.b(id)", EVIL.replace('"', "\"\"")), inherited: false, storage: None }];
         t.grants = vec![GrantRow { role: Some(EVIL.into()), privileges: vec!["SELECT".into()] }, GrantRow { role: None, privileges: vec!["SELECT".into()] }];
         let cat = Catalog {
             schemas: vec![SchemaRow { name: EVIL.into(), comment: Some("it's".into()) }],
@@ -694,7 +743,7 @@ mod tests {
         let mut other = column("o", "text");
         other.collation = Some(QName::new("my schema", "c1"));
         t.columns = vec![id, by, g, v, name, other];
-        t.constraints = vec![ConstraintRow { name: "t_pkey".into(), kind: 'p', def: "PRIMARY KEY (id)".into(), inherited: false }];
+        t.constraints = vec![ConstraintRow { name: "t_pkey".into(), kind: 'p', def: "PRIMARY KEY (id)".into(), inherited: false, storage: None }];
         let sql = render(&Catalog { relations: vec![t], ..Default::default() });
         for want in [
             "id bigint GENERATED ALWAYS AS IDENTITY NOT NULL",
@@ -721,7 +770,7 @@ mod tests {
         let mut view = relation(QName::new("public", "v"));
         view.view = Some(View { materialized: true, options: None, query: " SELECT 1 AS x;".into() });
         let cat = Catalog {
-            sequences: vec![SequenceRow { name: QName::new("public", "s"), data_type: "integer".into(), numbers: ["1".into(), "1".into(), "1".into(), "100".into(), "1".into()], cycle: true, owned_by: Some((parent.name.clone(), "d".into())) }],
+            sequences: vec![SequenceRow { name: QName::new("public", "s"), data_type: "integer".into(), numbers: ["1".into(), "1".into(), "1".into(), "100".into(), "1".into()], cycle: true, unlogged: false, owned_by: Some((parent.name.clone(), "d".into())) }],
             relations: vec![parent, child, view],
             ..Default::default()
         };
