@@ -1320,3 +1320,14 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         }
     }
 }
+
+#[test]
+fn the_storage_options_of_an_index_are_compared() {
+    let d = ds("");
+    let o = opts(&d);
+    let t = |options: &str| format!("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a){options};");
+    assert!(run(&t(" WITH (fillfactor = 50, deduplicate_items)"), &t(" WITH (deduplicate_items='true', fillfactor='50')"), None, &o).changes.is_empty());
+    for other in ["", " WITH (fillfactor='60')", " WITH (fillfactor='50', deduplicate_items='true')"] {
+        assert_eq!(ids(&run(&t(" WITH (fillfactor = 50)"), &t(other), None, &o)), ["index:s.t:i"], "{other}");
+    }
+}

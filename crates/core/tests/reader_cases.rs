@@ -231,10 +231,12 @@ fn each_unmodeled_fk_or_index_option_alone_keeps_the_statement_verbatim() {
         let (schema, _) = open_schema_core::sql::assemble(vec![("f.sql".into(), stmts)]);
         assert!(schema.tables.is_empty() && schema.opaque.len() == 1, "{sql}: {schema:?}");
     }
-    for sql in ["CREATE INDEX i ON t (a) TABLESPACE x;", "CREATE INDEX i ON t (a) WITH (fillfactor = 50);"] {
+    for (sql, text) in [("CREATE INDEX i ON t (a) TABLESPACE x;", true), ("CREATE INDEX i ON t (a) WITH (fillfactor = 50);", false)] {
         let (stmts, _) = open_schema_core::sql::parse_file(&format!("CREATE TABLE t (a int);\n{sql}")).unwrap();
         let (schema, _) = open_schema_core::sql::assemble(vec![("f.sql".into(), stmts)]);
-        assert!(schema.tables.values().next().unwrap().indexes.is_empty() && schema.opaque.len() == 1, "{sql}");
+        let indexes = &schema.tables.values().next().unwrap().indexes;
+        assert_eq!((indexes.is_empty(), schema.opaque.len()), (text, text as usize), "{sql}");
+        assert!(text || indexes[0].definition.ends_with("WITH (fillfactor=50)"), "{indexes:?}");
     }
 }
 

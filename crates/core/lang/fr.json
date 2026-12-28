@@ -304,7 +304,7 @@
  "index name already used in the schema, index not imported": "nom d’index déjà utilisé dans le schéma, index non importé",
  "index of {q}": "index de {q}",
  "index options ignored": "options de l’index ignorées",
- "index with a tablespace or WITH options": "index avec tablespace ou options WITH",
+ "index with a tablespace": "index avec tablespace",
  "index without a table": "index sans table",
  "index {other} cannot be converted to Postgres": "l’index {other} ne peut pas être converti en Postgres",
  "inheritance, partitions or OF type": "héritage, partitions ou OF type",

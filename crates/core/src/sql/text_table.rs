@@ -53,7 +53,7 @@ fn option_value(v: &Value) -> Option<String> {
     }
 }
 
-fn options(nodes: &[Node]) -> Option<String> {
+pub(super) fn options(nodes: &[Node]) -> Option<String> {
     let one = |n: &Node| match &n.node {
         Some(NodeEnum::DefElem(d)) => {
             let value = d.arg.as_ref().map_or(Some("true".into()), |a| option_value(&serde_json::to_value(a).ok()?))?;

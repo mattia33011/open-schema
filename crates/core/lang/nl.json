@@ -304,7 +304,7 @@
  "index name already used in the schema, index not imported": "indexnaam al in gebruik in het schema, index niet geïmporteerd",
  "index of {q}": "index van {q}",
  "index options ignored": "indexopties genegeerd",
- "index with a tablespace or WITH options": "index met een tablespace of WITH-opties",
+ "index with a tablespace": "index met een tablespace",
  "index without a table": "index zonder tabel",
  "index {other} cannot be converted to Postgres": "index {other} kan niet naar Postgres worden omgezet",
  "inheritance, partitions or OF type": "overerving, partities of OF type",

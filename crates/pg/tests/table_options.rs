@@ -124,3 +124,13 @@ fn what_postgres_names_and_writes_again_is_not_a_difference() {
         assert_eq!(changes(&pg, &project, &db), [], "{sql}");
     }
 }
+
+/// Their options come and go with Sync and Apply as the rest of the index (#176).
+#[test]
+fn index_options_are_read() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.x (a int, j jsonb);\nCREATE INDEX i ON public.x (a) WITH (fillfactor = 50, deduplicate_items = off) WHERE a > 0;\nCREATE INDEX g ON public.x USING gin (j) WITH (fastupdate = false);";
+    let db = read(&pg, "indexes", sql).schema;
+    assert_eq!(db.tables.values().next().unwrap().indexes.len(), 2);
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+}
