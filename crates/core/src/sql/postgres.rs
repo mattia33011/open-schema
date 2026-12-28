@@ -2,7 +2,7 @@
 
 use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, text_table, write};
+use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
@@ -136,6 +136,18 @@ impl Language for Postgres {
 
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)> {
         same::owner_statement(o)
+    }
+
+    fn is_serial(&self, data_type: &str) -> bool {
+        serial::base(data_type).is_some()
+    }
+
+    fn as_serial(&self, table: &QName, c: &Column, owner: &dyn Fn(&QName) -> Option<String>) -> Option<(Column, QName)> {
+        serial::shortened(table, c, owner)
+    }
+
+    fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool {
+        serial::is_usual(o, data_type)
     }
 
     fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {

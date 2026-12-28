@@ -13,6 +13,7 @@ pub mod read;
 pub mod rewrite;
 pub(crate) mod same;
 mod script;
+mod serial;
 mod text_table;
 pub mod write;
 

@@ -1166,3 +1166,33 @@ fn a_column_a_policy_uses_waits() {
     let (steps, left) = run("CREATE TABLE s.t (a int DEFAULT 1, b bigint);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}"));
     assert!(left.is_empty() && steps.len() == 2, "{steps:?} {left:?}");
 }
+
+#[test]
+fn a_column_becomes_or_stops_being_a_serial() {
+    let t = |id: &str| format!("CREATE TABLE s.x (id {id}, n int);");
+    let steps = |from: &str, to: &str| -> Vec<String> {
+        let (from, to) = (sch(from), sch(to));
+        let lang = from.dialect.language().unwrap();
+        lang.migrate(&from, &to, &Default::default(), &PlanOptions::default(), Some("18.1"), &|r| r.to_string()).steps.into_iter().map(|s| s.sql).filter(|s| !s.contains("check_function_bodies")).collect()
+    };
+    assert_eq!(steps(&t("serial"), &t("serial NOT NULL")).len(), 1);
+    assert_eq!(
+        steps(&t("int"), &t("serial")),
+        [
+            "ALTER TABLE s.x ALTER COLUMN id SET NOT NULL;",
+            "CREATE SEQUENCE s.x_id_seq AS integer;",
+            "ALTER SEQUENCE s.x_id_seq OWNED BY s.x.id;",
+            "SELECT setval('s.x_id_seq'::regclass, (SELECT COALESCE(max(id), 0) + 1 FROM s.x), false);",
+            "ALTER TABLE s.x ALTER COLUMN id SET DEFAULT nextval('s.x_id_seq'::regclass);",
+        ]
+    );
+    assert_eq!(steps(&t("serial"), &t("int")), ["ALTER TABLE s.x ALTER COLUMN id DROP DEFAULT;", "ALTER TABLE s.x ALTER COLUMN id DROP NOT NULL;"]);
+    let big = steps(&t("serial"), &t("bigserial"));
+    assert!(big.len() == 2 && big[0].contains("TYPE bigint") && big[1].contains("pg_get_serial_sequence('s.x', 'id')"), "{big:?}");
+    // The same column, with its sequence written out: nothing to do.
+    let spelled = "CREATE SEQUENCE s.x_id_seq AS integer;\nALTER SEQUENCE s.x_id_seq OWNED BY s.x.id;\nCREATE TABLE s.x (id int DEFAULT nextval('s.x_id_seq'::regclass) NOT NULL, n int);";
+    assert_eq!(steps(&t("serial"), spelled), Vec::<String>::new());
+    // The name is taken.
+    let taken = steps(&format!("CREATE SEQUENCE s.x_id_seq;\n{}", t("int")), &format!("CREATE SEQUENCE s.x_id_seq;\n{}", t("serial")));
+    assert!(taken.iter().any(|s| s == "CREATE SEQUENCE s.x_id_seq1 AS integer;"), "{taken:?}");
+}

@@ -137,6 +137,12 @@ pub trait Language: Sync {
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
+    /// Whether the type is only a short form for an integer column with a sequence of its own.
+    fn is_serial(&self, data_type: &str) -> bool;
+    /// A column of the database in that short form, with its sequence. `owner` gives the column that owns a sequence.
+    fn as_serial(&self, table: &QName, c: &Column, owner: &dyn Fn(&QName) -> Option<String>) -> Option<(Column, QName)>;
+    /// Whether the sequence is the one that short form makes.
+    fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool;
     /// Privileges and roles of a `GRANT` that Compare manages; `None` for any other statement.
     fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)>;
 

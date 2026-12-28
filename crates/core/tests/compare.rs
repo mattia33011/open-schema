@@ -1331,3 +1331,42 @@ fn the_storage_options_of_an_index_are_compared() {
         assert_eq!(ids(&run(&t(" WITH (fillfactor = 50)"), &t(other), None, &o)), ["index:s.t:i"], "{other}");
     }
 }
+
+const SERIAL_DB: &str = "CREATE SEQUENCE s.x_id_seq AS integer INCREMENT BY 1 MINVALUE 1 MAXVALUE 2147483647 START WITH 1 CACHE 1;\nALTER SEQUENCE s.x_id_seq OWNED BY s.x.id;\nCREATE TABLE s.x (id integer DEFAULT nextval('s.x_id_seq'::regclass) NOT NULL, n integer);";
+
+#[test]
+fn a_serial_of_the_project_is_the_sequence_of_the_database() {
+    use open_schema_core::compare::follow_serials;
+    let d = ds("");
+    let o = opts(&d);
+    let follow = |p: &str, b: Option<&Baseline>, db: &str| {
+        let mut db = sch(db);
+        let w = follow_serials(&sch(p), b, &mut db);
+        (db, w)
+    };
+    let serial = "CREATE TABLE s.x (id serial, n integer);";
+    let (db, w) = follow(serial, None, SERIAL_DB);
+    assert!(w.is_empty() && db.opaque.is_empty(), "{w:?} {:?}", db.opaque);
+    assert!(compare(&sch(serial), &db, None, &o).changes.is_empty());
+    // The table or the column has a new name in the Project.
+    for p in ["-- @prior x\nCREATE TABLE s.y (id serial, n integer);", "CREATE TABLE s.x (\n  -- @prior id\n  code serial,\n  n integer\n);"] {
+        assert!(follow(p, None, SERIAL_DB).0.opaque.is_empty(), "{p}");
+    }
+    // The Project changed it: the baseline says it was a serial.
+    let was = base(serial, serial, &o);
+    for p in ["CREATE TABLE s.x (id integer, n integer);", "CREATE TABLE s.other (id integer);"] {
+        assert!(follow(p, Some(&was), SERIAL_DB).0.opaque.is_empty(), "{p}");
+    }
+    // As it is: the Project names the sequence, or never had a serial, or the sequence is not of the column.
+    for (p, b, db) in [
+        (SERIAL_DB, Some(&was), SERIAL_DB.to_string()),
+        ("CREATE TABLE s.x (id integer, n integer);", None, SERIAL_DB.to_string()),
+        (serial, None, SERIAL_DB.replace("OWNED BY s.x.id", "OWNED BY s.x.n")),
+        (serial, None, SERIAL_DB.replace("nextval('s.x_id_seq'::regclass)", "7")),
+        (serial, None, SERIAL_DB.replace(" NOT NULL", "")),
+    ] {
+        assert_eq!(follow(p, b, &db), (sch(&db), vec![]), "{p}\n{db}");
+    }
+    let (db, w) = follow(serial, None, &SERIAL_DB.replace("INCREMENT BY 1", "INCREMENT BY 5"));
+    assert!(db.opaque.is_empty() && w.len() == 1 && w[0].contains("s.x_id_seq"), "{w:?}");
+}

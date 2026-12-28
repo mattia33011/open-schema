@@ -5,7 +5,7 @@
 //! driver may one day run in a process of its own. Errors never contain the password.
 
 use crate::secret::Password;
-use open_schema_core::compare::{follow_project, Baseline, PlainTable};
+use open_schema_core::compare::{follow_project, follow_serials, Baseline, PlainTable};
 use open_schema_core::datasource::Datasource;
 use open_schema_core::model::{QName, Schema};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,7 @@ pub struct ReadSchema {
 impl ReadSchema {
     /// The database as `project` is compared with it, and the warnings.
     pub fn following(mut self, project: &Schema, base: Option<&Baseline>) -> (Schema, Vec<String>) {
+        self.warnings.extend(follow_serials(project, base, &mut self.schema));
         self.warnings.extend(follow_project(project, base, &mut self.schema, &self.plain));
         (self.schema, self.warnings)
     }

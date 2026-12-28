@@ -10,7 +10,8 @@ use super::language::Sequence;
 use super::pg::{deparse_type, literal, quote_ident, quote_qname};
 use super::postgres::Postgres;
 use super::rewrite::{expr_uses_column, index_uses_column};
-use super::same::{default_text, normalize_stmt, owner_apart, sequence};
+use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, sequence};
+use super::serial;
 use super::script::view_deps;
 use super::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
 use crate::compare::{grants, object_name, rename_column_in, rename_table_in, sequence_owners, ItemKey, Part};
@@ -862,6 +863,17 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
 
+    // A `serial` column of before that now names its sequence: the sequence is already there.
+    for (q, a) in &from.tables {
+        for c in a.columns.iter().filter(|c| serial::base(&c.data_type).is_some()) {
+            let s = serial::sequence_name(q, &c.name);
+            let of = |o: &&Opaque| (o.kind == "sequence" && o.name.as_ref() == Some(&s)) || owner_statement(o).is_some_and(|(x, _)| x == s);
+            if !cur.opaque.iter().any(|o| of(&o)) {
+                cur.opaque.extend(to.opaque.iter().filter(of).cloned());
+            }
+        }
+    }
+
     // Foreign keys that must be dropped and added again because the key they point at changes, or a
     // column they use is created again; in that case with the item of the column.
     let mut rebuild: BTreeMap<(QName, String), Option<String>> = BTreeMap::new();
@@ -933,7 +945,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             };
             let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
-            alter_column(&mut ph.alter_columns, q, old, c, enums, sets, &k);
+            alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
             // A column created again has no comment yet.
             if old.comment != c.comment || (regenerates(old, c, sets) && c.comment.as_ref().is_some_and(|x| !x.is_empty())) {
                 let v = c.comment.as_ref().filter(|x| !x.is_empty()).map(|x| literal(x)).unwrap_or_else(|| "NULL".into());
@@ -1395,6 +1407,42 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
     }
     if nn(a) && !nn(b) {
         out.push(st(format!("{pre} DROP NOT NULL"), k));
+    }
+}
+
+/// [`alter_column`] for a column that is or becomes a `serial`, which only `CREATE` and `ADD COLUMN` understand.
+#[allow(clippy::too_many_arguments)]
+fn alter_serial(out: &mut Vec<Step>, cur: &Schema, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
+    let (was, is) = (serial::expanded(q, a), serial::expanded(q, b));
+    if was.is_none() == is.is_none() && a.data_type == b.data_type {
+        return alter_column(out, q, a, b, enums, sets, k);
+    }
+    let old = was.as_ref().unwrap_or(a);
+    let mut new = is.clone().unwrap_or_else(|| b.clone());
+    let sequence = serial::sequence_name(q, &b.name);
+    let create = is.is_some() && was.is_none();
+    if create {
+        // The default reads a sequence that does not exist yet.
+        new.default = None;
+    }
+    // The default does not depend on which integer the column is.
+    if was.is_some() && is.is_some() {
+        let (x, y) = (Column { default: None, ..old.clone() }, Column { default: None, ..new.clone() });
+        alter_column(out, q, &x, &y, enums, sets, k);
+        // After a rename the sequence keeps its old name: the database is asked for it.
+        let find = format!("pg_get_serial_sequence({}, {})", literal(&quote_qname(q)), literal(&b.name));
+        out.push(st(format!("DO $$ BEGIN EXECUTE format('ALTER SEQUENCE %s AS {}', {find}); END $$", new.data_type), k));
+        return;
+    }
+    alter_column(out, q, old, &new, enums, sets, k);
+    if create {
+        let taken = |n: &QName| cur.opaque.iter().any(|o| o.kind == "sequence" && o.name.as_ref() == Some(n));
+        let free = std::iter::once(sequence.clone()).chain((1..).map(|i| QName::new(&q.schema, format!("{}{i}", sequence.name)))).find(|n| !taken(n)).unwrap_or(sequence);
+        let (s, qq, qc) = (quote_qname(&free), quote_qname(q), quote_ident(&b.name));
+        out.push(st(format!("CREATE SEQUENCE {s} AS {}", new.data_type), k));
+        out.push(st(format!("ALTER SEQUENCE {s} OWNED BY {qq}.{qc}"), k));
+        out.push(st(format!("SELECT setval({}::regclass, (SELECT COALESCE(max({qc}), 0) + 1 FROM {qq}), false)", literal(&s)), k));
+        out.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} SET DEFAULT {}", serial::default_of(&free)), k));
     }
 }
 

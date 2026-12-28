@@ -9,7 +9,7 @@ use pg_query::protobuf::{a_const::Val, DefElem, TypeName};
 use pg_query::{Node, NodeEnum};
 
 /// The expression of a `SELECT` with that only.
-fn expression(sql: &str) -> Option<NodeEnum> {
+pub(super) fn expression(sql: &str) -> Option<NodeEnum> {
     let NodeEnum::SelectStmt(s) = pg_query::parse(&format!("SELECT {sql}"), 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
     let [Node { node: Some(NodeEnum::ResTarget(t)) }] = s.target_list.as_slice() else { return None };
     t.val.as_ref()?.node.clone()

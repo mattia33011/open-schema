@@ -6,7 +6,7 @@ use crate::driver::{Driver, Reader, Stats, TableRows, TestReport, Writer};
 use crate::secret::{Password, Secrets};
 use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, SyncChoice};
-use open_schema_core::compare::{compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
+use open_schema_core::compare::{follow_serials, compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, SslMode, Targets};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
@@ -178,11 +178,15 @@ pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target:
     let server = conn.reader.server().clone();
     // The baseline of another database (the datasource was edited) would show its tables as removed.
     let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
-    let (base, meta) = match stored {
+    let (mut base, meta) = match stored {
         Some((b, m)) => (Some(b), Some(m)),
         None => (None, None),
     };
     let (db, mut warnings) = read.following(&project.schema, base.as_ref());
+    // One stored before `serial` was understood.
+    if let Some(b) = &mut base {
+        follow_serials(&project.schema, None, &mut b.db);
+    }
     warnings.extend(ssl_warning(&target.ds, target.protected));
     let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?)?;
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;

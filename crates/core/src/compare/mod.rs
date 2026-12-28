@@ -12,10 +12,12 @@ pub mod baseline;
 pub mod grants;
 pub mod key;
 pub mod options;
+pub mod serial;
 pub mod sync;
 
 pub use key::{object_name, ItemKey, Part};
 pub use options::{follow_project, PlainTable};
+pub use serial::follow_serials;
 
 use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource};
 use crate::model::*;
@@ -143,13 +145,14 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
             t.comment = None;
             t.columns.iter_mut().for_each(|c| c.comment = None);
         }
-        // Primary key and identity columns are NOT NULL whether the text says it or not.
+        let serial = |c: &Column| s.dialect.language().is_ok_and(|l| l.is_serial(&c.data_type));
+        // Primary key, identity and serial columns are NOT NULL whether the text says it or not.
         let pk: Vec<String> = t.constraints.iter().filter_map(|c| match &c.kind {
             ConstraintKind::PrimaryKey { columns } => Some(columns.clone()),
             _ => None,
         }).flatten().collect();
         for c in &mut t.columns {
-            c.not_null |= c.identity.is_some() || pk.contains(&c.name);
+            c.not_null |= c.identity.is_some() || pk.contains(&c.name) || serial(c);
         }
         out.tables.insert(q.clone(), t);
     }
