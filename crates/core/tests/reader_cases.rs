@@ -96,6 +96,8 @@ fn unsupported_tables_are_kept_as_text() {
         "CREATE TABLE t (a int CHECK (a > 0) NO INHERIT)",
         "CREATE TABLE t (a int, UNIQUE (a) DEFERRABLE)",
         "CREATE TABLE t (a int, UNIQUE (a) INCLUDE (a))",
+        "CREATE TABLE t (a int, r daterange, PRIMARY KEY (a, r WITHOUT OVERLAPS))",
+        "CREATE TABLE t (a int, r daterange, UNIQUE (a, r WITHOUT OVERLAPS))",
         "CREATE TABLE t (a int, b int, FOREIGN KEY (a, b) REFERENCES p ON DELETE SET NULL (a))",
         "CREATE TABLE t (a int NOT ENFORCED CHECK (a > 0))",
         "CREATE TABLE t (a int REFERENCES p NOT ENFORCED)",

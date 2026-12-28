@@ -1302,6 +1302,8 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         "CREATE TABLE s.t (a int UNIQUE DEFERRABLE, b text);",
         "CREATE TABLE s.t (a int UNIQUE INITIALLY DEFERRED, b text);",
         "CREATE TABLE s.t (a int, b text, UNIQUE (a) INCLUDE (b));",
+        "CREATE TABLE s.t (a int, b text, UNIQUE (a, b));",
+        "CREATE TABLE s.t (a int, b text, UNIQUE (a, b WITHOUT OVERLAPS));",
         "CREATE TABLE s.t (a int, b text, UNIQUE (a) WITH (fillfactor=50));",
         "CREATE TABLE s.t (a int, b text, UNIQUE (a) USING INDEX TABLESPACE x);",
         "CREATE TABLE s.t (a int CHECK (a > 0) NO INHERIT, b text);",
