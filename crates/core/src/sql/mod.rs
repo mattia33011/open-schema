@@ -7,6 +7,7 @@ mod flyway;
 mod grant;
 pub mod language;
 pub mod pg;
+mod order;
 pub mod plan;
 pub mod postgres;
 pub mod read;

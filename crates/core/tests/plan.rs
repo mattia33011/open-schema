@@ -1287,3 +1287,30 @@ fn a_table_does_not_lose_its_rows_to_become_partitioned_or_stop_being() {
         assert_eq!(items, BTreeSet::from(["table-text:s.x", "table:s.x"]));
     }
 }
+
+/// Types and functions that need one another, against the order of their names.
+const IN_ORDER: &str = "CREATE DOMAIN s.z AS int CHECK (VALUE > 0); CREATE DOMAIN s.a AS s.z CHECK (s.y(VALUE) > 0); CREATE TYPE s.b AS (q s.c); CREATE TYPE s.c AS ENUM ('x');
+    CREATE FUNCTION s.y(q int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT s.x(1)'; CREATE FUNCTION s.x(q int DEFAULT s.y(1)) RETURNS int LANGUAGE sql AS 'SELECT 1';
+    CREATE AGGREGATE s.ag(int) (SFUNC = s.st, STYPE = int); CREATE FUNCTION s.st(a int, b int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';";
+
+#[test]
+fn objects_come_after_the_ones_they_name() {
+    let after = |v: &[String], verb: &str, one: &str, other: &str| {
+        let at = |n: &str| v.iter().position(|s| s.starts_with(verb) && s.split(['(', ' ', ';']).nth(2) == Some(n)).unwrap_or_else(|| panic!("{n}: {v:?}"));
+        assert!(at(one) < at(other), "{one} before {other}: {v:?}");
+    };
+    let script: Vec<String> = open_schema_core::ddl::full_script(&sch(IN_ORDER)).unwrap();
+    for v in [statements("", IN_ORDER), script] {
+        for (one, other) in [("s.z", "s.a"), ("s.y", "s.a"), ("s.c", "s.b"), ("s.y", "s.x"), ("s.st", "s.ag")] {
+            after(&v, "CREATE ", one, other);
+        }
+    }
+    let gone = statements(&IN_ORDER.replace("CREATE AGGREGATE s.ag(int) (SFUNC = s.st, STYPE = int);", ""), "");
+    for (one, other) in [("s.a", "s.z"), ("s.b", "s.c"), ("s.x", "s.y")] {
+        after(&gone, "DROP ", one, other);
+    }
+    // A body read at once comes after the view it names, in the script of a new database too.
+    let body = "CREATE TABLE s.t (a int); CREATE VIEW s.v AS SELECT a FROM s.t; CREATE FUNCTION s.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(a) FROM s.v; END;";
+    let v = open_schema_core::ddl::full_script(&sch(body)).unwrap();
+    assert!(v.last().unwrap().contains("FUNCTION s.f"), "{v:?}");
+}

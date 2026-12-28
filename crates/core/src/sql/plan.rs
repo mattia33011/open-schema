@@ -196,7 +196,7 @@ fn keeps_signature(old: &[&Opaque], new: &[&Opaque]) -> bool {
 }
 
 /// Whether the text of an expression or a statement calls the function `q`.
-fn calls(sql: &str, q: &QName) -> bool {
+pub(super) fn calls(sql: &str, q: &QName) -> bool {
     let needle = format!("{}(", quote_ident(&q.name));
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '"';
     sql.match_indices(&needle).any(|(i, _)| match sql[..i].strip_suffix('.') {
@@ -335,7 +335,7 @@ fn restart_outside(q: &QName, a: &Sequence, b: &Sequence, alter: &str) -> Option
 }
 
 /// Whether `name` is in `text` as a whole name, not as a part of a longer one.
-fn mentions(text: &str, name: &str) -> bool {
+pub(super) fn mentions(text: &str, name: &str) -> bool {
     let part = |c: char| c.is_alphanumeric() || c == '_' || c == '"' || c == '.';
     text.match_indices(name).any(|(i, _)| !text[..i].ends_with(part) && !text[i + name.len()..].starts_with(|c: char| c != '.' && part(c)))
 }
@@ -1322,12 +1322,19 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let on_view = |g: &Groups, q: &QName| g.get(&("function".to_string(), q.clone())).is_some_and(|v| is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| g.contains_key(&("view".to_string(), r.clone())))));
     let rank = |k: &str, q: &QName| if k == "function" && on_view(&ga, q) { 0 } else { ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0) };
     drops.sort_by_key(|((k, q), _)| (rank(k, q), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    for ((kind, q), d) in drops {
+    // Among those that can name one another, the ones that do go first.
+    let named_by = |k: &str, q: &QName| matches!(k, "function" | "sequence" | "type") && !(k == "function" && on_view(&ga, q));
+    let (some, mut others): (Vec<Drop>, Vec<Drop>) = drops.into_iter().partition(|((k, q), _)| named_by(k, q));
+    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|(kq, _)| (kq.0.as_str(), &kq.1, ga[kq].iter().map(|o| o.sql.as_str()).collect())).collect();
+    let sorted: Vec<Drop> = super::order::removal(&texts).into_iter().map(|i| some[i].clone()).collect();
+    let at = others.iter().position(|((k, q), _)| rank(k, q) > 2).unwrap_or(others.len());
+    others.splice(at..at, sorted);
+    for ((kind, q), d) in others {
         let k = key(&q, Part::Object { object: kind.clone() });
         let removed = !gb.contains_key(&(kind.clone(), q.clone()));
         // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
-        // A removed function goes last when tables call it: they stop only after their own changes.
-        let last = removed && EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(&q) || named(to, &q))) && (kind != "function" || called_by_tables(&cur, &q));
+        // A removed function goes last when tables or types call it: they stop only after their own changes.
+        let last = removed && EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(&q) || named(to, &q))) && (kind != "function" || called_by_tables(&cur, &q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, &q)));
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
         let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
@@ -1350,7 +1357,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
     let crank = |k: &str, q: &QName| if k == "function" && on_view(&gb, q) { 7 } else { ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8) };
     creates.sort_by_key(|((k, q), _)| (crank(k, q), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    for ((kind, q), stmts) in creates {
+    // A type may need another one, or a function: each goes after the ones it names.
+    let named_by = |k: &str, q: &QName| matches!(k, "function" | "sequence" | "type") && crank(k, q) < 7;
+    let (some, mut others): (Vec<_>, Vec<_>) = creates.into_iter().partition(|((k, q), _)| named_by(k, q));
+    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|((k, q), v)| (k.as_str(), q, v.iter().map(|o| o.sql.as_str()).collect())).collect();
+    let sorted: Vec<_> = super::order::creation(&texts).into_iter().map(|i| some[i]).collect();
+    let at = others.iter().position(|((k, q), _)| crank(k, q) > 1).unwrap_or(others.len());
+    others.splice(at..at, sorted);
+    for ((kind, q), stmts) in others {
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));

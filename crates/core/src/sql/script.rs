@@ -1,7 +1,9 @@
 //! The full creation script of PostgreSQL, in dependency order (SPEC §4).
 
 use super::facts::relations;
+use super::order;
 use super::pg::quote_ident;
+use super::plan::reads_body;
 use super::same::owner_apart;
 use super::write::{comment_statements, create_statement, fk_statement, owner_statement};
 use crate::ddl::{functions_used_by_tables, topo};
@@ -55,7 +57,25 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
     for s in used.into_iter().filter(|s| *s != "public" && !declared.contains(*s)) {
         out.push(format!("CREATE SCHEMA {};", quote_ident(s)));
     }
-    out.extend(of_kind("type").map(|o| stmt(&o.sql)));
+    // A type may need another one, or a function; the other changes and comments follow.
+    let texts = |v: &[&Opaque]| -> Vec<(&str, QName, String)> { v.iter().map(|o| (if o.kind == "type" { "type" } else { "function" }, o.name.clone().unwrap_or_else(|| QName::new("", "")), o.sql.clone())).collect() };
+    let sorted = |v: Vec<&'_ Opaque>, removed: bool| -> (Vec<usize>, BTreeSet<usize>) {
+        let t = texts(&v);
+        let t: Vec<(&str, &QName, Vec<&str>)> = t.iter().map(|(k, q, s)| (*k, q, vec![s.as_str()])).collect();
+        (order::creation(&t), if removed { order::needed_by_types(&t) } else { BTreeSet::new() })
+    };
+    let first = |k: &'static str| of_kind(k).filter(|o| stmt_rank(&o.sql) == 0);
+    let types_and_functions: Vec<&Opaque> = first("type").chain(first("function")).collect();
+    let types = first("type").count();
+    let (by_need, needed) = sorted(types_and_functions.clone(), true);
+    out.extend(by_need.into_iter().filter(|i| *i < types || needed.contains(i)).map(|i| stmt(&types_and_functions[i].sql)));
+    out.extend(of_kind("type").filter(|o| stmt_rank(&o.sql) != 0).map(|o| stmt(&o.sql)));
+    let placed_functions: BTreeSet<&str> = needed.iter().map(|i| types_and_functions[*i].sql.as_str()).collect();
+    let functions = |keep: &dyn Fn(&&Opaque) -> bool| -> Vec<String> {
+        let all: Vec<&Opaque> = of_kind("function").filter(|o| !placed_functions.contains(o.sql.as_str())).filter(keep).collect();
+        let (creations, others): (Vec<&Opaque>, Vec<&Opaque>) = all.into_iter().partition(|o| stmt_rank(&o.sql) == 0);
+        sorted(creations.clone(), false).0.into_iter().map(|i| creations[i]).chain(others).map(|o| stmt(&o.sql)).collect()
+    };
     // Their owners are given after the tables, whose defaults may read them.
     let mut owned = vec![];
     for o in of_kind("sequence") {
@@ -70,7 +90,7 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
 
     let early = functions_used_by_tables(schema);
     let is_early = |o: &&Opaque| o.name.as_ref().is_some_and(|q| early.contains(&q.name.to_lowercase()));
-    out.extend(of_kind("function").filter(is_early).map(|o| stmt(&o.sql)));
+    out.extend(functions(&is_early));
 
     // Tables (modeled and opaque) in FK order: referenced first. A modeled table's FKs follow it
     // when the target already exists; FKs in a cycle, or towards an opaque table (whose keys are
@@ -116,7 +136,10 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
     out.extend(deferred);
     out.extend(owned);
 
-    out.extend(of_kind("function").filter(|o| !is_early(o)).map(|o| stmt(&o.sql)));
+    // A body that is read at once needs the views it names.
+    let view_names: BTreeSet<&QName> = of_kind("view").filter_map(|o| o.name.as_ref()).collect();
+    let on_view = |o: &&Opaque| !is_early(o) && reads_body(&o.sql) && relations(&o.sql).iter().any(|r| view_names.contains(r));
+    out.extend(functions(&|o| !is_early(o) && !on_view(o)));
 
     // Views in dependency order among themselves.
     let views: Vec<&Opaque> = of_kind("view").collect();
@@ -134,6 +157,7 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
         out.extend(views.iter().filter(|v| key(v) == k).map(|v| stmt(&v.sql)));
     }
 
+    out.extend(functions(&on_view));
     out.extend(of_kind("trigger").map(|o| stmt(&o.sql)));
     let placed = ["extension", "schema", "type", "sequence", "function", "view", "trigger", "table", "table-part"];
     out.extend(schema.opaque.iter().filter(|o| !placed.contains(&o.kind.as_str())).map(|o| stmt(&o.sql)));
