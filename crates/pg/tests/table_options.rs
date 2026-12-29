@@ -427,3 +427,20 @@ fn a_renamed_table_takes_a_name_in_use() {
         assert_eq!(left, [], "{other}");
     }
 }
+
+/// A foreign key uses an index or a key that changes: it is dropped before and added after.
+#[test]
+fn a_foreign_key_follows_the_index_it_uses() {
+    let Some(pg) = Pg::start(None) else { return };
+    let index = |name: &str| format!("CREATE UNIQUE INDEX {name} ON public.x (a, b);");
+    let key = |name: &str| format!("ALTER TABLE public.x ADD CONSTRAINT {name} UNIQUE (a, b);");
+    let y = "CREATE TABLE public.y (a int, b int, CONSTRAINT f FOREIGN KEY (b, a) REFERENCES public.x (b, a));";
+    let p = "CREATE TABLE public.p (a int, b int, CONSTRAINT g FOREIGN KEY (a, b) REFERENCES public.x (a, b)) PARTITION BY LIST (b); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1);";
+    for (i, (from, to)) in [(index("i"), index("j")), (index("i"), key("i")), (key("i"), index("i")), (key("i"), key("j"))].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let sql = |k: &str| format!("CREATE TABLE public.x (a int, b int); {k} {y} {p}");
+        let (a, b) = (read(&pg, &name, &sql(&from)).schema, read(&pg, &format!("two{i}"), &sql(&to)).schema);
+        run(&pg, &name, &a, &b);
+        assert_eq!(pg.value(&name, "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conparentid = 0"), "2");
+    }
+}

@@ -776,6 +776,32 @@ fn put_aside(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, taken:
     (out, steps)
 }
 
+/// The columns of the keys and of the unique indexes that change or go away, and whether it is the primary key:
+/// a foreign key that points at them has to be dropped before and added after.
+fn changed_keys<'a>(a: &'a Table, b: &Table) -> Vec<(&'a Vec<String>, bool)> {
+    let keys = a.constraints.iter().filter(|c| !b.constraints.contains(c)).filter_map(|c| match &c.kind {
+        ConstraintKind::PrimaryKey { columns } => Some((columns, true)),
+        ConstraintKind::Unique { columns, .. } => Some((columns, false)),
+        ConstraintKind::Check { .. } => None,
+    });
+    keys.chain(a.indexes.iter().filter(|i| i.unique && !b.indexes.contains(i)).map(|i| (&i.columns, false))).collect()
+}
+
+/// A foreign key may name the columns of a key in another order.
+fn same_columns(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|c| b.contains(c))
+}
+
+/// The foreign keys of the tables kept as text that point at these columns of `q`, with their table and their name.
+fn text_keys<'a>(s: &'a Schema, q: &QName, columns: &[String], pk: bool) -> Vec<(&'a Opaque, QName, String)> {
+    let points = |o: &&Opaque| {
+        let refs = refs_of(&[*o]);
+        (pk && refs.whole.contains(q)) || columns.iter().all(|c| refs.columns.contains(c))
+    };
+    let parts = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part"));
+    parts.filter_map(|o| super::order::foreign_key(&o.sql).filter(|(_, _, other)| other == q).map(|(table, name, _)| (o, table, name))).filter(|(o, ..)| points(o)).collect()
+}
+
 /// Whether the table is in the model in `from` and only text in `to`.
 fn becomes_text(from: &Schema, to: &Schema, q: &QName) -> bool {
     from.tables.contains_key(q) && !to.tables.contains_key(q) && to.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q))
@@ -1154,19 +1180,18 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let mut rebuild: BTreeMap<(QName, String), Option<String>> = BTreeMap::new();
     for (q, a) in &cur.tables {
         let Some(b) = to.tables.get(q) else { continue };
-        for c in &a.constraints {
-            let changed = b.constraints.iter().find(|x| x.name == c.name) != Some(c);
-            let cols = match &c.kind {
-                ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => columns,
-                ConstraintKind::Check { .. } => continue,
-            };
-            if !changed {
-                continue;
-            }
-            let pk = matches!(c.kind, ConstraintKind::PrimaryKey { .. });
+        for (cols, pk) in changed_keys(a, b) {
             for (fq, ft) in &cur.tables {
-                for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (&f.ref_columns == cols || (pk && f.ref_columns.is_empty()))) {
+                for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (same_columns(&f.ref_columns, cols) || (pk && f.ref_columns.is_empty()))) {
                     rebuild.insert((fq.clone(), f.name.clone()), None);
+                }
+            }
+            // Also those of the tables kept as text, that stay as they are.
+            for (o, table, name) in text_keys(&cur, q, cols, pk) {
+                let step = |sql: String| Step { item: None, ..st(sql, &key(q, Part::Table)) };
+                ph.drop_fks.push(step(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(&table), quote_ident(&name))));
+                if to.opaque.iter().any(|x| x.kind == "table" && x.name.as_ref() == Some(&table)) {
+                    ph.fks.push(step(o.sql.clone()));
                 }
             }
         }
@@ -1299,7 +1324,13 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
             let k = key(q, Part::Index { name: i.name.clone() });
-            if o.concurrently {
+            // A foreign key added in the same plan needs it to be there, unless another key serves.
+            let pointed = |(fq, t): (&QName, &Table)| {
+                let old = cur.tables.get(fq);
+                t.foreign_keys.iter().any(|f| &f.ref_table == q && same_columns(&f.ref_columns, &i.columns) && (rebuild.contains_key(&(fq.clone(), f.name.clone())) || old.is_none_or(|x| !x.foreign_keys.contains(f))))
+            };
+            let other_key = || b.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if same_columns(columns, &i.columns)));
+            if o.concurrently && !(i.unique && !other_key() && (to.tables.iter().any(pointed) || !text_keys(to, q, &i.columns, false).is_empty())) {
                 let mut s = st(concurrently(&i.definition), &k);
                 s.transactional = false;
                 ph.outside.push(s);

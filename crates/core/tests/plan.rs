@@ -1486,3 +1486,32 @@ fn a_new_overload_leaves_the_others_in_place() {
     let v = mig(one, &format!("{one} create  function s.f(a text) RETURNS int LANGUAGE sql AS 'select 2';"));
     assert_eq!(v, ["CREATE OR REPLACE FUNCTION s.f(a int) RETURNS int LANGUAGE sql AS 'select 1';", "CREATE OR REPLACE  function s.f(a text) RETURNS int LANGUAGE sql AS 'select 2';"]);
 }
+
+#[test]
+fn a_foreign_key_leaves_the_index_it_uses_before_it_changes() {
+    let x = |key: &str| format!("CREATE TABLE public.x (a int, b int); {key}");
+    let y = "CREATE TABLE public.y (a int, b int, CONSTRAINT f FOREIGN KEY (b, a) REFERENCES public.x (b, a));";
+    let index = |name: &str| x(&format!("CREATE UNIQUE INDEX {name} ON public.x (a, b);"));
+    let v = mig(&format!("{}{y}", index("i")), &format!("{}{y}", index("j")));
+    let add = "ALTER TABLE public.y ADD CONSTRAINT f\n  FOREIGN KEY (b, a) REFERENCES public.x (b, a);";
+    assert_eq!(v, ["ALTER TABLE public.y DROP CONSTRAINT f;", "DROP INDEX public.i;", "CREATE UNIQUE INDEX j ON public.x (a, b);", add]);
+    // The key needs the index at once: it cannot be created outside the transaction.
+    let o = PlanOptions { concurrently: true, ..Default::default() };
+    let outside = |a: &str, b: &str| mig_full(a, b, &Renames::default(), &o).0.iter().any(|s| s.sql.contains("CONCURRENTLY"));
+    assert!(!outside(&format!("{}{y}", index("i")), &format!("{}{y}", index("j"))));
+    assert!(!outside(&x("CREATE TABLE public.y (a int, b int);"), &format!("{}{y}", index("j"))));
+    assert!(outside(&x(""), &index("j")));
+
+    // The same for a table kept as text, that says the columns or not.
+    let p = |to: &str| format!("CREATE TABLE public.p (a int, b int) PARTITION BY LIST (b); ALTER TABLE public.p ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES public.x{to};");
+    let key = |name: &str| x(&format!("ALTER TABLE public.x ADD CONSTRAINT {name} PRIMARY KEY (a);"));
+    for to in ["", " (a)"] {
+        let v = mig(&format!("{}{}", key("k"), p(to)), &format!("{}{}", key("l"), p(to)));
+        assert_eq!(v, ["ALTER TABLE public.p DROP CONSTRAINT f;".to_string(), "ALTER TABLE public.x DROP CONSTRAINT k;".into(), "ALTER TABLE public.x ADD CONSTRAINT l PRIMARY KEY (a);".into(), format!("ALTER TABLE public.p ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES public.x{to};")]);
+    }
+    // One that goes away does not get it back, and one that points at other columns keeps it.
+    let v = mig(&format!("{}{}", key("k"), p("")), &key("l"));
+    assert!(!v.iter().any(|s| s.contains("ADD CONSTRAINT f")), "{v:?}");
+    let two = |name: &str| format!("{} CREATE UNIQUE INDEX {name} ON public.x (b);", key("k"));
+    assert_eq!(mig(&format!("{}{}", two("i"), p("")), &format!("{}{}", two("j"), p(""))).len(), 2);
+}
