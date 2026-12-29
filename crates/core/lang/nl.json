@@ -225,6 +225,7 @@
  "The files changed after the preview: open it again": "De bestanden zijn na het voorbeeld gewijzigd: open het opnieuw",
  "The folder already has migrations: use --force for a new baseline": "De map bevat al migraties: gebruik --force voor een nieuwe baseline",
  "The folder is not empty ({}): choose an empty folder": "De map is niet leeg ({}): kies een lege map",
+ "The function is dropped and created again, with the same privileges and owner": "De functie wordt verwijderd en opnieuw gemaakt, met dezelfde rechten en eigenaar",
  "The function is dropped and created again: it loses its privileges and owner": "De functie wordt verwijderd en opnieuw gemaakt: ze verliest haar rechten en eigenaar",
  "The migration cannot be generated:\n{}": "De migratie kan niet worden gegenereerd:\n{}",
  "The name {name} is already used": "De naam {name} is al in gebruik",

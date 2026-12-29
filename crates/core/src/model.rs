@@ -252,6 +252,19 @@ pub struct Schema {
     /// Project-relative file each table was read from (not part of the model's meaning).
     #[serde(skip)]
     pub table_sources: BTreeMap<QName, String>,
+    /// Who owns each function of a database and who may run it, by signature. The Project does not manage it:
+    /// it is never a difference, and a function that has to be created again gets it back.
+    #[serde(skip)]
+    pub function_rights: BTreeMap<String, FunctionRights>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FunctionRights {
+    pub owner: String,
+    /// The roles that may run it, and whether they may let others. `None`: `PUBLIC`.
+    pub granted: Vec<(Option<String>, bool)>,
+    /// The roles that get it with every new function, and may not run this one.
+    pub revoked: Vec<Option<String>>,
 }
 
 impl Schema {

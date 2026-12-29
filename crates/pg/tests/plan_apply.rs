@@ -1130,3 +1130,34 @@ fn a_renamed_table_takes_the_name_of_a_view() {
     let left = apply_twice(&pg, "taken", "CREATE TABLE public.x (a int); CREATE VIEW public.z AS SELECT a FROM public.x;", "", "-- @prior x\nCREATE TABLE public.z (a int);");
     assert!(left.is_empty(), "{left:?}");
 }
+
+/// Who owns a function and who may run it is not in the Project: Apply gives it back when it creates the function again.
+#[test]
+fn a_function_created_again_keeps_its_owner_and_privileges() {
+    let Some(pg) = Pg::start(None) else { return };
+    let functions = |returns: &str, name: &str| {
+        let one = |f: &str| format!("CREATE FUNCTION public.{f}({name} int, b varchar) RETURNS {returns} LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';");
+        format!("{} {} {} {} CREATE PROCEDURE public.p({name} int) LANGUAGE sql AS 'SELECT 1';", one("closed"), one("usual"), one("shared"), one("mine"))
+    };
+    let make = |db: &str, defaults: &str| {
+        pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
+        pg.psql(db, &format!("{} {defaults} REVOKE EXECUTE ON FUNCTION public.closed FROM PUBLIC; REVOKE EXECUTE ON PROCEDURE public.p FROM PUBLIC;
+            GRANT EXECUTE ON PROCEDURE public.p TO app; GRANT EXECUTE ON FUNCTION public.shared TO \"The app\" WITH GRANT OPTION;
+            ALTER FUNCTION public.closed OWNER TO app; ALTER FUNCTION public.mine OWNER TO app; REVOKE EXECUTE ON FUNCTION public.mine FROM app;", functions("int", "a"))).unwrap();
+    };
+    pg.psql("postgres", "CREATE ROLE app; CREATE ROLE \"The app\"; CREATE ROLE late;").unwrap();
+    make("rights", "");
+    // Privileges that every new function gets later: these have not got them.
+    make("rights_default", "");
+    pg.psql("rights_default", "ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC; ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO late;").unwrap();
+    for db in ["rights", "rights_default"] {
+        let rights = || pg.value(db, "SELECT string_agg(proname || ' ' || proowner::regrole || ' ' || (SELECT string_agg(a::text, ' ' ORDER BY a::text) FROM (SELECT grantee, privilege_type, is_grantable FROM aclexplode(coalesce(proacl, acldefault('f', proowner)))) a), '; ' ORDER BY proname) FROM pg_proc WHERE pronamespace = 'public'::regnamespace");
+        let before = rights();
+        assert!(before.contains("closed app") && !read(&pg, db).function_rights.is_empty(), "{before}");
+        let project = functions("bigint", "x");
+        let plan = apply_all(&pg, db, &project);
+        assert_eq!(plan.steps.iter().filter(|s| s.sql.starts_with("DROP ") && !s.destructive).count(), 5, "{:#?}", plan.steps);
+        assert_eq!(rights(), before, "{db}");
+        assert_eq!(apply_all(&pg, db, &project).steps, []);
+    }
+}

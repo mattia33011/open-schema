@@ -1096,7 +1096,7 @@ pub mod store {
     use crate::model::Schema;
     use crate::ops::State;
     use crate::project::{CONFIG_FILE, Config, Project, case_renames, layout, rename_file};
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
 
@@ -1152,7 +1152,7 @@ pub mod store {
             dialect: s.dialect,
             tables: s.tables.clone(),
             opaque: s.opaque.clone(),
-            table_sources: BTreeMap::new(),
+            ..Schema::default()
         };
         let mut want = layout::render_schema(&schema, &BTreeSet::new());
         want.extend(s.diagrams.iter().map(|(p, d)| (p.clone(), d.to_yaml())));

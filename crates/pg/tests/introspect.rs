@@ -90,9 +90,10 @@ impl Drop for Pg {
     }
 }
 
-/// What a Project keeps: no file placement, opaque statements in a fixed order.
+/// What a Project keeps: no file placement, no owners and privileges of functions, opaque statements in a fixed order.
 fn canonical(mut s: Schema) -> Schema {
     s.table_sources.clear();
+    s.function_rights.clear();
     s.opaque.iter_mut().for_each(|o| o.source = None);
     s.opaque.sort_by_key(|o| (o.kind.clone(), o.name.clone(), o.sql.clone()));
     s

@@ -225,6 +225,7 @@
  "The files changed after the preview: open it again": "Die Dateien haben sich nach der Vorschau geändert: Öffne sie erneut",
  "The folder already has migrations: use --force for a new baseline": "Der Ordner enthält bereits Migrationen: Nutze --force für eine neue Baseline",
  "The folder is not empty ({}): choose an empty folder": "Der Ordner ist nicht leer ({}): Wähle einen leeren Ordner",
+ "The function is dropped and created again, with the same privileges and owner": "Die Funktion wird gelöscht und neu erstellt, mit denselben Berechtigungen und demselben Eigentümer",
  "The function is dropped and created again: it loses its privileges and owner": "Die Funktion wird gelöscht und neu erstellt: Sie verliert ihre Rechte und ihren Eigentümer",
  "The migration cannot be generated:\n{}": "Die Migration kann nicht erzeugt werden:\n{}",
  "The name {name} is already used": "Der Name {name} ist bereits vergeben",
