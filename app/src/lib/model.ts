@@ -1,6 +1,6 @@
 // Pure helpers over the core types (bindings.ts). No state, no IPC: covered by unit tests.
 import dagre from '@dagrejs/dagre';
-import type { Area, Column, Diagram, Entity, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
+import type { Area, Column, Diagram, Entity, Issue, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
 import { tr } from './lang';
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
@@ -132,6 +132,15 @@ export function tablesOf(view: ProjectView, path: string): Table[] {
   if (path === MAIN_DIAGRAM) return view.tables;
   const refs = new Set((view.diagrams[path]?.entities ?? []).map((e) => e.ref));
   return view.tables.filter((t) => refs.has(tkey(t)));
+}
+
+/** Keys of the tables with an error: about them or one of their parts, or in their file. */
+export function tablesWithErrors(tables: Table[], issues: Issue[]): Set<string> {
+  const errors = issues.filter((i) => i.severity === 'Error');
+  return new Set(tables.filter((t) => {
+    const key = tkey(t), file = `schema/${t.name.schema}/${t.name.name}.sql`;
+    return errors.some((i) => i.file === file || i.object === key || i.object?.startsWith(`${key}.`));
+  }).map(tkey));
 }
 
 /** The folders diagrams already live in (`erp`, `shipments`…), sorted. */

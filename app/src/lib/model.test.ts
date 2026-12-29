@@ -1,6 +1,6 @@
 import { describe, expect, it, test } from 'vitest';
 import type { ProjectView, Table } from '../api/bindings';
-import { diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tkey, visibleColumns } from './model';
+import { diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
 
 const table = (schema: string, name: string, extra: Partial<Table> = {}): Table => ({
   name: { schema, name }, columns: [column('id', 'bigint', { not_null: true })], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [], ...extra,
@@ -239,5 +239,18 @@ describe('folders and colours', () => {
   it('refuses a folder that leaves its place', () => {
     for (const ok of ['', 'erp', 'a/b-1_2.x']) expect(folderError(ok)).toBeUndefined();
     for (const bad of ['..', '.', 'a/../b', 'a//b', 'a b', '/a']) expect(folderError(bad)).toContain('non valida');
+  });
+});
+
+describe('tables with errors', () => {
+  const issue = (extra: Partial<ProjectView['issues'][number]>): ProjectView['issues'][number] => ({ severity: 'Error', code: 'x', message: '', file: null, line: null, object: null, fix: null, ...extra });
+  const tables = [table('public', 'order'), table('store', 'order'), table('store', 'orders')];
+  const bad = (extra: Parameters<typeof issue>[0]) => [...tablesWithErrors(tables, [issue(extra)])];
+  test('only the table the error is about, not the ones with its name elsewhere', () => {
+    expect(bad({ file: 'schema/store/order.sql' })).toEqual(['store.order']);
+    expect(bad({ file: 'schema/store/views/order.sql' })).toEqual([]);
+    expect(bad({ object: 'store.order' })).toEqual(['store.order']);
+    expect(bad({ object: 'store.order.id', file: 'schema/all.sql' })).toEqual(['store.order']);
+    expect(bad({ object: 'store.order', severity: 'Warning' })).toEqual([]);
   });
 });

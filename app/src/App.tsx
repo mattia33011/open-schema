@@ -4,7 +4,7 @@ import type { ApplyResult, DbsImport, NameStyle, Op, ProjectView, QName, SourceD
 import { core, errorText, onBackgroundError, onNotice, onReading, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
 import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
 import { parseRecent, pushRecent } from './lib/recent';
-import { applyPatch, autoLayout, createOps, diagramFolders, diagramList, folderError, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, movedPath, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
+import { applyPatch, autoLayout, createOps, diagramFolders, diagramList, folderError, freeSpot, layoutOf, layoutOps, MAIN_DIAGRAM, movedPath, newDiagramPath, newTable, nodeSize, parseKey, placeOps, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns, type Hit, type Pos } from './lib/model';
 import { useUpdate } from './components/useUpdate';
 import { TopBar } from './components/TopBar';
 import { Sidebar } from './components/Sidebar';
@@ -262,10 +262,7 @@ export default function App() {
   const diagram = view?.diagrams[diagramPath];
   const shown = useMemo(() => (view ? tablesOf(view, diagramPath) : []), [view, diagramPath]);
   const layout = useMemo(() => layoutOf(shown, diagram?.entities ?? []), [shown, diagram]);
-  const bad = useMemo(() => {
-    const files = new Set((view?.issues ?? []).filter((i) => i.severity === 'Error' && i.file).map((i) => i.file));
-    return new Set(tables.filter((t) => [...files].some((f) => f?.endsWith(`/${t.name.name}.sql`))).map(tkey));
-  }, [view, tables]);
+  const bad = useMemo(() => tablesWithErrors(tables, view?.issues ?? []), [view, tables]);
 
   const addTable = async (schema: string, at?: Pos) => {
     if (!view) return;
