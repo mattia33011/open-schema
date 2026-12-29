@@ -130,6 +130,8 @@ pub trait Language: Sync {
     fn comparable_statement(&self, sql: &str) -> String;
     /// The domains of a schema, which the comparison needs to know a cast that says nothing.
     fn domains(&self, s: &Schema) -> Domains;
+    /// Writes as one what a schema says in more statements than it needs, before it is compared.
+    fn settle(&self, _s: &mut Schema) {}
     /// A type, a function or another object as compared.
     fn comparable_object(&self, sql: &str, domains: &Domains) -> String;
     /// The columns of `from` whose change cannot run because something that stays uses them, with the reason.

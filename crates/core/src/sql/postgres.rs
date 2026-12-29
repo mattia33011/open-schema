@@ -2,7 +2,7 @@
 
 use super::language::{Domains, Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{comments, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
+use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
@@ -119,6 +119,10 @@ impl Language for Postgres {
         same::normalize_stmt(sql)
     }
 
+    fn settle(&self, s: &mut Schema) {
+        partitions::whole_indexes(s);
+    }
+
     fn domains(&self, s: &Schema) -> Domains {
         alike::domains(s)
     }
@@ -205,7 +209,8 @@ impl Language for Postgres {
         rewrite::rename_tables_in(sql, renamed)
     }
     fn full_script(&self, schema: &Schema) -> Vec<String> {
-        let (schema, comments) = comments::last(schema);
+        let (mut schema, comments) = comments::last(schema);
+        partitions::whole_indexes(&mut schema);
         let mut script = script::full_script(&schema);
         script.extend(comments);
         script
