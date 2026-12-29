@@ -134,6 +134,8 @@ fn incremental_from_header_after_commit_and_no_change() {
     assert!(text.contains("ADD COLUMN b") && text.starts_with(&format!("-- open-schema: from {head}\n")), "{text}");
     p.commit();
     assert!(p.mig(&[]).1.contains("No changes."));
+    let j: serde_json::Value = serde_json::from_str(&p.mig(&["--json"]).1).unwrap();
+    assert!(j["written"].as_array().is_some_and(|w| w.is_empty()) && j["from"].is_string(), "{j}");
 }
 
 #[test]
@@ -552,4 +554,22 @@ fn what_waits_for_an_enum_value_is_named_and_migrated_after_it() {
     assert_eq!(c, 0, "{o}{e}");
     let v = p.read(&format!("migrations/{}", v_files(&p).last().unwrap()));
     assert!(v.contains("DROP TYPE public.mood;") && v.contains("CREATE TABLE public.u"), "{v}");
+}
+
+/// The objects of a file that cannot be read look dropped (now) or new (at the starting commit).
+#[test]
+fn files_that_cannot_be_read_stop_the_migration() {
+    let p = P::new("CREATE TABLE (");
+    let broken = git(p.path(), &["rev-parse", "HEAD"]);
+    p.sql(T1);
+    let good = p.commit();
+    let (c, _, e) = p.mig(&["--from", &broken]);
+    assert!(c == 2 && e.contains(&broken) && e.contains("schema/public/a.sql"), "{c} {e}");
+    p.sql("CREATE TABLE (");
+    p.commit();
+    for args in [&["--from", &good, "--allow-destructive"][..], &["--baseline"]] {
+        let (c, _, e) = p.mig(args);
+        assert!(c == 3 && e.contains("schema/public/a.sql"), "{c} {e}");
+    }
+    assert!(v_files(&p).is_empty());
 }
