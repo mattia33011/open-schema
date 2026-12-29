@@ -88,6 +88,9 @@ fn diff_plan_apply_on_an_unprotected_environment() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     let r = cli.run(&["apply", "--env", "dev"]);
     assert_eq!((r.code, r.out.trim()), (0, "Nothing to apply"));
+    let r = cli.run(&["--json", "apply", "--env", "dev"]);
+    let v: Value = serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("{e}: {}", r.out));
+    assert_eq!((r.code, &v["ok"], &v["steps"]), (0, &Value::Bool(true), &Value::Array(vec![])));
 
     // A change in the database shows up again.
     pg.psql("dev", "ALTER TABLE store.product ALTER COLUMN name SET DEFAULT 'n'").unwrap();
@@ -110,6 +113,12 @@ fn protected_environment_needs_the_database_name() {
     let r = cli.run(&["apply", "--env", "prod", "--confirm", "prod"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert_ne!(tables(&pg, "prod"), "0");
+    // A protected environment without SSL gives a warning: with --json it is in the JSON.
+    edit(&s, vec![ModelOp::DropColumn { table: QName::new("public", "user"), column: "tags".into() }]);
+    let r = cli.run(&["--json", "apply", "--env", "prod", "--confirm", "prod", "--allow-destructive"]);
+    let v: Value = serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("{e}: {}", r.out));
+    assert!(r.code == 0 && v["ok"] == true && v["steps"].as_array().is_some_and(|x| !x.is_empty()), "{v}");
+    assert!(v["warnings"][0].as_str().is_some_and(|w| w.contains("SSL")), "{v}");
 }
 
 #[test]

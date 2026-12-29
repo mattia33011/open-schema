@@ -134,6 +134,8 @@ fn incremental_from_header_after_commit_and_no_change() {
     assert!(text.contains("ADD COLUMN b") && text.starts_with(&format!("-- open-schema: from {head}\n")), "{text}");
     p.commit();
     assert!(p.mig(&[]).1.contains("No changes."));
+    let j: serde_json::Value = serde_json::from_str(&p.mig(&["--json"]).1).unwrap();
+    assert!(j["written"].as_array().is_some_and(|w| w.is_empty()) && j["from"].is_string(), "{j}");
 }
 
 #[test]
