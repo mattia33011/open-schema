@@ -218,13 +218,13 @@ fn index_name_clash(t: &Table, c: &Constraint) -> bool {
     has_index(c) && t.indexes.iter().any(|i| i.name == c.name)
 }
 
-/// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
-/// already exists, for ADD), so the statement stays opaque and is reported.
 fn set_not_null(c: &mut Column, valid: bool, not_valid: bool) {
     c.not_null = valid;
     c.native_options = if not_valid { vec![super::write::NOT_NULL_NOT_VALID.into()] } else { vec![] };
 }
 
+/// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
+/// already exists, for ADD), so the statement stays opaque and is reported.
 fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annotation]) -> bool {
     let col = |t: &mut Table, name: &str| t.columns.iter().position(|c| c.name == name);
     match change {
