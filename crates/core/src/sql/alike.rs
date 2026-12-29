@@ -3,6 +3,7 @@
 //! what is shown and what is applied keep their text.
 
 use super::pg::{quote_ident, quote_qname};
+use super::calls;
 use super::language::Domains;
 use super::same::type_of;
 use crate::model::*;
@@ -31,13 +32,15 @@ pub(crate) fn domains(s: &Schema) -> Domains {
         }
         base.to_string()
     };
-    direct.iter().map(|(name, base)| (name.clone(), last(base))).collect()
+    let mut out: Domains = direct.iter().map(|(name, base)| (name.clone(), last(base))).collect();
+    (out.functions, out.columns) = (calls::functions(s), calls::columns(s));
+    out
 }
 
 const TEXT: [&str; 3] = ["text", "varchar", "bpchar"];
 
 /// `None` for a type with a length: a cast to it changes the value.
-fn type_key(t: &Value) -> Option<String> {
+pub(super) fn type_key(t: &Value) -> Option<String> {
     let name = t["names"].as_array()?.last()?["node"]["String"]["sval"].as_str()?;
     let list = |k: &str| t[k].as_array().is_some_and(|a| !a.is_empty());
     (!list("typmods")).then(|| format!("{name}{}", if list("array_bounds") { "[]" } else { "" }))
@@ -387,21 +390,23 @@ pub(super) fn text(mut v: Value) -> String {
     v.to_string()
 }
 
-fn key(sql: &str, types: &Types) -> Option<String> {
+fn key(sql: &str, types: &Types, calls: &dyn Fn(&mut Value)) -> Option<String> {
     let mut v = serde_json::to_value(pg_query::parse(sql, 0).ok()?.protobuf.stmts).ok()?;
     own_columns(&mut v);
     simplify(&mut v, types);
+    calls(&mut v);
     Some(text(v))
 }
 
 /// `fillfactor = 50` comes back as `fillfactor='50'`.
-fn index_key(definition: &str, types: &Types) -> Option<String> {
+fn index_key(definition: &str, types: &Types, calls: &dyn Fn(&mut Value)) -> Option<String> {
     let mut stmts = pg_query::parse(definition, 0).ok()?.protobuf.stmts;
     let NodeEnum::IndexStmt(i) = stmts.first_mut()?.stmt.as_mut()?.node.as_mut()? else { return None };
     let options = super::text_table::options(&std::mem::take(&mut i.options))?;
     let mut v = serde_json::to_value(stmts).ok()?;
     own_columns(&mut v);
     simplify(&mut v, types);
+    calls(&mut v);
     Some(format!("{} {options}", text(v)))
 }
 
@@ -425,6 +430,7 @@ fn boolean(default: &str) -> Option<&'static str> {
 /// The table with the texts of its parts as they are compared.
 pub(crate) fn table(t: &Table, domains: &Domains) -> Table {
     let mut out = t.clone();
+    let calls = |v: &mut Value| calls::arguments(v, t, domains);
     for c in &mut out.columns {
         let named = std::mem::take(&mut c.data_type);
         // The default has the type a domain is made of.
@@ -440,7 +446,7 @@ pub(crate) fn table(t: &Table, domains: &Domains) -> Table {
     if out.columns.iter().any(|c| c.default.is_some() || c.generated.is_some()) {
         let types = types(t, domains);
         for e in out.columns.iter_mut().flat_map(|c| c.default.iter_mut().chain(c.generated.iter_mut().map(|g| &mut g.expr))) {
-            if let Some(k) = key(&format!("SELECT {e}"), &types) {
+            if let Some(k) = key(&format!("SELECT {e}"), &types, &calls) {
                 *e = k;
             }
         }
@@ -452,13 +458,13 @@ pub(crate) fn table(t: &Table, domains: &Domains) -> Table {
     let types = types(t, domains);
     for c in &mut out.constraints {
         if let ConstraintKind::Check { expr } = &mut c.kind
-            && let Some(k) = key(&format!("SELECT {expr}"), &types)
+            && let Some(k) = key(&format!("SELECT {expr}"), &types, &calls)
         {
             *expr = k;
         }
     }
     for i in &mut out.indexes {
-        i.definition = index_key(&i.definition, &types).unwrap_or_else(|| std::mem::take(&mut i.definition));
+        i.definition = index_key(&i.definition, &types, &calls).unwrap_or_else(|| std::mem::take(&mut i.definition));
     }
     out
 }
@@ -523,6 +529,8 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
             let f = &mut v["node"]["CreateFunctionStmt"];
             // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
             f["replace"] = false.into();
+            calls::of_column(&mut f["return_type"], domains);
+            f["parameters"].as_array_mut().into_iter().flatten().for_each(|p| calls::of_column(&mut p["node"]["FunctionParameter"]["arg_type"], domains));
             if f["return_type"].is_null() && f["is_procedure"] == false {
                 f["return_type"] = f["parameters"].as_array().and_then(|p| returned(p)).unwrap_or_default();
             }
@@ -596,7 +604,7 @@ mod tests {
 
     fn check(expr: &str) -> String {
         let cols = [("a", "int4"), ("f", "float8"), ("t", "tsvector"), ("n", "numeric"), ("s", "text"), ("v", "varchar"), ("d", "date"), ("c", "bpchar")];
-        key(&format!("SELECT {expr}"), &cols.map(|(c, t)| (c.to_string(), t.to_string())).to_vec()).unwrap()
+        key(&format!("SELECT {expr}"), &cols.map(|(c, t)| (c.to_string(), t.to_string())).to_vec(), &|_| ()).unwrap()
     }
 
     #[test]

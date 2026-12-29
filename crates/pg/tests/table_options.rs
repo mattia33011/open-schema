@@ -665,3 +665,21 @@ fn objects_that_need_each_other_come_and_go() {
         assert_eq!(changes(&pg, &b, &read_again(&pg, &one).schema), [], "{to}");
     }
 }
+
+/// The calls of the user's functions come back with the casts to their parameters (#258).
+#[test]
+fn a_call_of_a_function_is_not_a_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.x (q smallint, b int, s varchar(9), d date);
+        CREATE FUNCTION public.f(i int) RETURNS boolean LANGUAGE sql IMMUTABLE AS 'SELECT i > 0';
+        CREATE FUNCTION public.g(r public.x, n numeric DEFAULT 2) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';
+        CREATE FUNCTION public.h(t text, d date) RETURNS text LANGUAGE sql IMMUTABLE AS 'SELECT $1';
+        CREATE FUNCTION public.t(q public.x.q%TYPE, s public.x.s%TYPE) RETURNS SETOF public.x.d%TYPE LANGUAGE sql AS 'SELECT now()::date';
+        CREATE INDEX i ON public.x (public.g(x));
+        CREATE INDEX j ON public.x (public.h(s, '2020-01-01')) WHERE public.f(q);
+        CREATE TABLE public.y (q smallint, s varchar(9) DEFAULT public.h('a', NULL), z text GENERATED ALWAYS AS (public.h(s, NULL)) STORED,
+            CONSTRAINT k CHECK (public.f(q) AND public.f(-1)), CONSTRAINT l CHECK (public.g(NULL, 3) > 0));
+        CREATE UNLOGGED TABLE public.u (q smallint, CONSTRAINT m CHECK (public.f(q)));";
+    let db = read(&pg, "calls", sql).schema;
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+}

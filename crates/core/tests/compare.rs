@@ -1499,3 +1499,37 @@ fn a_schema_in_use_is_not_a_removed_one() {
     // Only in the database: Sync still brings it.
     assert_eq!(side(&run("", &db, Some(("", "")), &o), "schema:ab"), Side::Db);
 }
+
+/// PostgreSQL casts the arguments of a call to the parameters, and does not keep `%TYPE`.
+#[test]
+fn a_call_reads_the_parameters_of_its_function() {
+    let ds = ds("");
+    let changes = |project: &str, db: &str| compare(&sch(project), &sch(db), None, &opts(&ds)).changes.into_iter().map(|c| c.id).collect::<Vec<_>>();
+    let f = |name: &str, takes: &str| format!("CREATE FUNCTION {name}({takes}) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';");
+    let x = |check: &str| format!("CREATE TABLE public.x (q smallint, s varchar(3), CONSTRAINT k CHECK ({check}));");
+    let one = f("public.f", "OUT z int, i int, r public.x, d date DEFAULT NULL") + &f("other.g", "t text");
+    for (a, b) in [
+        ("public.f(q, NULL) > 0", "public.f((q)::integer, NULL::public.x) > 0"),
+        ("f(-1, x, '2020-01-01') > 0", "public.f('-1'::integer, x.*, '2020-01-01'::date) > 0"),
+        ("other.g(s) > 0", "other.g((s)::text) > 0"),
+    ] {
+        assert_eq!(changes(&format!("{one}{}", x(a)), &format!("{one}{}", x(b))), Vec::<String>::new(), "{a}");
+    }
+    let index = |e: &str| format!("{one}CREATE TABLE public.x (q smallint DEFAULT public.f(1, NULL)); CREATE INDEX i ON public.x (public.f({e}));");
+    assert_eq!(changes(&index("q, x"), &index("(q)::integer, x.*")), Vec::<String>::new());
+    assert_eq!(changes(&index("q, x"), &index("(q + 1), x.*")), ["index:public.x:i"]);
+    // Another cast changes the value, and with two functions the cast says which one is called.
+    assert_eq!(changes(&format!("{one}{}", x("f(q, x) > 0")), &format!("{one}{}", x("f((q)::bigint, x.*) > 0"))), ["constraint:public.x:k"]);
+    let two = f("public.f", "i int") + &f("public.f", "i smallint");
+    assert_eq!(changes(&format!("{two}{}", x("f(q) > 0")), &format!("{two}{}", x("f((q)::integer) > 0"))), ["constraint:public.x:k"]);
+    // A column with the name of the table is the column, and a variadic function takes any number.
+    let own = |e: &str| format!("{}CREATE TABLE public.x (x int, CONSTRAINT k CHECK (public.f({e}) > 0));", f("public.f", "i int"));
+    assert_eq!(changes(&own("x"), &own("x.*")), ["constraint:public.x:k"]);
+    let many = |e: &str| format!("{}{}", f("public.f", "VARIADIC i int[]"), x(&format!("f({e}) > 0")));
+    assert_eq!(changes(&many("q"), &many("(q)::integer")), ["constraint:public.x:k"]);
+
+    let of = |takes: &str, returns: &str| format!("CREATE TABLE public.t (a serial, b varchar(3)); CREATE TABLE s.t (a date[]); CREATE FUNCTION public.g({takes}) RETURNS {returns} LANGUAGE sql AS 'SELECT 1';");
+    assert_eq!(changes(&of("t.a%TYPE, public.t.b%TYPE, s.t.a%TYPE", "SETOF t.a%TYPE"), &of("integer, character varying, date[]", "SETOF integer")), Vec::<String>::new());
+    assert_eq!(changes(&of("t.a%TYPE", "int"), &of("bigint", "int")), ["function:public.g"]);
+    assert_eq!(changes(&of("t.missing%TYPE", "int"), &of("int", "int")), ["function:public.g"]);
+}
