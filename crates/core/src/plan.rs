@@ -110,8 +110,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         let Some(r) = &c.rename else { continue };
         match &c.key.part {
             Part::Table => {
-                let (s, n) = r.from.split_once('.').unwrap_or((&c.key.name.schema, &r.from));
-                let old = QName::new(s, n);
+                let old = r.old_table(&c.key.name);
                 rename_table_in(&mut target, &old, &c.key.name);
                 renames.tables.push((old, c.key.name.clone()));
             }

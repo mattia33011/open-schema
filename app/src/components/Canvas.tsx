@@ -8,7 +8,7 @@ import { Eye, Group, KeyRound, LayoutTemplate, Link2, Maximize, Minus, Plus, Spa
 import { toJpeg, toPng, toSvg } from 'html-to-image';
 import { fromBase64, jpegPdf, toBase64 } from '../lib/pdf';
 import type { Diagram, ForeignKey, Op, Show, Table } from '../api/bindings';
-import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, pkColumns, qkey, refColumns, schemaColor, tkey, visibleColumns, type Pos } from '../lib/model';
+import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, parseKey, pkColumns, qkey, refColumns, schemaColor, tkey, visibleColumns, type Pos } from '../lib/model';
 import { ContextMenu, Menu, type MenuItem } from './ui';
 import { cardinality, cardinalityLock, optional, type Cardinality, type LinkKind } from '../lib/links';
 import { looksLikeDdl } from '../lib/importing';
@@ -492,7 +492,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const toCol = c.isValid && c.toHandle ? col(c.toHandle.id) : row ? col(row) : undefined;
     const from = c.fromNode.id, fromCol = col(c.fromHandle.id);
     if (from === to && toCol === fromCol) return;
-    const name = (k: string) => k.slice(k.indexOf('.') + 1);
+    const name = (k: string) => parseKey(k, tables).name;
     const opt = (kind: LinkKind, what: string): MenuItem => ({ label: <><b className="mono">{kind}</b><span className="faint">{what}</span></>, onClick: () => onLink(from, fromCol, to, toCol, kind) });
     setCtx({
       x: p.clientX, y: p.clientY, label: tr('Tipo di relazione', 'Relationship type'), items: [
