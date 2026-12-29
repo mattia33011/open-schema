@@ -279,6 +279,18 @@ fn view(v: &mut ViewStmt) {
     }
 }
 
+/// `ATTACH PARTITION` says the same with `ONLY`, and `public` is implied.
+fn attach(a: &mut pg_query::protobuf::AlterTableStmt) {
+    let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_mut_slice() else { return };
+    let Some(NodeEnum::PartitionCmd(p)) = c.def.as_mut().and_then(|d| d.node.as_mut()) else { return };
+    for r in a.relation.iter_mut().chain(&mut p.name) {
+        r.inh = true;
+        if r.schemaname.is_empty() {
+            r.schemaname = "public".into();
+        }
+    }
+}
+
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
@@ -305,6 +317,7 @@ pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
                         }
                     }
                 }
+                Some(NodeEnum::AlterTableStmt(a)) => attach(a),
                 _ => {}
             }
         }

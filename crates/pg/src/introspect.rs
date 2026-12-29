@@ -3,7 +3,7 @@
 //! Extension-owned objects and `pg_*` / `information_schema` are left out.
 
 use crate::connect::{error_text, Link, Reader};
-use open_schema_core::compare::PlainTable;
+use open_schema_core::compare::{Attached, PlainTable};
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
@@ -83,6 +83,8 @@ pub struct Relation {
     pub constraints: Vec<ConstraintRow>,
     /// `pg_get_indexdef` of the indexes that back no constraint.
     pub indexes: Vec<String>,
+    /// Of a partition: the keys and indexes that belong to those of its parent, `(name, statement)`.
+    pub from_parent: Vec<(String, String)>,
     /// `pg_get_triggerdef`.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
@@ -642,6 +644,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             columns: vec![],
             constraints: vec![],
             indexes: vec![],
+            from_parent: vec![],
             triggers: vec![],
             grants: vec![],
             policies: vec![],
@@ -708,6 +711,16 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
                 def.insert_str(at, &format!(" TABLESPACE {}", quote_ident(&place)));
             }
             cat.relations[i].indexes.push(def);
+        }
+    }
+    // What a partition has because its parent has it. A foreign key to a partitioned table has one for each of its partitions, on the same table.
+    let from_parent = "SELECT k.conrelid, k.conname::text, format('ALTER TABLE %s ADD CONSTRAINT %I %s', k.conrelid::regclass, k.conname, pg_get_constraintdef(k.oid)) \
+        FROM pg_constraint k JOIN pg_constraint up ON up.oid = k.conparentid AND up.conrelid <> k.conrelid WHERE k.contype IN ('p', 'u', 'x', 'f') \
+        UNION ALL SELECT i.indrelid, ic.relname::text, pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
+        WHERE ic.relispartition AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x')) ORDER BY 1, 2";
+    for r in rows(tx, from_parent).await? {
+        if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            cat.relations[i].from_parent.push((r.get(1), r.get(2)));
         }
     }
     for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
@@ -816,15 +829,22 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings })
 }
 
-/// The tables that only their options keep as text, without them. Partitions and unlogged tables are text anyway.
+/// The tables that only their options keep as text, without them, and the partitions as tables of their own.
+/// Unlogged tables are text anyway.
 fn plain_tables(cat: &Catalog) -> Vec<PlainTable> {
-    let with_options = cat.relations.iter().filter(|r| r.view.is_none()).map(|r| (r, r.options())).filter(|(_, o)| !o.is_empty());
+    let with_options = cat.relations.iter().filter(|r| r.view.is_none()).map(|r| (r, r.options())).filter(|(r, o)| !o.is_empty() || r.partition_of.is_some());
     with_options
         .filter_map(|(r, options)| {
-            let alone = Catalog { relations: vec![r.without_options()], ..Default::default() };
-            let stmts = statements(&alone).iter().filter_map(|(_, sql)| parse_file(sql).ok()).flat_map(|(s, _)| s).collect();
+            let alone = Catalog { relations: vec![Relation { partition_of: None, ..r.without_options() }], ..Default::default() };
+            let own: Vec<String> = statements(&alone).into_iter().map(|(_, sql)| sql).chain(r.from_parent.iter().map(|(_, sql)| sql.clone())).collect();
+            let stmts = own.iter().filter_map(|sql| parse_file(sql).ok()).flat_map(|(s, _)| s).collect();
             let table = assemble(vec![("schema/db.sql".to_string(), stmts)]).0.tables.remove(&r.name)?;
-            Some(PlainTable { table, options })
+            let attached = r.partition_of.as_ref().map(|(parent, bound)| Attached {
+                statement: format!("ALTER TABLE ONLY {} ATTACH PARTITION {} {bound}", quote_qname(parent), quote_qname(&r.name)),
+                from_parent: r.from_parent.iter().map(|(n, _)| n.clone()).collect(),
+                instants: r.columns.iter().any(|c| c.data_type == "timestamp with time zone" && cat.relations.iter().any(|p| p.name == *parent && p.partition_by == Some(format!("RANGE ({})", quote_ident(&c.name))))),
+            });
+            Some(PlainTable { table, options, attached })
         })
         .collect()
 }
@@ -840,7 +860,7 @@ mod tests {
     }
 
     fn relation(name: QName) -> Relation {
-        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], triggers: vec![], grants: vec![], policies: vec![], options: TableOptions::default() }
+        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], from_parent: vec![], triggers: vec![], grants: vec![], policies: vec![], options: TableOptions::default() }
     }
 
     #[test]

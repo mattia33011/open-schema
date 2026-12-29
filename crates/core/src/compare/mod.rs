@@ -16,7 +16,7 @@ pub mod serial;
 pub mod sync;
 
 pub use key::{object_name, ItemKey, Part};
-pub use options::{follow_project, PlainTable};
+pub use options::{follow_project, Attached, PlainTable};
 pub use serial::follow_serials;
 
 use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource};
@@ -162,6 +162,9 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
     out.opaque = rest.into_iter().map(|o| Opaque { annotations: vec![], source: None, ..o.clone() }).collect();
     if let (true, Ok(lang)) = (grants && roles, s.dialect.language()) {
         out.opaque.extend(grants::normalize_all(lang, &gr, role));
+    }
+    if let Ok(lang) = s.dialect.language() {
+        lang.settle(&mut out);
     }
     out
 }

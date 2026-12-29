@@ -470,3 +470,52 @@ fn what_is_not_valid_stays_so() {
     alter(sch(not));
     assert_eq!(pg.value("one", state), "d_check true, k false, v true, x_b_not_null false, z false");
 }
+
+/// A partition made as a table and attached is one that `PARTITION OF` makes: what `ATTACH` added is not a difference.
+#[test]
+fn an_attached_partition_is_a_table_of_the_project() {
+    let project = "CREATE TABLE public.r (id int PRIMARY KEY); CREATE TABLE public.p (a int NOT NULL, b int DEFAULT 3 REFERENCES public.r, c text CONSTRAINT k CHECK (c <> ''), PRIMARY KEY (a)) PARTITION BY RANGE (a);
+        CREATE INDEX i ON public.p (b); CREATE INDEX j ON public.p (c);
+        CREATE TABLE public.p1 (c text NOT NULL DEFAULT 'x', a int NOT NULL, b int, CONSTRAINT k CHECK (c <> ''), CONSTRAINT own CHECK (b > 0)); CREATE INDEX mine ON public.p1 (c);
+        ALTER TABLE p ATTACH PARTITION p1 FOR VALUES FROM (1) TO (10); COMMENT ON TABLE public.p1 IS 'c';";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let db = read(&pg, "one", project);
+        assert_eq!(db.warnings, Vec::<String>::new());
+        let follow = |p: &Schema| db.clone().following(p, None).0;
+        let p = sch(project);
+        assert_eq!(changes(&pg, &p, &follow(&p)), [], "{major}");
+        // A change in it is one of a normal table.
+        let q = sch(&project.replace("own CHECK (b > 0)", "own CHECK (b > 1)").replace("DEFAULT 'x'", "DEFAULT 'y'"));
+        let ids: Vec<String> = changes(&pg, &q, &follow(&q)).into_iter().map(|c| c.id).collect();
+        assert_eq!(ids, ["column:public.p1.c", "constraint:public.p1:own"], "{major}");
+        // Other bounds, or none: another table.
+        for other in [project.replace("TO (10)", "TO (11)"), project.replace("ALTER TABLE p ATTACH PARTITION p1 FOR VALUES FROM (1) TO (10);", "")] {
+            assert!(changes(&pg, &sch(&other), &follow(&sch(&other))).iter().any(|c| c.id == "table:public.p1"), "{other}");
+        }
+        // A Project that makes it with `PARTITION OF` still has it as text.
+        assert_eq!(changes(&pg, &db.schema, &follow(&db.schema)), []);
+    }
+}
+
+/// The fixture has its partitions attached, as `pg_dump` writes them.
+#[test]
+fn the_partitions_of_pagila_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = open_schema_core::project::Project::open(format!("{}/../../fixtures/pagila", env!("CARGO_MANIFEST_DIR"))).unwrap().schema;
+    let db = read(&pg, "pagila", &open_schema_core::ddl::full_script(&project).unwrap().join("\n"));
+    let ids: Vec<String> = changes(&pg, &project, &db.following(&project, None).0).into_iter().map(|c| c.id).filter(|i| i.contains("payment_p2")).collect();
+    assert_eq!(ids, Vec::<String>::new());
+}
+
+/// An index written `ON ONLY` its table, with those of the partitions attached, is one that makes them.
+#[test]
+fn an_index_attached_piece_by_piece_is_whole() {
+    let Some(pg) = Pg::start(None) else { return };
+    let tables = "CREATE TABLE public.p (a int, b int) PARTITION BY RANGE (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES FROM (1) TO (10) PARTITION BY RANGE (b); CREATE TABLE public.p11 PARTITION OF public.p1 DEFAULT;";
+    let pieces = sch(&format!("{tables} CREATE INDEX i ON ONLY public.p (b); CREATE INDEX i1 ON ONLY public.p1 (b); CREATE INDEX i11 ON public.p11 (b); ALTER INDEX public.i1 ATTACH PARTITION public.i11; ALTER INDEX public.i ATTACH PARTITION public.i1;"));
+    let db = read(&pg, "one", &open_schema_core::ddl::full_script(&pieces).unwrap().join("\n")).schema;
+    assert_eq!(changes(&pg, &pieces, &db), []);
+    assert_eq!(pg.value("one", "SELECT string_agg(i.indisvalid::text, ' ') FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'public'::regnamespace"), "true true true");
+    assert_eq!(changes(&pg, &sch(&format!("{tables} CREATE INDEX i ON public.p (b);")), &db), []);
+}

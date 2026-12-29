@@ -1224,7 +1224,7 @@ fn a_table_with_options_follows_the_project() {
     use open_schema_core::compare::{follow_project, PlainTable};
     let normal = "CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'c';";
     let text = "CREATE TABLE s.t (id int) WITH (fillfactor=50);\nCOMMENT ON TABLE s.t IS 'c';";
-    let plain = [PlainTable { table: sch(normal).tables.into_values().next().unwrap(), options: vec!["fillfactor=50".into()] }];
+    let plain = [PlainTable { table: sch(normal).tables.into_values().next().unwrap(), options: vec!["fillfactor=50".into()], attached: None }];
     let follow = |p: &str, base: Option<&Baseline>| {
         let mut db = sch(text);
         let w = follow_project(&sch(p), base, &mut db, &plain);
@@ -1444,4 +1444,51 @@ fn the_tablespace_of_an_index_follows_the_project() {
     // Removed from the Project: as the baseline has it.
     let b = base(&without, &without, &o);
     assert_eq!(follow("CREATE TABLE s.t (a int);", Some(&b)).1.len(), 1);
+}
+
+/// Only an index that every partition has attached is whole; and only where the partitions are made as such.
+#[test]
+fn an_index_on_only_its_table_becomes_whole_with_its_partitions() {
+    let d = ds("");
+    let o = opts(&d);
+    let tables = "CREATE TABLE s.p (a int) PARTITION BY RANGE (a);\nCREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2);\n";
+    let whole = format!("{tables}CREATE INDEX i ON s.p (a);");
+    let pieces = format!("{tables}CREATE INDEX i ON ONLY s.p (a);\nCREATE INDEX i1 ON s.p1 (a);\nALTER INDEX s.i ATTACH PARTITION s.i1;");
+    assert!(run(&pieces, &whole, None, &o).changes.is_empty());
+    let more = format!("CREATE TABLE s.p2 PARTITION OF s.p DEFAULT;\n{pieces}");
+    assert_eq!(ids(&run(&more, &format!("CREATE TABLE s.p2 PARTITION OF s.p DEFAULT;\n{whole}"), None, &o)), ["table-text:s.p", "table-text:s.p1"]);
+    let attached = format!("{pieces}\nCREATE TABLE s.p2 (a int);\nALTER TABLE s.p ATTACH PARTITION s.p2 DEFAULT;");
+    assert!(ids(&run(&attached, &whole, None, &o)).contains(&"table-text:s.p"));
+    let script = open_schema_core::ddl::full_script(&sch(&pieces)).unwrap().join("\n");
+    assert!(!script.contains("ONLY") && !script.contains("ALTER INDEX") && script.contains("CREATE INDEX i ON s.p"), "{script}");
+}
+
+#[test]
+fn an_attached_partition_follows_the_project() {
+    use open_schema_core::compare::{follow_project, Attached, PlainTable};
+    let d = ds("");
+    let o = opts(&d);
+    let text = "CREATE TABLE s.p (a int PRIMARY KEY, b int) PARTITION BY RANGE (a);\nCREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2);";
+    let full = "CREATE TABLE s.p1 (a int GENERATED ALWAYS AS IDENTITY, b int REFERENCES s.r (a), CONSTRAINT p1_pkey PRIMARY KEY (a));\nCREATE INDEX x ON s.p1 (b);";
+    let attached = Some(Attached { statement: "ALTER TABLE ONLY s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2)".into(), from_parent: vec!["p1_pkey".into(), "p1_b_fkey".into(), "x".into()], instants: false });
+    let plain = [PlainTable { table: sch(full).tables.into_values().next().unwrap(), options: vec![], attached }];
+    let follow = |p: &str, base: Option<&Baseline>| {
+        let mut db = sch(text);
+        assert!(follow_project(&sch(p), base, &mut db, &plain).is_empty());
+        db
+    };
+    let parent = "CREATE TABLE s.p (a int PRIMARY KEY, b int) PARTITION BY RANGE (a);\n";
+    let project = format!("{parent}CREATE TABLE s.p1 (a int, b int);\nALTER TABLE s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2);");
+    assert!(compare(&sch(&project), &follow(&project, None), None, &o).changes.is_empty());
+    // What the Project states stays.
+    let stated = project.replace("(a int, b int);\nALTER", "(a int, b int, CONSTRAINT p1_pkey PRIMARY KEY (a));\nALTER");
+    let db = follow(&stated, None);
+    assert_eq!(db.tables.values().next().unwrap().constraints.len(), 1);
+    assert!(compare(&sch(&stated), &db, None, &o).changes.is_empty());
+    // Not attached, attached elsewhere, or only in the database: a partition kept as text.
+    for p in [project.replace("TO (2)", "TO (3)"), format!("{parent}CREATE TABLE s.p1 (a int, b int);"), parent.to_string()] {
+        assert_eq!(follow(&p, None), sch(text), "{p}");
+    }
+    // Removed from the Project: the table it was.
+    assert_eq!(follow(parent, Some(&base(&project, &project, &o))).tables.len(), 1);
 }

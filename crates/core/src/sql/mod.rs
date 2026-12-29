@@ -9,6 +9,7 @@ mod grant;
 pub mod language;
 pub mod pg;
 mod order;
+mod partitions;
 pub mod plan;
 pub mod postgres;
 pub mod read;
