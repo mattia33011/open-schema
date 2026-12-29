@@ -311,3 +311,17 @@ fn an_alter_table_adds_constraints_without_a_name() {
     assert_eq!((left[0], left[3]), ("ALTER TABLE t REPLICA IDENTITY FULL", "ALTER TABLE t REPLICA IDENTITY FULL, ENABLE ROW LEVEL SECURITY"));
     assert!(s.opaque.iter().all(|o| o.name.is_none() && o.kind == "other"));
 }
+
+/// Comments, owners and indexes are about the relation, not about what else has its name.
+#[test]
+fn statements_attach_to_the_relation_with_that_name() {
+    let (s, issues) = load(
+        "CREATE VIEW x.y AS SELECT 1 AS a; COMMENT ON COLUMN x.y.a IS 'c'; ALTER TABLE x.y OWNER TO o; CREATE FUNCTION x.y() RETURNS int LANGUAGE sql AS 'select 1';
+        CREATE TRIGGER t INSTEAD OF INSERT ON x.y FOR EACH ROW EXECUTE FUNCTION x.f();
+        CREATE TABLE x.p (id int) PARTITION BY RANGE (id); CREATE INDEX i ON x.p (id); CREATE FUNCTION x.p() RETURNS int LANGUAGE sql AS 'select 1';
+        CREATE TYPE x.e AS (a int); COMMENT ON COLUMN x.e.a IS 'c'; CREATE FUNCTION x.e() RETURNS int LANGUAGE sql AS 'select 1';",
+    );
+    assert!(issues.iter().all(|i| i.severity != Severity::Error), "{issues:?}");
+    let of = |kind: &str| s.opaque.iter().filter(|o| o.kind == kind).count();
+    assert_eq!((of("view"), of("trigger"), of("function"), of("table"), of("table-part"), of("type")), (3, 1, 3, 1, 1, 2));
+}
