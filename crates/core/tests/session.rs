@@ -810,3 +810,26 @@ fn no_save_loses_a_table_or_brings_one_back() {
         }
     }
 }
+
+/// What has no file of its own goes to `_other.sql`: when that one is not valid SQL, to another one.
+#[test]
+fn an_object_without_a_file_is_saved_next_to_an_invalid_one() {
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "x").unwrap();
+    let write = |p: &str, t: &str| {
+        let f = dir.path().join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, t).unwrap();
+    };
+    write("schema/_other.sql", "CREATE TABEL nope;");
+    write("schema/public/views/v.sql", "CREATE VIEW public.v AS SELECT 1 AS a;");
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    let sql = "CREATE TRIGGER g INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.f(); CREATE TRIGGER h INSTEAD OF DELETE ON public.v FOR EACH ROW EXECUTE FUNCTION public.f();";
+    s.apply(vec![Op::Model(ModelOp::AddObjects { sql: sql.into() })], None).unwrap();
+    let r = s.save().unwrap();
+    assert!(r.skipped.is_empty() && r.written.contains(&"schema/_other~2.sql".to_string()) && !r.written.contains(&"schema/_other~3.sql".to_string()), "{r:?}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("schema/_other.sql")).unwrap(), "CREATE TABEL nope;");
+    let mut again = Project::open(dir.path()).unwrap();
+    assert_eq!(again.schema.opaque.iter().filter(|o| o.kind == "trigger").count(), 2);
+    assert!(again.save().unwrap().written.is_empty());
+}

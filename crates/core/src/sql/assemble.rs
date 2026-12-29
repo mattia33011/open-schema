@@ -35,12 +35,19 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         }
     }
 
-    // Named opaque objects (unmodeled tables, views, sequences…): statements that target them, such
-    // as pg_dump's `ALTER TABLE <view or sequence> OWNER TO`, stay opaque next to them instead of
-    // being reported as missing references.
     // What a comment may be about: a view and a function may have the same name.
     let objects: std::collections::BTreeSet<(String, QName)> = schema.opaque.iter().map(|o| (&o.kind, &o.name)).chain(rest.iter().filter_map(|(_, s)| if let Item::Opaque { kind, name } = &s.item { Some((kind, name)) } else { None })).filter_map(|(k, n)| Some((k.clone(), n.clone()?))).collect();
-    let opaque_kinds: std::collections::BTreeMap<QName, String> = schema
+
+    // Named opaque objects (unmodeled tables, views, sequences…): statements that target them, such
+    // as pg_dump's `ALTER TABLE <view or sequence> OWNER TO`, stay opaque next to them instead of
+    // being reported as missing references. A function, a schema or the triggers of a view may have the
+    // same name: these statements are about the relation, or else about the type.
+    let rank = |kind: &str| match kind {
+        "table" | "view" | "sequence" => 2,
+        "type" => 1,
+        _ => 0,
+    };
+    let mut named: Vec<(QName, String)> = schema
         .opaque
         .iter()
         .filter(|o| o.kind != "grant")
@@ -51,6 +58,8 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             _ => None,
         }))
         .collect();
+    named.sort_by_key(|(_, kind)| rank(kind)); // the last one stays
+    let opaque_kinds: std::collections::BTreeMap<QName, String> = named.into_iter().collect();
 
     for (file, stmt) in rest {
         let Stmt { item, sql, annotations, line } = stmt;
