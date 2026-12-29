@@ -134,6 +134,8 @@ pub trait Language: Sync {
     /// The table with the texts of its parts as compared: what the database writes in its own words when
     /// it gives them back does not count. Such a text is a key, not to be shown or run.
     fn comparable_table(&self, t: &Table) -> Table;
+    /// The columns of the primary key of a table kept as text, from its statements.
+    fn text_primary_key(&self, stmts: &[&Opaque]) -> Vec<String>;
     /// The key of a table kept as text, from its statements. `primary_key` gives the columns of the primary key
     /// of another table. `None`: its statements are compared one by one.
     fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String>;

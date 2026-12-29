@@ -50,7 +50,12 @@ fn constant(default: &str, data_type: &str) -> Option<Option<String>> {
     if value.isnull {
         return (cast == column).then_some(None);
     }
-    let Some(Val::Sval(s)) = value.val else { return None };
+    let s = match value.val {
+        Some(Val::Sval(s)) => s,
+        // `b'101'`
+        Some(Val::Bsval(b)) if matches!(column.as_str(), "bit" | "varbit") && b.bsval.starts_with('b') => pg_query::protobuf::String { sval: b.bsval[1..].to_string() },
+        _ => return None,
+    };
     let exact = |t: &str| matches!(t, "int2" | "int4" | "int8" | "numeric");
     if exact(&cast) && exact(&column) && is_number(&s.sval) {
         return Some(Some(s.sval));
