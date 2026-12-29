@@ -161,7 +161,7 @@ pub async fn read_table(driver: &'static dyn Driver, ds: &Datasource, secrets: &
 
 /// A warning when a protected environment is reached without verified encryption.
 fn ssl_warning(ds: &Datasource, protected: bool) -> Option<String> {
-    (protected && matches!(ds.ssl, SslMode::Disable | SslMode::Prefer))
+    (protected && ds.path.is_none() && matches!(ds.ssl, SslMode::Disable | SslMode::Prefer))
         .then(|| open_schema_core::tr!("Ambiente protetto con SSL «{}»: la connessione può non essere cifrata. Usa almeno «require».", "Protected environment with SSL “{}”: the connection may not be encrypted. Use at least “require”.", ssl_name(ds.ssl)))
 }
 
@@ -361,6 +361,7 @@ mod tests {
             d.ssl = m;
             assert_eq!(ssl_warning(&d, true).is_some(), warn, "{m:?}");
             assert!(ssl_warning(&d, false).is_none());
+            assert!(ssl_warning(&Datasource { path: Some("/a.db".into()), ..d.clone() }, true).is_none());
         }
     }
 }

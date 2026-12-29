@@ -6,7 +6,7 @@ use open_schema_db::driver::Driver;
 
 type Entry = (Dialect, &'static dyn Driver);
 
-const DRIVERS: &[Entry] = &[(Dialect::Postgres, &open_schema_pg::driver::Postgres)];
+const DRIVERS: &[Entry] = &[(Dialect::Postgres, &open_schema_pg::driver::Postgres), (Dialect::Sqlite, &open_schema_sqlite::Sqlite)];
 
 /// The driver of a database, if this build opens it (see [`Dialect::supported`]).
 pub fn driver(dialect: Dialect) -> Result<&'static dyn Driver, String> {

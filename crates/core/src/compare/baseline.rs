@@ -15,8 +15,10 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", ts(rename = "BaselineSource"))]
 pub struct Source {
+    /// Empty, with port 0, for a file.
     pub host: String,
     pub port: u16,
+    /// The path, for a file.
     pub database: String,
     /// `host:port` of the SSH tunnel: `localhost` behind two tunnels is two servers.
     #[serde(default)]
@@ -25,6 +27,9 @@ pub struct Source {
 
 impl Source {
     pub fn of(ds: &Datasource) -> Self {
+        if let Some(path) = &ds.path {
+            return Self { host: String::new(), port: 0, database: path.clone(), ssh: None };
+        }
         let ssh = ds.ssh.as_ref().map(|s| format!("{}:{}", s.host.to_lowercase(), s.port.unwrap_or(22)));
         Self { host: ds.host.to_lowercase(), port: ds.port, database: ds.database.clone(), ssh }
     }

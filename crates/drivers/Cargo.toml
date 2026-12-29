@@ -10,3 +10,4 @@ license.workspace = true
 open-schema-core = { path = "../core" }
 open-schema-db = { path = "../db" }
 open-schema-pg = { path = "../pg" }
+open-schema-sqlite = { path = "../sqlite" }

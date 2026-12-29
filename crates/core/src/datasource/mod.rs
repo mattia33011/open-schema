@@ -1,8 +1,8 @@
 //! Personal datasources (`datasources.yaml` in the OS config folder) and their link to the Project's
-//! environments (SPEC §5.1). No network here: connecting lives in `open-schema-pg`.
+//! environments (SPEC §5.1). No network here: connecting is for the drivers.
 //! Passwords are never stored in these files (keyring, `~/.pgpass` or `OPEN_SCHEMA_PASSWORD_<ID>`).
 
-use crate::dialect::Dialect;
+use crate::dialect::{Dialect, Source};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ops::Not;
@@ -46,10 +46,17 @@ pub struct Datasource {
     pub name: String,
     #[serde(default)]
     pub dialect: Dialect,
+    /// The file, absolute or from `~/`, for the databases that are one: then host, port and the other
+    /// fields of a server have their defaults, and are not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default)]
     pub host: String,
     #[serde(default = "default_port")]
     pub port: u16,
+    #[serde(default)]
     pub database: String,
+    #[serde(default)]
     pub user: String,
     #[serde(default)]
     pub ssl: SslMode,
@@ -113,6 +120,13 @@ fn plain(what: &str, id: &str, v: &str, option_like: bool) -> Result<(), String>
     Ok(())
 }
 
+/// What only a server has: connection and roles.
+const SERVER_FIELDS: [&str; 11] = ["host", "port", "database", "user", "ssl", "ssl_root_cert", "keyring", "ssh", "role_map", "ignore_owner", "ignore_grants"];
+
+fn not_of(id: &str, dialect: Dialect, field: &str) -> String {
+    crate::tr!("Datasource {id}: {field} non è un campo dei database {}", "Datasource {id}: {field} is not a field of {} databases", dialect.label())
+}
+
 impl Datasource {
     /// Display name: `name`, or the id.
     pub fn label(&self) -> &str {
@@ -124,8 +138,11 @@ impl Datasource {
         if !valid_id(id) {
             return Err(crate::tr!("Id di datasource non valido: {id:?} (minuscole, cifre, - e _, al massimo 63)", "Invalid datasource id: {id:?} (lowercase letters, digits, - and _, 63 at most)"));
         }
-        if self.dialect != Dialect::Postgres {
-            return Err(crate::tr!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", "Datasource {id}: dialect {} not supported yet (only postgres for now)", self.dialect));
+        match self.dialect.capabilities().map(|c| c.source) {
+            Ok(Source::Server) if self.path.is_some() => return Err(not_of(id, self.dialect, "path")),
+            Ok(Source::Server) => {}
+            Ok(Source::File) => return self.validate_file(),
+            Err(_) => return Err(crate::tr!("Datasource {id}: dialetto {} non ancora supportato (per ora solo postgres)", "Datasource {id}: dialect {} not supported yet (only postgres for now)", self.dialect)),
         }
         // Host and user reach `ssh` as arguments: nothing that looks like an option.
         plain("host", id, &self.host, true)?;
@@ -149,12 +166,49 @@ impl Datasource {
         }
         Ok(())
     }
+
+    fn validate_file(&self) -> Result<(), String> {
+        let id = &self.id;
+        let blank: Self = serde_norway::from_str("id: x").expect("only the id has no default");
+        let (mine, blank) = (as_value(self), as_value(&blank));
+        if let Some(field) = SERVER_FIELDS.iter().find(|f| mine.get(**f) != blank.get(**f)) {
+            return Err(not_of(id, self.dialect, field));
+        }
+        let path = self.path.as_deref().unwrap_or_default();
+        plain("path", id, path, false)?;
+        if !path.starts_with("~/") && !Path::new(path).is_absolute() {
+            return Err(crate::tr!("Datasource {id}: path deve essere assoluto o iniziare con ~/: {path:?}", "Datasource {id}: path must be absolute or start with ~/: {path:?}"));
+        }
+        Ok(())
+    }
+
+    /// The file of the database, with `~/` replaced by the user's folder.
+    pub fn file(&self) -> Result<PathBuf, String> {
+        self.validate()?;
+        let path = self.path.as_deref().ok_or_else(|| not_of(&self.id, self.dialect, "path"))?;
+        match path.strip_prefix("~/") {
+            Some(rest) => std::env::home_dir().map(|h| h.join(rest)).ok_or_else(|| crate::lang::pick("La cartella dell'utente non è nota", "The user's folder is not known").into()),
+            None => Ok(path.into()),
+        }
+    }
+}
+
+fn as_value(x: &impl Serialize) -> serde_norway::Value {
+    serde_norway::to_value(x).expect("datasources are always serializable")
 }
 
 impl Datasources {
     pub fn parse(text: &str) -> Result<Self, String> {
         let d: Self = if text.trim().is_empty() { Self::default() } else { serde_norway::from_str(text).map_err(|e| e.to_string())? };
         d.validate()?;
+        // A field written with its default value is refused too.
+        let written: serde_norway::Value = serde_norway::from_str(text).map_err(|e| e.to_string())?;
+        for (i, ds) in d.datasources.iter().enumerate().filter(|(_, ds)| ds.path.is_some()) {
+            let entry = &written["datasources"][i];
+            if let Some(field) = SERVER_FIELDS.iter().find(|f| entry.get(**f).is_some()) {
+                return Err(not_of(&ds.id, ds.dialect, field));
+            }
+        }
         Ok(d)
     }
 
@@ -170,7 +224,13 @@ impl Datasources {
     }
 
     pub fn to_yaml(&self) -> String {
-        serde_norway::to_string(self).expect("datasources are always serializable")
+        let mut all = as_value(self);
+        for (i, _) in self.datasources.iter().enumerate().filter(|(_, ds)| ds.path.is_some()) {
+            if let Some(entry) = all["datasources"][i].as_mapping_mut() {
+                entry.retain(|k, _| !SERVER_FIELDS.iter().any(|f| k == f));
+            }
+        }
+        serde_norway::to_string(&all).expect("datasources are always serializable")
     }
 
     pub fn get(&self, id: &str) -> Option<&Datasource> {
@@ -278,12 +338,16 @@ pub fn role_from_db(ds: &Datasource, real: &str) -> String {
 }
 
 /// Whether Applica may run (SPEC §5.1): never on `read_only`; on a protected environment only when
-/// `confirm` is the real database name.
+/// `confirm` is the real database name; for a file, its name with the extension.
 pub fn check_apply(ds: &Datasource, protected: bool, real_db: &str, confirm: Option<&str>) -> Result<(), String> {
     if ds.read_only {
         return Err(crate::tr!("Il datasource {} è in sola lettura (read_only): Applica non è permesso", "The datasource {} is read-only (read_only): Apply is not allowed", ds.label()));
     }
     if protected && confirm != Some(real_db) {
+        if let Ok(path) = ds.file() {
+            let path = path.display();
+            return Err(crate::tr!("Ambiente protetto: per confermare scrivi il nome del file ({real_db}). Il file è {path}", "Protected environment: to confirm, type the file name ({real_db}). The file is {path}"));
+        }
         return Err(crate::tr!("Ambiente protetto: per confermare scrivi il nome del database ({real_db})", "Protected environment: to confirm, type the database name ({real_db})"));
     }
     Ok(())

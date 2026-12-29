@@ -253,3 +253,77 @@ fn pgpass_comments_targets_and_blank_ignores() {
 fn a_commented_line_never_matches() {
     assert_eq!(pgpass::lookup("#h:1:d:u:x\n", "#h", 1, "d", "u"), None);
 }
+
+const FILE: &str = "\
+datasources:
+- id: shop-local
+  name: Shop
+  dialect: sqlite
+  path: ~/data/shop.db
+  read_only: true
+  ai_access: true
+  include:
+  - main.a*
+  exclude:
+  - main.ab
+";
+
+#[test]
+fn a_file_has_a_path_and_nothing_of_a_server() {
+    let all = Datasources::parse(FILE).unwrap();
+    assert_eq!(all.to_yaml(), FILE);
+    let ds = &all.datasources[0];
+    assert_eq!(ds.file().unwrap(), std::env::home_dir().unwrap().join("data/shop.db"));
+
+    let with = |line: &str| Datasources::parse(&FILE.replace("  read_only", &format!("  {line}\n  read_only"))).unwrap_err();
+    for line in ["host: h", "port: 5432", "port: 1", "database: d", "user: u", "ssl: prefer", "ssl_root_cert: /ca", "keyring: false", "ssh: {host: b}", "role_map: {}", "ignore_owner: true", "ignore_grants: false"] {
+        let field = line.split(':').next().unwrap();
+        assert_eq!(with(line), format!("Datasource shop-local: {field} is not a field of SQLite databases"));
+    }
+    // The app sends every field.
+    assert!(Datasource { port: 5432, ssl: SslMode::Prefer, ..ds.clone() }.validate().is_ok());
+    assert!(Datasource { port: 1, ..ds.clone() }.validate().unwrap_err().contains("port"));
+    assert!(Datasource { ignore_owner: true, ..ds.clone() }.validate().unwrap_err().contains("ignore_owner"));
+
+    for (path, why) in [("shop.db", "must be absolute"), ("./shop.db", "must be absolute"), ("~shop.db", "must be absolute"), ("' '", "path is missing"), ("\"/a\\tb\"", "invalid path")] {
+        let e = Datasources::parse(&FILE.replace("~/data/shop.db", path)).unwrap_err();
+        assert!(e.contains(why), "{path}: {e}");
+    }
+    assert!(Datasource { path: None, ..ds.clone() }.file().unwrap_err().contains("path is missing"));
+}
+
+#[test]
+fn a_server_has_no_path() {
+    let e = Datasources::parse("datasources:\n- id: a\n  host: h\n  database: d\n  user: u\n  path: /a.db\n").unwrap_err();
+    assert_eq!(e, "Datasource a: path is not a field of PostgreSQL databases");
+    let server = Datasources::parse(FULL).unwrap();
+    assert_eq!(server.datasources[0].file().unwrap_err(), "Datasource shop-dev: path is not a field of PostgreSQL databases");
+    // What is missing is said by name.
+    for field in ["host", "database", "user"] {
+        let text = "datasources:\n- id: a\n  host: h\n  database: d\n  user: u\n".lines().filter(|l| !l.contains(&format!("{field}:"))).collect::<Vec<_>>().join("\n");
+        assert_eq!(Datasources::parse(&text).unwrap_err(), format!("Datasource a: {field} is missing"));
+    }
+    // Written as before files existed.
+    let text = "datasources:\n- id: a\n  dialect: postgres\n  host: h\n  port: 5432\n  database: '5'\n  user: u\n  ssl: prefer\n";
+    assert_eq!(Datasources::parse(text).unwrap().to_yaml(), text);
+}
+
+#[test]
+fn a_protected_file_is_confirmed_by_its_name() {
+    let ds = Datasources::parse(&FILE.replace("  read_only: true\n", "")).unwrap().datasources.remove(0);
+    assert!(check_apply(&ds, false, "shop.db", None).is_ok() && check_apply(&ds, true, "shop.db", Some("shop.db")).is_ok());
+    for confirm in [None, Some("shop"), Some("Shop.db"), Some("~/data/shop.db")] {
+        let e = check_apply(&ds, true, "shop.db", confirm).unwrap_err();
+        assert!(e.contains("type the file name (shop.db)") && e.contains(&ds.file().unwrap().display().to_string()), "{e}");
+    }
+    assert!(check_apply(&Datasource { read_only: true, ..ds }, true, "shop.db", Some("shop.db")).unwrap_err().contains("read-only"));
+}
+
+#[test]
+fn the_baseline_of_a_file_is_of_its_path() {
+    use open_schema_core::compare::baseline::{Meta, Source};
+    let ds = Datasources::parse(FILE).unwrap().datasources.remove(0);
+    let meta = Meta { source: Some(Source::of(&ds)), ..Meta::default() };
+    assert!(meta.is_of(&Datasource { name: "other".into(), ..ds.clone() }));
+    assert!(!meta.is_of(&Datasource { path: Some("~/data/Shop.db".into()), ..ds }));
+}
