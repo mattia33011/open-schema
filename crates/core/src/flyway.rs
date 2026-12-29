@@ -318,7 +318,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 if kind == "view" && has("view") && !has("grant") {
                     sql = format!("-- {}\n{sql}", crate::lang::pick("La vista viene ricreata: i permessi che non sono nel Progetto si perdono", "The view is created again: privileges that are not in the Project are lost"));
                 }
-            } else if sql.starts_with("ALTER ") {
+            } else if kind == "view" && sql.starts_with("ALTER ") && sql.contains(" RENAME TO ") {
                 // A view that leaves its name before it is dropped: on an empty database it is not there.
                 if let Some(view) = old.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).find(|q| object_name(q) == name) {
                     sql = lang.if_view_exists(view, &sql);
