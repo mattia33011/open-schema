@@ -641,13 +641,19 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     }
     // A partitioned index prints `ON ONLY`: without it, creating the index also creates the partitions' ones.
     // Not valid, it is one that some partitions do not have, and `ONLY` stays.
-    let indexes = r#"SELECT i.indrelid, regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX ("([^"]|"")*"|[^ ]+) ON )ONLY ', CASE WHEN i.indisvalid THEN '\1' ELSE '\1ONLY ' END)
-        FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
+    let indexes = r#"SELECT i.indrelid, regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX ("([^"]|"")*"|[^ ]+) ON )ONLY ', CASE WHEN i.indisvalid THEN '\1' ELSE '\1ONLY ' END), ts.spcname::text, pg_get_expr(i.indpred, i.indrelid)
+        FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid LEFT JOIN pg_tablespace ts ON ts.oid = ic.reltablespace
         WHERE NOT ic.relispartition AND (i.indisvalid OR ic.relkind = 'I') AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
         ORDER BY i.indrelid, ic.relname"#;
     for r in rows(tx, indexes).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
-            cat.relations[i].indexes.push(r.get(1));
+            // The definition does not say the tablespace, which goes before the `WHERE`.
+            let (mut def, place, only): (String, Option<String>, Option<String>) = (r.get(1), r.get(2), r.get(3));
+            if let Some(place) = place {
+                let at = only.map(|p| format!(" WHERE {p}")).filter(|w| def.ends_with(w)).map_or(def.len(), |w| def.len() - w.len());
+                def.insert_str(at, &format!(" TABLESPACE {}", quote_ident(&place)));
+            }
+            cat.relations[i].indexes.push(def);
         }
     }
     for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {

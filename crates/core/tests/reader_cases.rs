@@ -189,7 +189,9 @@ fn indexes_on_expressions_tablespaces_and_clashes() {
     let names: Vec<_> = u.tables.values().next().unwrap().constraints.iter().map(|c| c.name.clone()).collect();
     assert_eq!(names, ["u_a_key", "u_a_key1"]);
     assert!(t.indexes[0].columns.is_empty());
-    assert_eq!(t.indexes.len(), 2, "the TABLESPACE one is text, the explicit duplicate is refused");
+    assert_eq!(t.indexes.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["t_expr_idx", "ix", "ix2"], "the explicit duplicate is refused");
+    assert_eq!(t.indexes[1].definition, "CREATE INDEX ix ON public.t (a) TABLESPACE x");
+    assert_eq!(s.opaque.iter().map(|o| o.sql.as_str()).collect::<Vec<_>>(), ["CREATE INDEX ix2 ON t (a)"]);
     assert!(issues.iter().any(|i| i.code == "duplicate-name"));
 }
 
@@ -219,7 +221,7 @@ fn long_implicit_names_are_truncated_safely() {
 }
 
 #[test]
-fn each_unmodeled_fk_or_index_option_alone_keeps_the_statement_verbatim() {
+fn each_unmodeled_option_of_a_table_alone_keeps_the_statement_verbatim() {
     for sql in [
         "CREATE TABLE t (a int, b int, FOREIGN KEY (a, b) REFERENCES u (a, b) ON DELETE SET NULL (b));",
         "CREATE TABLE t (a int, FOREIGN KEY (a) REFERENCES u (a) NOT ENFORCED);",
@@ -233,12 +235,12 @@ fn each_unmodeled_fk_or_index_option_alone_keeps_the_statement_verbatim() {
         let (schema, _) = open_schema_core::sql::assemble(vec![("f.sql".into(), stmts)]);
         assert!(schema.tables.is_empty() && schema.opaque.len() == 1, "{sql}: {schema:?}");
     }
-    for (sql, text) in [("CREATE INDEX i ON t (a) TABLESPACE x;", true), ("CREATE INDEX i ON t (a) WITH (fillfactor = 50);", false)] {
+    for (sql, end) in [("CREATE INDEX i ON t (a) TABLESPACE x;", "TABLESPACE x"), ("CREATE INDEX i ON t (a) WITH (fillfactor = 50);", "WITH (fillfactor=50)")] {
         let (stmts, _) = open_schema_core::sql::parse_file(&format!("CREATE TABLE t (a int);\n{sql}")).unwrap();
         let (schema, _) = open_schema_core::sql::assemble(vec![("f.sql".into(), stmts)]);
         let indexes = &schema.tables.values().next().unwrap().indexes;
-        assert_eq!((indexes.is_empty(), schema.opaque.len()), (text, text as usize), "{sql}");
-        assert!(text || indexes[0].definition.ends_with("WITH (fillfactor=50)"), "{indexes:?}");
+        assert_eq!((indexes.len(), schema.opaque.len()), (1, 0), "{sql}");
+        assert!(indexes[0].definition.ends_with(end), "{indexes:?}");
     }
 }
 

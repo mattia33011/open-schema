@@ -1456,6 +1456,31 @@ fn a_key_towards_a_table_kept_as_text_needs_no_columns() {
     }
 }
 
+/// The tablespace of an index that the Project does not say is left out, and said.
+#[test]
+fn the_tablespace_of_an_index_follows_the_project() {
+    use open_schema_core::compare::follow_project;
+    let sql = |place: &str| format!("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a){place} WHERE a > 0;\nCREATE INDEX j ON s.t (a);");
+    let (with, without) = (sql(" TABLESPACE \"Fast\""), sql(""));
+    let d = ds("");
+    let o = opts(&d);
+    let follow = |p: &str, base: Option<&Baseline>| {
+        let mut db = sch(&with);
+        let w = follow_project(&sch(p), base, &mut db, &[]);
+        (compare(&sch(p), &db, base, &o).changes.len(), w)
+    };
+    let (changes, w) = follow(&without, None);
+    assert_eq!((changes, w.len()), (0, 1));
+    assert!(w[0].contains("s.t") && w[0].contains("i TABLESPACE \"Fast\""), "{w:?}");
+    assert_eq!(follow(&with, None), (0, vec![]));
+    // An index that the Project does not have, or in another place, keeps its own.
+    assert_eq!(follow("CREATE TABLE s.t (a int);\nCREATE INDEX j ON s.t (a);", None), (1, vec![]));
+    assert_eq!(follow(&sql(" TABLESPACE other"), None), (1, vec![]));
+    // Removed from the Project: as the baseline has it.
+    let b = base(&without, &without, &o);
+    assert_eq!(follow("CREATE TABLE s.t (a int);", Some(&b)).1.len(), 1);
+}
+
 #[test]
 fn a_schema_in_use_is_not_a_removed_one() {
     let d = ds("");

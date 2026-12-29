@@ -636,9 +636,6 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
 }
 
 fn index_item(ix: &protobuf::IndexStmt) -> Result<Item, String> {
-    if !ix.table_space.is_empty() || ix.primary || ix.isconstraint {
-        return unsupported(crate::lang::pick("indice con tablespace", "index with a tablespace"));
-    }
     let rv = ix.relation.as_ref().ok_or(crate::lang::pick("indice senza tabella", "index without a table"))?;
     let table = qname(rv);
     let columns: Vec<String> = ix
