@@ -38,5 +38,17 @@ pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema
         let options = p.options.join(", ");
         warnings.push(crate::tr!("{q}: opzioni nel database che il Progetto non ha, non confrontate: {options}", "{q}: options in the database that the Project does not have, not compared: {options}"));
     }
+    // An index is in a tablespace of the database, which the Project may leave out.
+    let Ok(lang) = db.dialect.language() else { return warnings };
+    for t in db.tables.values_mut() {
+        let stated = [project.tables.get(&t.name), base.and_then(|b| b.db.tables.get(&t.name))];
+        for i in &mut t.indexes {
+            let Some(known) = stated.iter().flatten().find_map(|t| t.indexes.iter().find(|x| x.name == i.name)) else { continue };
+            if let (Some((without, place)), None) = (lang.index_place(&i.definition), lang.index_place(&known.definition)) {
+                i.definition = without;
+                warnings.push(crate::tr!("{q}: opzioni nel database che il Progetto non ha, non confrontate: {options}", "{q}: options in the database that the Project does not have, not compared: {options}", q = t.name, options = format!("{} {place}", i.name)));
+            }
+        }
+    }
     warnings
 }

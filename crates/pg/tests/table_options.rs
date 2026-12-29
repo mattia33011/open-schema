@@ -454,3 +454,159 @@ fn a_table_becomes_a_view_under_what_uses_its_rows() {
     let b = read(&pg, "two", &sql("CREATE VIEW public.m AS SELECT a, b FROM public.x;")).schema;
     run(&pg, "one", &a, &b);
 }
+
+/// Defaults that a column takes only between parentheses, as they are read and created again.
+#[test]
+fn defaults_keep_the_parentheses_they_need() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.x (a timestamp DEFAULT (now() AT TIME ZONE 'utc'), b text DEFAULT ('a' COLLATE \"C\"), c bool DEFAULT ('a' LIKE 'b') NOT NULL);";
+    let one = read(&pg, "one", sql).schema;
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &one);
+    let script = open_schema_core::ddl::full_script(&one).unwrap().join("\n");
+    assert_eq!(changes(&pg, &one, &read(&pg, "three", &script).schema), []);
+}
+
+/// Domains, full text search, whole numbers beside others, signatures of functions (#203).
+#[test]
+fn casts_that_say_nothing_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE DOMAIN public.z AS int CHECK (VALUE > 0); CREATE DOMAIN public.a AS public.z CHECK (VALUE < 9);
+        CREATE DOMAIN public.v AS varchar(5) DEFAULT 'q' CHECK (VALUE <> 'a') CHECK (length(VALUE) > 1); CREATE DOMAIN public.w AS public.v CHECK (lower(VALUE) = 'b'); CREATE DOMAIN public.n AS public.v DEFAULT NULL; CREATE DOMAIN public.d AS date DEFAULT '2020-01-01';
+        CREATE TABLE public.x (a public.a DEFAULT 5, b public.w DEFAULT 'a', d public.d DEFAULT '2020-01-01', i int, j bigint, n numeric(9,2), f double precision, t text, o bool DEFAULT 't', g jsonb,
+          s tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english', coalesce(t, '')), 'A')) STORED,
+          CHECK (a < 9 AND a IN (1, 2)), CHECK (b IN ('a', 'b')), CHECK (i = n), CHECK (i / 2.0 > 1), CHECK (f > i AND f / 2 > 1), CHECK (j < 3000000000), CHECK (date_part('year', d) > 2000));
+        CREATE INDEX one ON public.x USING gin (to_tsvector('english', t)); CREATE INDEX two ON public.x (a) WHERE a > 3; CREATE INDEX three ON public.x ((g #>> '{a,b}'));
+        CREATE FUNCTION public.f(OUT x int, OUT y int) LANGUAGE sql AS 'SELECT 1, 2';
+        CREATE FUNCTION public.g(x numeric(5,2) DEFAULT -1, y varchar(5) DEFAULT 'a') RETURNS varchar(5) LANGUAGE sql VOLATILE COST 100 SET statement_timeout = 5000 SET timezone = 'UTC' AS 'SELECT 1';";
+    assert_eq!(changes(&pg, &sch(sql), &read(&pg, "casts", sql).schema), []);
+}
+
+/// Constraints without a name, more commands in one statement, and what the model does not have (#210).
+#[test]
+fn what_an_alter_table_adds_is_compared_and_applied() {
+    let Some(pg) = Pg::start(None) else { return };
+    let empty = read(&pg, "nothing", "").schema;
+    let alter = |create: &str| format!("CREATE TABLE public.o (a int PRIMARY KEY); {create} TABLE public.x (a int, b int, c int NOT NULL);
+        ALTER TABLE public.x ADD PRIMARY KEY (a), ADD CHECK (b > 0), ADD CHECK (b < 9), ALTER b SET DEFAULT 3; ALTER TABLE public.x ADD UNIQUE (b); ALTER TABLE public.x ADD FOREIGN KEY (b) REFERENCES public.o;
+        ALTER TABLE public.x ALTER c ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.x_c_seq START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1);
+        ALTER TABLE public.x ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON public.x USING (a > 1); CREATE STATISTICS public.st ON a, b FROM public.x;");
+    for (i, create) in ["CREATE", "CREATE UNLOGGED"].into_iter().enumerate() {
+        let sql = alter(create);
+        let project = sch(&sql);
+        assert_eq!(changes(&pg, &project, &read(&pg, &format!("one{i}"), &sql).schema), []);
+        let two = format!("two{i}");
+        read(&pg, &two, "");
+        run(&pg, &two, &empty, &project);
+        assert_eq!(pg.value(&two, "SELECT relrowsecurity || ' ' || (SELECT count(*) FROM pg_policy) || ' ' || (SELECT count(*) FROM pg_statistic_ext) FROM pg_class WHERE relname = 'x'"), "true 1 1");
+    }
+}
+
+/// What a table says of the columns of its parent or of its type, and the parts that were not read (#215).
+#[test]
+fn the_parts_of_a_table_are_read_without_loss() {
+    let Some(pg) = Pg::start(None) else { return };
+    let exec = |c: &str| std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", c]).output().unwrap();
+    assert!(exec("mkdir /ts && chown postgres /ts").status.success());
+    pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
+    // `\\restrict` has another key every time.
+    let dump = |db: &str| String::from_utf8(exec(&format!("pg_dump -U postgres -s {db} | grep -v 'restrict'")).stdout).unwrap();
+    let cases = [
+        "CREATE TABLE public.p (a int, b text STORAGE EXTERNAL, c text) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p (c DEFAULT 'x') FOR VALUES IN (1);
+         ALTER TABLE public.p1 ALTER b SET STORAGE EXTENDED; ALTER TABLE public.p1 ALTER c SET COMPRESSION pglz; ALTER TABLE public.p1 ALTER c SET STORAGE MAIN;",
+        "CREATE TYPE public.ty AS (a int, b text); CREATE TABLE public.o OF public.ty (a WITH OPTIONS NOT NULL); ALTER TABLE public.o ALTER b SET STORAGE EXTERNAL; ALTER TABLE public.o ALTER b SET COMPRESSION pglz;",
+        "CREATE TABLE public.p (a int, b text, c int DEFAULT 1, d int); CREATE TABLE public.c (e int) INHERITS (public.p);
+         ALTER TABLE public.c ALTER d SET NOT NULL; ALTER TABLE public.c ALTER b SET STORAGE EXTERNAL; ALTER TABLE public.c ALTER a SET DEFAULT 5; ALTER TABLE public.c ALTER c SET DEFAULT NULL;",
+        "CREATE UNLOGGED TABLE public.x (a int, b int); ALTER TABLE public.x ADD CONSTRAINT c CHECK (a > 0) NOT VALID; ALTER TABLE public.x ADD CONSTRAINT x_b_not_null NOT NULL b NOT VALID;",
+        "CREATE TABLE public.x (a int, d int NOT NULL NO INHERIT); CREATE TABLE public.y () INHERITS (public.x);",
+        "CREATE TABLE public.p (a int, b int) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1); CREATE INDEX i ON ONLY public.p (b);",
+        "CREATE TABLE public.x (a int, CONSTRAINT e EXCLUDE USING btree (a WITH =) WITH (fillfactor=50) USING INDEX TABLESPACE ts WHERE (a > 0)); CREATE TABLE public.y (a int, CONSTRAINT f EXCLUDE USING btree (a WITH =) USING INDEX TABLESPACE ts DEFERRABLE);",
+        "CREATE TABLE public.x (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.foo), b int);",
+    ];
+    for (i, sql) in cases.into_iter().enumerate() {
+        let (from, to) = (format!("from{i}"), format!("to{i}"));
+        let db = read(&pg, &from, sql);
+        assert_eq!(db.warnings, Vec::<String>::new());
+        // `EXTENDED` is the default of the type: it is read as `DEFAULT`.
+        assert_eq!(changes(&pg, &sch(&sql.replace("SET STORAGE EXTENDED", "SET STORAGE DEFAULT")), &db.schema), [], "{sql}");
+        pg.psql("postgres", &format!("CREATE DATABASE {to}")).unwrap();
+        pg.psql(&to, &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n")).unwrap();
+        assert_eq!(dump(&from), dump(&to), "{sql}");
+    }
+}
+
+/// The same view in the Project and in the database, and created again from what was read (#217).
+#[test]
+fn the_options_of_views_are_read_and_compared() {
+    let Some(pg) = Pg::start(None) else { return };
+    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    assert!(made.success());
+    pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
+    let sql = "CREATE TABLE public.x (a int, b int);
+        CREATE VIEW public.v AS SELECT a, b FROM public.x WHERE a > 1 WITH CHECK OPTION;
+        CREATE VIEW public.w (z, b) WITH (security_barrier, security_invoker=true) AS SELECT a, b FROM public.x WHERE a > 1 WITH LOCAL CHECK OPTION;
+        CREATE MATERIALIZED VIEW public.m WITH (fillfactor=50) TABLESPACE ts AS SELECT a FROM public.x WITH NO DATA;
+        COMMENT ON VIEW public.v IS 'c'; COMMENT ON MATERIALIZED VIEW public.m IS 'd';";
+    let state = "SELECT string_agg(concat_ws(' ', c.relname, c.reloptions, t.spcname, obj_description(c.oid, 'pg_class'), pg_get_viewdef(c.oid)), ', ' ORDER BY c.relname) FROM pg_class c LEFT JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.relkind IN ('v', 'm') AND c.relnamespace = 'public'::regnamespace";
+    let db = read(&pg, "one", sql).schema;
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &sch(sql));
+    read(&pg, "three", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+    let expected = pg.value("one", state);
+    assert!(expected.contains("check_option=cascaded") && expected.contains(" ts d "), "{expected}");
+    assert_eq!([pg.value("two", state), pg.value("three", state)], [expected.clone(), expected]);
+}
+
+/// A range type is read alone, without the functions PostgreSQL makes with it (#218).
+#[test]
+fn range_types_are_read_without_their_functions() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TYPE public.r AS RANGE (subtype = int4); CREATE TYPE public.floatrange AS RANGE (subtype = float8); CREATE TYPE public.q AS RANGE (multirange_type_name = \"Many\", subtype = numeric); CREATE TABLE public.t (a public.r, b public.\"Many\");
+        CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';";
+    let db = read(&pg, "one", sql);
+    assert_eq!(db.warnings, Vec::<String>::new());
+    assert_eq!(db.schema.opaque.iter().filter(|o| o.kind == "function").count(), 1);
+    assert_eq!(changes(&pg, &sch(sql), &db.schema), []);
+    let again = read(&pg, "two", &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n"));
+    assert_eq!(changes(&pg, &sch(sql), &again.schema), []);
+}
+
+/// The tablespace of an index, which its definition does not say (#221).
+#[test]
+fn the_tablespace_of_an_index_is_read_and_applied() {
+    let Some(pg) = Pg::start(None) else { return };
+    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    assert!(made.success());
+    pg.psql("postgres", "CREATE TABLESPACE \"My ts\" LOCATION '/ts'").unwrap();
+    let sql = "CREATE TABLE public.x (a int, b text); CREATE UNIQUE INDEX i ON public.x (a) WITH (fillfactor=50) TABLESPACE \"My ts\" WHERE a > 0 AND b <> ' WHERE '; CREATE INDEX j ON public.x (b) TABLESPACE \"My ts\";
+        CREATE UNLOGGED TABLE public.u (a int); CREATE INDEX k ON public.u (a) TABLESPACE \"My ts\"; CREATE MATERIALIZED VIEW public.m AS SELECT 1 AS a; CREATE INDEX l ON public.m (a) TABLESPACE \"My ts\";";
+    let db = read(&pg, "one", sql).schema;
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &sch(sql));
+    read(&pg, "three", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+    for name in ["two", "three"] {
+        assert_eq!(pg.value(name, "SELECT count(*) FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.relkind = 'i' AND t.spcname = 'My ts'"), "4");
+    }
+}
+
+/// What the model does not have is not read, and that is said (#231).
+#[test]
+fn the_kinds_that_are_not_read_are_named() {
+    let Some(pg) = Pg::start(None) else { return };
+    // The extensions, the types and the tables bring objects of these kinds with them.
+    let common = "CREATE EXTENSION hstore; CREATE EXTENSION postgres_fdw; CREATE TYPE public.r AS RANGE (SUBTYPE = int4); CREATE TABLE public.x (a int CONSTRAINT k CHECK (a > 0), b int); COMMENT ON TABLE public.x IS 'c'; GRANT SELECT ON public.x TO PUBLIC;";
+    assert_eq!(read(&pg, "none", common).warnings, Vec::<String>::new());
+    let all = "CREATE SCHEMA s; CREATE INDEX i ON public.x (a); COMMENT ON INDEX public.i IS 'c'; COMMENT ON CONSTRAINT k ON public.x IS 'c'; ALTER TABLE public.x ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON public.x;
+        CREATE RULE r AS ON INSERT TO public.x DO INSTEAD NOTHING; CREATE STATISTICS public.st ON a, b FROM public.x; CREATE COLLATION s.co (LOCALE = 'C'); CREATE FUNCTION public.f(a int, b int) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+        GRANT SELECT (a) ON public.x TO PUBLIC; REVOKE EXECUTE ON FUNCTION public.f FROM PUBLIC; GRANT USAGE ON SCHEMA s TO PUBLIC; CREATE PUBLICATION pu;";
+    let r = read(&pg, "every", &format!("{common} {all}"));
+    let expected = "RULE (1), ROW LEVEL SECURITY (1), POLICY (1), STATISTICS (1), COLLATION (1), COMMENT ON INDEX (1), COMMENT ON CONSTRAINT (1), GRANT ON COLUMN (1), GRANT ON FUNCTION (1), GRANT ON SCHEMA (1), PUBLICATION (1)";
+    assert_eq!(r.warnings, [format!("In the database, neither read nor compared: {expected}")]);
+    // Only what is in the schemas that are read.
+    let ds = pg.datasource("t", "every");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let r = rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &["s".into()], false).await.unwrap() });
+    assert_eq!(r.warnings, ["In the database, neither read nor compared: COLLATION (1)"]);
+}

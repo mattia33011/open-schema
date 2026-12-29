@@ -472,8 +472,8 @@ pub fn read_dbs(xml: &str) -> Result<DbsModel, String> {
                 Item::Table(t) => t.name == q,
                 Item::Constraint { table, .. } | Item::ForeignKey { table, .. } | Item::Index { table, .. } | Item::TableComment { table, .. } | Item::ColumnComment { table, .. } | Item::Owner { table, .. } => *table == q,
                 // Unmodeled parts (EXCLUDE, NOT VALID…): the statement kind is checked below.
-                Item::Opaque { kind, name } => (kind == "table" || kind == "other") && name.as_ref().is_none_or(|n| *n == q),
-                Item::Column { .. } => false,
+                Item::Opaque { kind, name } => matches!(kind.as_str(), "table" | "table-part" | "other") && name.as_ref().is_none_or(|n| *n == q),
+                Item::Column { .. } | Item::Several { .. } => false,
             };
             let ok_chunk = accepts(&chunk, ok).and_then(|()| only_on_table(&chunk, &q));
             match ok_chunk {

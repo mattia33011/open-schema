@@ -1523,3 +1523,59 @@ fn what_uses_the_rows_of_a_table_follows_it_when_it_becomes_a_view() {
     let starts: Vec<String> = v.iter().map(|s| s.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
     assert_eq!(starts, ["DROP FUNCTION public.f();", "DROP TABLE public.m;", "CREATE VIEW public.m", "CREATE FUNCTION public.f()"]);
 }
+
+/// What the model does not have comes with the table that is created, and only with it.
+#[test]
+fn the_statements_without_a_name_come_with_their_table() {
+    let extra = [
+        "ALTER TABLE s.t ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE s.t ADD CONSTRAINT e EXCLUDE USING gist (a WITH =)",
+        "CREATE POLICY p ON s.t USING (a > 0)",
+        "CREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING",
+        "CREATE STATISTICS s.st ON a, b FROM s.t",
+        "COMMENT ON CONSTRAINT k ON s.t IS 'x'",
+    ];
+    let others = "\nALTER TABLE s.t ATTACH PARTITION u DEFAULT;\nCOMMENT ON FUNCTION f() IS 'x';\nCOMMENT ON TRIGGER g ON u IS 'x';\nALTER INDEX i SET (fillfactor=50);\nCOMMENT ON CONSTRAINT z ON DOMAIN d IS 'x';";
+    for create in ["CREATE TABLE s.t (a int, b int, CONSTRAINT k CHECK (a > 0));", "CREATE UNLOGGED TABLE s.t (a int, b int, CONSTRAINT k CHECK (a > 0));"] {
+        let project = format!("{create}\n{};{}", extra.join(";\n"), others);
+        let d = ds("");
+        let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+        let (p, db) = (sch(&project), sch(""));
+        let cmp = compare(&p, &db, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let made = plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+        let steps: Vec<&Step> = made.steps.iter().filter(|s| extra.iter().any(|e| s.sql.trim_end_matches(';') == *e)).collect();
+        assert_eq!(steps.len(), 6, "{:#?}", made.steps);
+        assert!(steps.iter().all(|s| s.item.as_ref() == Some(&ids[0])));
+        assert_eq!(made.steps.iter().filter(|s| s.sql.contains("FUNCTION") || s.sql.contains("ATTACH") || s.sql.contains(" u ") || s.sql.contains("INDEX i")).count(), 0);
+        // The table is there: nothing of it is run again.
+        let changed = sch(&project.replace("b int,", "b int, c int,"));
+        assert!(mig(create, &project).is_empty());
+        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("POLICY")));
+    }
+}
+
+/// The comment of a view is kept without a name: it comes with a view that is created.
+#[test]
+fn a_new_view_has_its_comment() {
+    let d = ds("");
+    let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let with = "CREATE VIEW s.v AS SELECT 1 AS a; COMMENT ON VIEW s.v IS 'c'; CREATE MATERIALIZED VIEW s.m AS SELECT 1 AS a; COMMENT ON MATERIALIZED VIEW s.m IS 'c'; COMMENT ON VIEW s.other IS 'x';";
+    let (p, db) = (sch(with), sch("CREATE MATERIALIZED VIEW s.m AS SELECT 1 AS a;"));
+    let cmp = compare(&p, &db, None, &o);
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let v = steps_sql(&plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps);
+    assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
+}
+
+#[test]
+fn renames_in_a_schema_with_a_dot() {
+    let d = sch("CREATE SCHEMA \"a.b\"; CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d text); CREATE INDEX t_d ON \"a.b\".t (d); CREATE TABLE \"a.b\".c (t_id int CONSTRAINT c_fk REFERENCES \"a.b\".t (id));");
+    let p = sch("CREATE SCHEMA \"a.b\";\n-- @prior t\nCREATE TABLE \"a.b\".u (id int CONSTRAINT t_pkey PRIMARY KEY,\n  -- @prior d\n  e text);\nCREATE INDEX t_d ON \"a.b\".u (e); CREATE TABLE \"a.b\".c (t_id int CONSTRAINT c_fk REFERENCES \"a.b\".u (id));");
+    let ds = ds("");
+    let o = CompareOptions { ds: &ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&p, &d, None, &o);
+    let all: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let steps = plan(&p, &d, &cmp, &all, &PlanOptions::default(), &o, None).unwrap().steps;
+    assert_eq!(steps_sql(&steps), ["ALTER TABLE \"a.b\".t RENAME TO u;", "ALTER TABLE \"a.b\".u RENAME COLUMN d TO e;"]);
+}

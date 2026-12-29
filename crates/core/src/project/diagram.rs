@@ -113,7 +113,7 @@ impl Diagram {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let d: Self = serde_norway::from_str(text).map_err(|e| e.to_string())?;
+        let d: Self = serde_norway::from_str(super::without_mark(text)).map_err(|e| e.to_string())?;
         // Unknown keys are written back as read: a value the writer cannot express makes the file
         // invalid (left untouched) instead of failing at save time.
         serde_norway::to_string(&d.other).map_err(|e| crate::tr!("chiavi sconosciute non riscrivibili: {e}", "unknown keys that cannot be written back: {e}"))?;

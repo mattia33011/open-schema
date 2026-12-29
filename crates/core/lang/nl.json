@@ -91,7 +91,6 @@
  "FK duplicated in the model, kept once": "FK dubbel in het model, één keer behouden",
  "FK to {target} without referenced columns: not converted": "FK naar {target} zonder doelkolommen: niet omgezet",
  "FK with options that are not modelled": "FK met opties die niet zijn gemodelleerd",
- "FK without a name in ALTER TABLE": "FK zonder naam in ALTER TABLE",
  "FK without a referenced table": "FK zonder tabel waarnaar wordt verwezen",
  "FK {name} does not exist": "FK {name} bestaat niet",
  "FK {}: no index on ({}): slow joins and deletes": "FK {}: geen index op ({}): trage joins en verwijderingen",
@@ -112,6 +111,7 @@
  "Imported {} changes from {}": "{} wijzigingen geïmporteerd uit {}",
  "In Cursor open Settings → MCP and enable open-schema.": "Open in Cursor Instellingen → MCP en schakel open-schema in.",
  "In VS Code open .mcp.json, press Start on the open-schema server and confirm that you trust it.": "Open in VS Code .mcp.json, druk op Starten bij de server open-schema en bevestig dat je die vertrouwt.",
+ "In the database, neither read nor compared: {others}": "In de database, niet gelezen en niet vergeleken: {others}",
  "Index {name} does not exist": "Index {name} bestaat niet",
  "Invalid JSON ({e}): not changed": "Ongeldige JSON ({e}): niet gewijzigd",
  "Invalid SQL file: {e}": "Ongeldig SQL-bestand: {e}",
@@ -277,7 +277,6 @@
  "constraint not modelled": "constraint niet gemodelleerd",
  "constraint not modelled (EXCLUDE, NO INHERIT, index options…)": "constraint niet gemodelleerd (EXCLUDE, NO INHERIT, indexopties…)",
  "constraint of {q}": "constraint van {q}",
- "constraint without a name in ALTER TABLE": "constraint zonder naam in ALTER TABLE",
  "constraint {other} not imported": "constraint {other} niet geïmporteerd",
  "context is not an object: not changed": "context is geen object: niet gewijzigd",
  "created by the extension {ext}, not imported": "aangemaakt door de extensie {ext}, niet geïmporteerd",
@@ -305,7 +304,6 @@
  "index name already used in the schema, index not imported": "indexnaam al in gebruik in het schema, index niet geïmporteerd",
  "index of {q}": "index van {q}",
  "index options ignored": "indexopties genegeerd",
- "index with a tablespace": "index met een tablespace",
  "index without a table": "index zonder tabel",
  "index {other} cannot be converted to Postgres": "index {other} kan niet naar Postgres worden omgezet",
  "inheritance, partitions or OF type": "overerving, partities of OF type",
@@ -439,5 +437,6 @@
  "{}: {CONFIG_FILE} not found": "{}: {CONFIG_FILE} niet gevonden",
  "{}: {} tables, {} KB": "{}: {} tabellen, {} KB",
  "{}:{}: no answer within 15 s": "{}:{}: geen antwoord binnen 15 s",
- "If the current value is outside the new bounds, the sequence restarts at {start}": "Als de huidige waarde buiten de nieuwe grenzen valt, start de reeks opnieuw bij {start}"
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Als de huidige waarde buiten de nieuwe grenzen valt, start de reeks opnieuw bij {start}",
+ "Invalid SQL files, to correct first: {}": "Ongeldige SQL-bestanden, eerst te corrigeren: {}"
 }
