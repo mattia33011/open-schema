@@ -488,10 +488,13 @@ fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: 
     for c in cd.constraints.iter().filter_map(constr) {
         match ConstrType::try_from(c.contype) {
             Ok(ConstrType::ConstrNull) => {}
+            Ok(ConstrType::ConstrNotnull) if c.is_no_inherit => {
+                return unsupported(crate::lang::pick("vincolo non modellato (EXCLUDE, NO INHERIT, opzioni di indice…)", "constraint not modelled (EXCLUDE, NO INHERIT, index options…)"));
+            }
             Ok(ConstrType::ConstrNotnull) => col.not_null = true,
             Ok(ConstrType::ConstrDefault) => col.default = Some(deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("DEFAULT vuoto", "empty DEFAULT"))?)?),
             Ok(ConstrType::ConstrIdentity) => {
-                if !c.options.is_empty() {
+                if !super::text_table::usual_identity(&c.options) {
                     return unsupported(crate::lang::pick("IDENTITY con opzioni di sequenza", "IDENTITY with sequence options"));
                 }
                 col.identity = Some(if c.generated_when == "a" { Identity::Always } else { Identity::ByDefault });
@@ -607,7 +610,7 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             Ok(Item::Column { table, change: ColumnChange::SetType(cmd.name.clone(), deparse_type(tn)?) })
         }
         Ok(AlterTableType::AtAddIdentity) => {
-            let c = cmd.def.as_deref().and_then(constr).filter(|c| super::text_table::usual_identity(&c.options, &table, &cmd.name)).ok_or(crate::lang::pick("IDENTITY con opzioni di sequenza", "IDENTITY with sequence options"))?;
+            let c = cmd.def.as_deref().and_then(constr).filter(|c| super::text_table::usual_identity(&c.options)).ok_or(crate::lang::pick("IDENTITY con opzioni di sequenza", "IDENTITY with sequence options"))?;
             Ok(Item::Column { table, change: ColumnChange::SetIdentity(cmd.name.clone(), if c.generated_when == "a" { Identity::Always } else { Identity::ByDefault }) })
         }
         Ok(AlterTableType::AtAddConstraint) => {
