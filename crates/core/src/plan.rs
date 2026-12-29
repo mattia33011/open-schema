@@ -129,7 +129,16 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
                 *owner = target.tables.get(&c.key.name).and_then(|t| t.owner.clone());
             }
             Some(PartValue::Table(t)) if co.ds.ignore_owner => t.owner = None,
-            Some(PartValue::Opaque(v)) if co.ds.ignore_owner => v.retain(|o| o.kind != "sequence" || lang.read_role(o).is_none()),
+            Some(PartValue::Opaque(v)) if matches!(&c.key.part, Part::Object { object } if object == "view" || object == "sequence") => {
+                if co.ds.ignore_owner {
+                    v.retain(|o| lang.read_role(o).is_none());
+                }
+                if !v.is_empty() && v.iter().all(|o| lang.read_role(o).is_none())
+                    && let Some(PartValue::Opaque(had)) = get_part(&d, &c.key)
+                {
+                    v.extend(had.into_iter().filter(|o| lang.read_role(o).is_some()));
+                }
+            }
             _ => {}
         }
         // A part renamed in the plan keeps its place: only its definition changes.
