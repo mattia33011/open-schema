@@ -172,3 +172,22 @@ fn view_order_survives_owner_statements() {
     let script = open_schema_core::ddl::full_script(&schema).unwrap().join("\n");
     assert!(script.find("create view b_v").unwrap() < script.find("create view a_v").unwrap(), "{script}");
 }
+
+/// A column takes fewer expressions than the rest of SQL: the others need parentheses, or the file cannot be read again.
+#[test]
+fn defaults_are_written_with_the_parentheses_they_need() {
+    for (default, written) in [
+        ("(now() AT TIME ZONE 'utc')", "DEFAULT (now() AT TIME ZONE 'utc')"),
+        ("('a' COLLATE \"C\")", "DEFAULT ('a' COLLATE \"C\")"),
+        ("('a' LIKE 'b')", "DEFAULT ('a' LIKE 'b')"),
+        ("(1 IS NULL)", "DEFAULT (1 IS NULL)"),
+        ("(1 + 2)", "DEFAULT 1 + 2"),
+        ("now() - interval '1 day'", "DEFAULT now() - '1 day'::interval"),
+        ("'NOT NULL x'", "DEFAULT 'NOT NULL x'"),
+    ] {
+        let (s, _) = load(&[("t.sql", &format!("CREATE TABLE public.t (a text DEFAULT {default} NOT NULL);"))]);
+        let text = write_table(&s.tables[&QName::new("public", "t")]);
+        assert!(text.contains(&format!("{written} NOT NULL")), "{text}");
+        assert_eq!(load(&[("t.sql", &text)]).0.tables, s.tables);
+    }
+}

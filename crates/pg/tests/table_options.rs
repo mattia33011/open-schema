@@ -279,3 +279,15 @@ fn expressions_follow_the_type_of_their_column() {
         run(&pg, &name, &a, &b);
     }
 }
+
+/// Defaults that a column takes only between parentheses, as they are read and created again.
+#[test]
+fn defaults_keep_the_parentheses_they_need() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TABLE public.x (a timestamp DEFAULT (now() AT TIME ZONE 'utc'), b text DEFAULT ('a' COLLATE \"C\"), c bool DEFAULT ('a' LIKE 'b') NOT NULL);";
+    let one = read(&pg, "one", sql).schema;
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &one);
+    let script = open_schema_core::ddl::full_script(&one).unwrap().join("\n");
+    assert_eq!(changes(&pg, &one, &read(&pg, "three", &script).schema), []);
+}
