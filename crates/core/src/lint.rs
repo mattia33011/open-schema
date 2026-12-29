@@ -96,7 +96,7 @@ impl Out<'_> {
 
 /// Every lint issue of the model.
 pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
-    let Ok(lang) = schema.dialect.language() else { return vec![] };
+    let Ok(lang) = schema.dialect.script_language() else { return vec![] };
     let mut out = Out { levels: levels(config, schema.dialect), files: &schema.table_sources, issues: vec![] };
     let of_kind = |kinds: &'static [&'static str]| schema.opaque.iter().filter(move |o| kinds.contains(&o.kind.as_str()));
     let user = UserTypes {

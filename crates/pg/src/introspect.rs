@@ -859,7 +859,7 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
         }
     }
     let (mut schema, issues) = assemble(vec![("schema/db.sql".to_string(), stmts)]);
-    let lang = schema.dialect.language()?;
+    let lang = schema.dialect.script_language()?;
     schema.type_owners = cat.type_owners.iter().cloned().collect();
     schema.function_rights = cat.functions.iter().zip(&cat.function_rights).filter_map(|((_, def), r)| Some((lang.function_signature(def)?, r.clone()))).collect();
     warnings.extend(issues.into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message));

@@ -1,6 +1,6 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::{Domains, Language, Sequence, TextFacts, TypeIssue, UserTypes};
+use super::language::{Domains, Language, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
 use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
@@ -87,6 +87,17 @@ impl Language for Postgres {
     fn index_uses_column(&self, definition: &str, column: &str) -> bool {
         rewrite::index_uses_column(definition, column)
     }
+
+    fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {
+        grant::parse(sql)
+    }
+
+    fn facts(&self, sql: &str) -> Arc<TextFacts> {
+        facts::facts(sql)
+    }
+}
+
+impl ScriptLanguage for Postgres {
     fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String {
         let q = pg::quote_qname(table);
         match column {
@@ -178,10 +189,6 @@ impl Language for Postgres {
     fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool {
         serial::is_usual(o, data_type)
     }
-
-    fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {
-        grant::parse(sql)
-    }
     fn long_name(&self, name: &str, what: Option<&str>) -> Option<String> {
         (name.len() > 63).then(|| match what {
             Some(what) => crate::tr!("Nome di {what} oltre 63 byte: Postgres lo tronca", "Name of the {what} over 63 bytes: Postgres truncates it"),
@@ -203,10 +210,6 @@ impl Language for Postgres {
 
     fn is_plain_index(&self, index: &Index) -> bool {
         facts::plain_columns(index)
-    }
-
-    fn facts(&self, sql: &str) -> Arc<TextFacts> {
-        facts::facts(sql)
     }
 
     fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {

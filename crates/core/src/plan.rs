@@ -5,7 +5,7 @@ use crate::compare::sync::{get_part, set_part, PartValue};
 use crate::compare::{grants, prepare_db, prepare_project, rename_column_in, rename_table_in, Comparison, CompareOptions, Part, Side};
 use crate::datasource::{role_from_db, role_to_db};
 use crate::model::*;
-use crate::sql::Language;
+use crate::sql::ScriptLanguage;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -104,7 +104,7 @@ pub struct Plan {
 }
 
 /// The privileges on the views of the database when the Project does not manage them.
-fn unmanaged_view_grants(db: &Schema, prepared: &Schema, co: &CompareOptions, lang: &dyn Language) -> Vec<Opaque> {
+fn unmanaged_view_grants(db: &Schema, prepared: &Schema, co: &CompareOptions, lang: &dyn ScriptLanguage) -> Vec<Opaque> {
     if co.grants() {
         return vec![];
     }
@@ -118,7 +118,7 @@ fn unmanaged_view_grants(db: &Schema, prepared: &Schema, co: &CompareOptions, la
 /// errors are left out. `version`: the one the database gives; without it the statements are only the
 /// ones that every supported version has.
 pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String], o: &PlanOptions, co: &CompareOptions, version: Option<&str>) -> Result<Plan, String> {
-    let lang = db.dialect.language()?;
+    let lang = db.dialect.script_language()?;
     let (p, mut d) = (prepare_project(project, co), prepare_db(db, co));
     // Privileges the Project does not manage are the same before and after, so nothing changes them;
     // a view that has to be created again gets them back.

@@ -87,3 +87,10 @@ name = "flyway_header"
 path = "fuzz_targets/flyway_header.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "sqlite_sql"
+path = "fuzz_targets/sqlite_sql.rs"
+test = false
+doc = false
+bench = false

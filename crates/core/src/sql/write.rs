@@ -7,7 +7,7 @@ use pg_query::protobuf::{Node, Token};
 use pg_query::NodeEnum;
 use std::fmt::Write;
 
-fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
+pub(super) fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
     for a in anns {
         // A line break would end the comment and turn the rest into SQL when the file is read back.
         let raw = a.raw.replace(['\n', '\r'], " ");
@@ -70,7 +70,7 @@ pub fn not_valid_statements(t: &Table) -> Vec<String> {
 }
 
 /// Native options, after what the model covers.
-fn native_options(options: &[String]) -> String {
+pub(super) fn native_options(options: &[String]) -> String {
     options.iter().map(|o| format!(" {o}")).collect()
 }
 
@@ -119,7 +119,7 @@ pub(crate) fn constraint_line(c: &Constraint) -> String {
     format!("CONSTRAINT {} {body}{}", quote_ident(&c.name), native_options(&c.native_options))
 }
 
-fn action(a: FkAction) -> Option<&'static str> {
+pub(super) fn action(a: FkAction) -> Option<&'static str> {
     match a {
         FkAction::NoAction => None,
         FkAction::Restrict => Some("RESTRICT"),

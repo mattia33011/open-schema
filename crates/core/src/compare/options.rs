@@ -66,7 +66,7 @@ pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema
     let read = |db: &Schema, q: &QName| db.tables.contains_key(q) || db.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q));
     let of_table = |o: &Opaque, q: &QName| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(q);
     let shape = |t: &Table| t.columns.iter().map(|c| (c.name.clone(), c.data_type.clone())).collect::<Vec<_>>();
-    let lang = db.dialect.language();
+    let lang = db.dialect.script_language();
     let normal = |sql: &str| lang.as_ref().map(|l| l.comparable_statement(sql)).unwrap_or_default();
     let attaches: BTreeSet<String> = project.opaque.iter().filter(|o| o.name.is_none() && o.sql.contains("ATTACH")).map(|o| normal(&o.sql)).collect();
     let mut warnings = vec![];
@@ -110,7 +110,7 @@ pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema
         warnings.push(crate::tr!("{q}: opzioni nel database che il Progetto non ha, non confrontate: {options}", "{q}: options in the database that the Project does not have, not compared: {options}"));
     }
     // An index is in a tablespace of the database, which the Project may leave out.
-    let Ok(lang) = db.dialect.language() else { return warnings };
+    let Ok(lang) = db.dialect.script_language() else { return warnings };
     for t in db.tables.values_mut() {
         let stated = [project.tables.get(&t.name), base.and_then(|b| b.db.tables.get(&t.name))];
         for i in &mut t.indexes {
