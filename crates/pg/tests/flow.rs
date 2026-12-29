@@ -492,3 +492,15 @@ async fn sync_of_objects_with_the_same_name_leaves_nothing() {
     assert_clean(&s, "dev").await;
     assert!(Project::open(s.root()).unwrap().save().unwrap().written.is_empty());
 }
+
+/// A table with lint errors is left out of Apply, whatever its name: `"a.b".t` and `public."x.y"` too.
+#[tokio::test]
+async fn lint_errors_block_tables_with_dots_in_their_names() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let sql = "CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d datetime);\nCREATE TABLE public.\"x.y\" (id int PRIMARY KEY, d datetime);\n";
+    std::fs::write(s.root().join("schema/dots.sql"), sql).unwrap();
+    let (_, c) = compare(&s, "dev").await;
+    let blocked: Vec<String> = c.cmp.changes.iter().filter(|x| x.blocked.is_some()).map(|x| x.key.name.to_string()).collect();
+    assert_eq!(blocked, ["a.b.t", "public.x.y"]);
+}

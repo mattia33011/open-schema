@@ -146,6 +146,17 @@ test('a relationship to a single-column primary key takes one column', async ({ 
   await expect.poll(async () => await ops(page)).toMatchObject([{ op: 'AddForeignKey', foreign_key: { name: 'customer_email_fkey', columns: ['email'], ref_columns: ['id'] } }]);
 });
 
+test('a table in a schema with a dot in its name is the one that changes', async ({ page }) => {
+  const name = { schema: 'a.b', name: 'customer' };
+  await boot(page, { view: { ...VIEW, tables: [{ ...customer, name }, { ...orders, foreign_keys: [] }] } });
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer' }).click();
+  await expect.poll(async () => (await calls(page)).filter((c) => c.cmd === 'object_usages').map((c) => (c.args as { table?: unknown }).table)).toContainEqual(name);
+  await page.keyboard.press('Delete');
+  await page.getByRole('button', { name: 'Elimina tabella' }).click();
+  await expect.poll(() => ops(page)).toEqual([expect.objectContaining({ op: 'DropTable', table: name })]);
+});
+
 test('deleting a table asks first and lists the FKs that go with it', async ({ page }) => {
   await boot(page);
   await openProject(page);

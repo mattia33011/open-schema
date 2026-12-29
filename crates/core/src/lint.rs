@@ -217,7 +217,7 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
         }
     }
     for (name, list) in owners.iter().filter(|(_, l)| l.len() > 1) {
-        let table = list.iter().find_map(|l| l.rsplit(' ').next().and_then(|q| q.split_once('.')).and_then(|(s, n)| schema.tables.get(&QName::new(s, n))));
+        let table = list.iter().find_map(|l| l.rsplit(' ').next().and_then(|q| schema.tables.get(schema.named(q).next()?)));
         out.push("duplicate-name", table, None, name.to_string(), crate::tr!("Nome {name} usato da più oggetti: {}", "Name {name} used by more than one object: {}", list.join(", ")), None);
     }
 

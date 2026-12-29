@@ -18,7 +18,10 @@ export function schemaColor(schema: string): string {
 export const qkey = (q: QName) => `${q.schema}.${q.name}`;
 export const tkey = (t: Table) => qkey(t.name);
 
-export function parseKey(key: string): QName {
+/** The name behind a key: a schema can have a dot too, so the table's own name comes first. */
+export function parseKey(key: string, tables: Table[] = []): QName {
+  const known = tables.find((t) => tkey(t) === key);
+  if (known) return known.name;
   const i = key.indexOf('.');
   return { schema: key.slice(0, i), name: key.slice(i + 1) };
 }
