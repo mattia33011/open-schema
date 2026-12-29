@@ -1376,3 +1376,18 @@ fn a_new_view_has_its_comment() {
     let v = steps_sql(&plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps);
     assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
 }
+
+#[test]
+fn a_check_or_a_not_null_becomes_valid_and_back() {
+    let valid = "CREATE TABLE t (a int NOT NULL, CONSTRAINT k CHECK (a > 0));";
+    let not = "CREATE TABLE t (a int); ALTER TABLE t ADD NOT NULL a NOT VALID; ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0) NOT VALID;";
+    let (nn, k) = ("ALTER TABLE public.t ADD NOT NULL a NOT VALID;", "ALTER TABLE public.t ADD CONSTRAINT k CHECK (a > 0) NOT VALID;");
+    assert_eq!(mig(not, valid), ["ALTER TABLE public.t DROP CONSTRAINT k;", "ALTER TABLE public.t ALTER COLUMN a SET NOT NULL;", "ALTER TABLE public.t ADD CONSTRAINT k CHECK (a > 0);"]);
+    assert_eq!(mig(valid, not), ["ALTER TABLE public.t DROP CONSTRAINT k;", "ALTER TABLE public.t ALTER COLUMN a DROP NOT NULL;", nn, k]);
+    assert_eq!(mig("", not)[1..], [nn, k]);
+    assert_eq!(mig("CREATE TABLE t ();", not), ["ALTER TABLE public.t ADD COLUMN a integer;", nn, k]);
+    assert_eq!(mig("CREATE TABLE t (a int); ALTER TABLE t ADD NOT NULL a NOT VALID;", "CREATE TABLE t (a int);"), ["ALTER TABLE public.t ALTER COLUMN a DROP NOT NULL;"]);
+    // Asked for in the plan too, it is said once and stays so.
+    let steps = mig_full("CREATE TABLE t (a int);", "CREATE TABLE t (a int); ALTER TABLE t ADD CONSTRAINT k CHECK (a > 0) NOT VALID;", &Renames::default(), &PlanOptions { not_valid: true, ..Default::default() }).0;
+    assert_eq!(steps_sql(&steps), [k]);
+}

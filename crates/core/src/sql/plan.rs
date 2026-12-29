@@ -13,7 +13,7 @@ use super::rewrite::{expr_uses_column, index_uses_column};
 use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, sequence};
 use super::serial;
 use super::script::view_deps;
-use super::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
+use super::write::{column_line, column_not_valid, constraint_line, create_statement, fk_statement, new_column_line, not_valid_statements, terminate};
 use crate::compare::{grants, object_name, rename_column_in, rename_table_in, sequence_owners, ItemKey, Part};
 use crate::ddl::topo;
 use crate::model::*;
@@ -1057,6 +1057,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let mut plain = b.clone();
             plain.foreign_keys.clear();
             ph.create_tables.push(st(create_statement(&plain).trim_end_matches(';').to_string(), &k));
+            ph.add_constraints.extend(not_valid_statements(b).into_iter().map(|s| st(s, &k)));
             ph.indexes.extend(b.indexes.iter().map(|i| st(i.definition.clone(), &k)));
             ph.fks.extend(b.foreign_keys.iter().map(|f| st(fk_statement(q, f), &k)));
             comments(&mut ph.props, None, b, &k);
@@ -1076,7 +1077,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let k = key(q, Part::Column { name: c.name.clone() });
             let qc = quote_ident(&c.name);
             let Some(old) = a.columns.iter().find(|x| x.name == c.name) else {
-                let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k);
+                let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(c)), &k);
+                ph.add_constraints.extend(column_not_valid(q, c).map(|s| st(s, &k)));
                 if c.not_null && c.default.is_none() && c.identity.is_none() && c.generated.is_none() {
                     s.impact = count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})", "NOT NULL column without a default: it fails if the table has rows ({n})"));
                 }
@@ -1090,11 +1092,17 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             // Its values are computed again: nothing is lost.
             let k = if let Some(by) = by.filter(|by| **by != c.name) {
                 let k = key(q, Part::Column { name: by.clone() });
-                ph.alter_columns.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k));
+                ph.alter_columns.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(c)), &k));
+                ph.add_constraints.extend(column_not_valid(q, c).map(|s| st(s, &k)));
                 k
             } else {
                 let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
                 alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
+                match (column_not_valid(q, old), column_not_valid(q, c)) {
+                    (None, Some(s)) => ph.add_constraints.push(st(s, &k)),
+                    (Some(_), None) if !c.not_null => ph.alter_columns.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} DROP NOT NULL"), &k)),
+                    _ => {}
+                }
                 k
             };
             // A column created again has no comment yet.
@@ -1127,7 +1135,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
             let check = matches!(c.kind, ConstraintKind::Check { .. });
-            if check && o.not_valid {
+            if check && o.not_valid && c.native_options.is_empty() {
                 ph.add_constraints.push(st(format!("ALTER TABLE {qq} ADD {} NOT VALID", constraint_line(c)), &k));
                 ph.validate.push(st(format!("ALTER TABLE {qq} VALIDATE CONSTRAINT {}", quote_ident(&c.name)), &k));
             } else {
@@ -1566,7 +1574,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
         // Values that an expression gives are computed again: nothing is lost.
         let computed = a.generated.is_some() && a.generated.as_ref().map(|g| g.stored) == b.generated.as_ref().map(|g| g.stored);
         out.push(if computed { drop } else { destructive(drop, crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None) });
-        out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
+        out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(b)), k));
+        out.extend(column_not_valid(q, b).map(|s| st(s, k)));
         return;
     }
     // An identity column is NOT NULL whatever the text says.

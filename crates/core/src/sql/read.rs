@@ -27,6 +27,7 @@ pub enum ColumnChange {
     Drop(String),
     SetDefault(String, Option<String>),
     SetNotNull(String, bool),
+    NotNullNotValid(String),
     SetType(String, String),
     SetIdentity(String, Identity),
 }
@@ -326,6 +327,8 @@ fn opaque_item(node: &NodeEnum) -> Item {
             _ => ("other", None),
         },
         NodeEnum::CreateStmt(c) => ("table", c.relation.as_ref().map(qname)),
+        // A check that is not valid cannot be in the `CREATE DOMAIN`.
+        NodeEnum::AlterDomainStmt(d) if d.subtype == "C" && matches!(d.def.as_deref().and_then(constr), Some(c) if c.skip_validation) => ("type", name_list(&d.type_name)),
         // Of a table kept as text; next to any other table it has no name.
         NodeEnum::AlterTableStmt(a) if in_text_key(a) => ("table-part", a.relation.as_ref().map(qname)),
         _ => ("other", None),
@@ -530,7 +533,8 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
             let name = names.pick(&c.conname, (tname, &keys.join("_"), "key"));
             table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, annotations });
         }
-        Ok(ConstrType::ConstrCheck) if !c.is_no_inherit && !c.skip_validation && c.is_enforced => {
+        // In `CREATE TABLE` a `NOT VALID` check is valid.
+        Ok(ConstrType::ConstrCheck) if !c.is_no_inherit && c.is_enforced => {
             let col = c.raw_expr.as_deref().and_then(only_column);
             let name = names.pick(&c.conname, (tname, col.as_deref().unwrap_or(""), "check"));
             let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("CHECK vuoto", "empty CHECK"))?)?;
@@ -620,9 +624,16 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             if c.contype == ConstrType::ConstrForeign as i32 {
                 return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, implicit: implicit(strings(&c.fk_attrs).join("_"), "fkey"), table });
             }
+            if let ([column], false, true) = (strings(&c.keys).as_slice(), c.is_no_inherit, c.contype == ConstrType::ConstrNotnull as i32) {
+                let change = if c.skip_validation { ColumnChange::NotNullNotValid(column.clone()) } else { ColumnChange::SetNotNull(column.clone(), true) };
+                return Ok(Item::Column { table, change });
+            }
             let mut tmp = Table::new(table.clone());
             table_constraint(c, &table.name, &[], &mut tmp, &mut names, vec![])?;
-            let constraint = tmp.constraints.pop().ok_or(crate::lang::pick("vincolo non modellato", "constraint not modelled"))?;
+            let mut constraint = tmp.constraints.pop().ok_or(crate::lang::pick("vincolo non modellato", "constraint not modelled"))?;
+            if c.skip_validation {
+                constraint.native_options.push(super::write::NOT_VALID.into());
+            }
             let implicit = match &constraint.kind {
                 ConstraintKind::PrimaryKey { .. } => implicit(String::new(), "pkey"),
                 ConstraintKind::Unique { columns, .. } => implicit(columns.join("_"), "key"),
