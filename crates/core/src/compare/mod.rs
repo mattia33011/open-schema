@@ -117,7 +117,7 @@ fn strip_table(t: &mut Table) {
 }
 
 /// Opaque statements of a table that the model did not take are grouped with the table.
-fn group_kind(kind: &str) -> &str {
+pub(crate) fn group_kind(kind: &str) -> &str {
     if kind == "table-part" { "table" } else { kind }
 }
 
