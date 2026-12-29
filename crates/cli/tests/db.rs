@@ -88,6 +88,9 @@ fn diff_plan_apply_on_an_unprotected_environment() {
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     let r = cli.run(&["apply", "--env", "dev"]);
     assert_eq!((r.code, r.out.trim()), (0, "Nothing to apply"));
+    let r = cli.run(&["--json", "apply", "--env", "dev"]);
+    let v: Value = serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("{e}: {}", r.out));
+    assert_eq!((r.code, &v["ok"], &v["steps"]), (0, &Value::Bool(true), &Value::Array(vec![])));
 
     // A change in the database shows up again.
     pg.psql("dev", "ALTER TABLE store.product ALTER COLUMN name SET DEFAULT 'n'").unwrap();
@@ -110,6 +113,12 @@ fn protected_environment_needs_the_database_name() {
     let r = cli.run(&["apply", "--env", "prod", "--confirm", "prod"]);
     assert_eq!(r.code, 0, "{}{}", r.out, r.err);
     assert_ne!(tables(&pg, "prod"), "0");
+    // A protected environment without SSL gives a warning: with --json it is in the JSON.
+    edit(&s, vec![ModelOp::DropColumn { table: QName::new("public", "user"), column: "tags".into() }]);
+    let r = cli.run(&["--json", "apply", "--env", "prod", "--confirm", "prod", "--allow-destructive"]);
+    let v: Value = serde_json::from_str(&r.out).unwrap_or_else(|e| panic!("{e}: {}", r.out));
+    assert!(r.code == 0 && v["ok"] == true && v["steps"].as_array().is_some_and(|x| !x.is_empty()), "{v}");
+    assert!(v["warnings"][0].as_str().is_some_and(|w| w.contains("SSL")), "{v}");
 }
 
 #[test]
@@ -220,4 +229,46 @@ fn the_password_never_reaches_the_output() {
     check(r, 3);
     assert!(!all.contains(PASSWORD) && !all.contains("wr0ng-pw-abc"), "{all}");
     assert_ne!(tables(&pg, "prod"), "0");
+}
+
+/// A file that cannot be read hides its objects: without this check they look removed from the Project.
+#[test]
+fn a_file_that_cannot_be_read_stops_everything_that_compares() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let cli = Cli::new(&s);
+    assert_eq!(cli.run(&["apply", "--env", "dev"]).code, 0);
+    let before = tables(&pg, "dev");
+    let file = s.root().join("schema/store/product.sql");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> other\n")).unwrap();
+    for args in [&["diff", "--env", "dev"][..], &["plan", "--env", "dev"], &["apply", "--env", "dev", "--allow-destructive"], &["sync", "--env", "dev"], &["ddl"]] {
+        let r = cli.run(args);
+        assert_eq!((r.code, r.out.as_str()), (3, ""), "{args:?}: {}", r.err);
+        assert!(r.err.contains("schema/store/product.sql"), "{args:?}: {}", r.err);
+    }
+    assert_eq!(tables(&pg, "dev"), before);
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(cli.run(&["diff", "--env", "dev"]).code, 0);
+}
+
+#[test]
+fn uncommitted_files_have_their_own_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap().status.success());
+    let list = || open_schema_db::flow::uncommitted(dir.path());
+    std::fs::create_dir(dir.path().join("schema")).unwrap();
+    for f in ["schema/città.sql", "schema/a.sql", "open-schema.yaml", "other.txt"] {
+        std::fs::write(dir.path().join(f), "x\n").unwrap();
+    }
+    assert!(list().is_empty(), "outside Git");
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "x"]);
+    assert!(list().is_empty());
+    for f in ["schema/città.sql", "schema/new one.sql", "other.txt"] {
+        std::fs::write(dir.path().join(f), "y\n").unwrap();
+    }
+    git(&["mv", "schema/a.sql", "schema/b.sql"]);
+    assert_eq!(list(), ["schema/b.sql", "schema/città.sql", "schema/new one.sql"]);
 }
