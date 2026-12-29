@@ -326,3 +326,36 @@ fn what_an_alter_table_adds_is_compared_and_applied() {
         assert_eq!(pg.value(&two, "SELECT relrowsecurity || ' ' || (SELECT count(*) FROM pg_policy) || ' ' || (SELECT count(*) FROM pg_statistic_ext) FROM pg_class WHERE relname = 'x'"), "true 1 1");
     }
 }
+
+/// What a table says of the columns of its parent or of its type, and the parts that were not read (#215).
+#[test]
+fn the_parts_of_a_table_are_read_without_loss() {
+    let Some(pg) = Pg::start(None) else { return };
+    let exec = |c: &str| std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", c]).output().unwrap();
+    assert!(exec("mkdir /ts && chown postgres /ts").status.success());
+    pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
+    // `\\restrict` has another key every time.
+    let dump = |db: &str| String::from_utf8(exec(&format!("pg_dump -U postgres -s {db} | grep -v 'restrict'")).stdout).unwrap();
+    let cases = [
+        "CREATE TABLE public.p (a int, b text STORAGE EXTERNAL, c text) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p (c DEFAULT 'x') FOR VALUES IN (1);
+         ALTER TABLE public.p1 ALTER b SET STORAGE EXTENDED; ALTER TABLE public.p1 ALTER c SET COMPRESSION pglz; ALTER TABLE public.p1 ALTER c SET STORAGE MAIN;",
+        "CREATE TYPE public.ty AS (a int, b text); CREATE TABLE public.o OF public.ty (a WITH OPTIONS NOT NULL); ALTER TABLE public.o ALTER b SET STORAGE EXTERNAL; ALTER TABLE public.o ALTER b SET COMPRESSION pglz;",
+        "CREATE TABLE public.p (a int, b text, c int DEFAULT 1, d int); CREATE TABLE public.c (e int) INHERITS (public.p);
+         ALTER TABLE public.c ALTER d SET NOT NULL; ALTER TABLE public.c ALTER b SET STORAGE EXTERNAL; ALTER TABLE public.c ALTER a SET DEFAULT 5; ALTER TABLE public.c ALTER c SET DEFAULT NULL;",
+        "CREATE UNLOGGED TABLE public.x (a int, b int); ALTER TABLE public.x ADD CONSTRAINT c CHECK (a > 0) NOT VALID; ALTER TABLE public.x ADD CONSTRAINT x_b_not_null NOT NULL b NOT VALID;",
+        "CREATE TABLE public.x (a int, d int NOT NULL NO INHERIT); CREATE TABLE public.y () INHERITS (public.x);",
+        "CREATE TABLE public.p (a int, b int) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1); CREATE INDEX i ON ONLY public.p (b);",
+        "CREATE TABLE public.x (a int, CONSTRAINT e EXCLUDE USING btree (a WITH =) WITH (fillfactor=50) USING INDEX TABLESPACE ts WHERE (a > 0)); CREATE TABLE public.y (a int, CONSTRAINT f EXCLUDE USING btree (a WITH =) USING INDEX TABLESPACE ts DEFERRABLE);",
+        "CREATE TABLE public.x (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.foo), b int);",
+    ];
+    for (i, sql) in cases.into_iter().enumerate() {
+        let (from, to) = (format!("from{i}"), format!("to{i}"));
+        let db = read(&pg, &from, sql);
+        assert_eq!(db.warnings, Vec::<String>::new());
+        // `EXTENDED` is the default of the type: it is read as `DEFAULT`.
+        assert_eq!(changes(&pg, &sch(&sql.replace("SET STORAGE EXTENDED", "SET STORAGE DEFAULT")), &db.schema), [], "{sql}");
+        pg.psql("postgres", &format!("CREATE DATABASE {to}")).unwrap();
+        pg.psql(&to, &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n")).unwrap();
+        assert_eq!(dump(&from), dump(&to), "{sql}");
+    }
+}

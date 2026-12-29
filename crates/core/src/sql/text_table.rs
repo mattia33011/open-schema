@@ -3,11 +3,11 @@
 
 use super::alike::{self, simplify, text, types};
 use super::language::Domains;
-use super::read::{object_name, only_column, table_from, Item, Names, Stmt};
+use super::read::{only_column, table_from, Item, Names, Stmt};
 use super::same::{normalize_stmt, sequence, type_of};
 use super::{pg, write};
 use crate::model::*;
-use pg_query::protobuf::{AlterTableCmd, AlterTableType, ConstrType, Constraint as Constr, CreateSeqStmt, CreateStmt, DefElem, DefElemAction, RangeVar};
+use pg_query::protobuf::{AConst, AlterTableCmd, AlterTableType, ColumnDef, ConstrType, Constraint as Constr, CreateSeqStmt, CreateStmt, DefElem, DefElemAction, RangeVar};
 use pg_query::{DeparseOptions, Node, NodeEnum};
 use serde_json::Value;
 
@@ -73,6 +73,22 @@ fn json(v: impl serde::Serialize, types: &alike::Types) -> Option<String> {
     Some(text(v))
 }
 
+/// `SEQUENCE NAME`, without its schema.
+fn sequence_name(options: &[Node]) -> Option<String> {
+    options.iter().find_map(|n| match &n.node {
+        Some(NodeEnum::DefElem(d)) if d.defname == "sequence_name" => match d.arg.as_deref()?.node.as_ref()? {
+            NodeEnum::List(l) => pg::strings(&l.items).pop(),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether PostgreSQL may have given this name to a sequence: that of the table or of the column may have changed since.
+fn given_name(n: &str) -> bool {
+    n.trim_end_matches(|c: char| c.is_ascii_digit()).ends_with("_seq")
+}
+
 /// The sequence of an identity column, with every option written out.
 fn identity_sequence(options: &[Node], data_type: &str) -> Option<String> {
     let as_type = DefElem { defname: "as".into(), arg: Some(Box::new(Node { node: Some(NodeEnum::TypeName(type_of(data_type)?)) })), defaction: DefElemAction::DefelemUnspec as i32, ..Default::default() };
@@ -82,27 +98,19 @@ fn identity_sequence(options: &[Node], data_type: &str) -> Option<String> {
         options: options.iter().filter(named).cloned().chain([Node { node: Some(NodeEnum::DefElem(Box::new(as_type))) }]).collect(),
         ..Default::default()
     };
+    let name = sequence_name(options).filter(|n| !given_name(n)).map(|n| format!(" {n}")).unwrap_or_default();
     let sql = NodeEnum::CreateSeqStmt(create).deparse(DeparseOptions::default()).ok()?;
     let mut s = sequence(&[&Opaque { kind: "sequence".into(), name: None, sql, annotations: vec![], source: None }], None)?;
     s.bounded = (false, false);
-    Some(format!("{s:?}"))
+    Some(format!("{s:?}{name}"))
 }
 
 /// Whether the sequence of an identity column is the one without options, as `pg_dump` writes it: every option
 /// with its default, and the name that PostgreSQL gives.
-pub(super) fn usual_identity(options: &[Node], table: &QName, column: &str) -> bool {
-    let name = options.iter().find_map(|n| match &n.node {
-        Some(NodeEnum::DefElem(d)) if d.defname == "sequence_name" => match d.arg.as_deref().and_then(|a| a.node.as_ref()) {
-            Some(NodeEnum::List(l)) => Some(pg::strings(&l.items)),
-            _ => None,
-        },
-        _ => None,
-    });
-    let usual = object_name(&table.name, column, "seq");
-    let ours = name.is_none_or(|n| n.last() == Some(&usual) && (n.len() == 1 || n[0] == table.schema));
+pub(super) fn usual_identity(options: &[Node]) -> bool {
     // The limits follow the type, which is not known here: they must not be stated.
     let same = identity_sequence(options, "bigint");
-    ours && same.is_some() && same == identity_sequence(&[], "bigint")
+    same.is_some() && same == identity_sequence(&[], "bigint")
 }
 
 /// Takes out of a constraint what the model does not have, and says it. The constraint has a name already.
@@ -132,6 +140,11 @@ fn constraint_extras(c: &mut Constr) -> Option<Option<String>> {
             out.push(format!("no inherit {} not valid {} enforced {}", c.is_no_inherit, c.skip_validation, c.is_enforced));
         }
         (c.is_no_inherit, c.skip_validation, c.is_enforced) = (false, false, plain.is_enforced);
+    } else if is(c, &[ConstrNotnull]) {
+        // The name is not compared, as for the others.
+        if c.is_no_inherit || c.skip_validation {
+            return Some(Some(format!("not null {:?} no inherit {} not valid {}", pg::strings(&c.keys), std::mem::take(&mut c.is_no_inherit), c.skip_validation)));
+        }
     } else if is(c, &[ConstrForeign]) {
         if !c.fk_del_set_cols.is_empty() || c.fk_with_period || c.pk_with_period || c.fk_matchtype == "p" || !c.is_enforced {
             out.push(format!("set {:?} period {} {} match {} enforced {}", pg::strings(&c.fk_del_set_cols), c.fk_with_period, c.pk_with_period, c.fk_matchtype, c.is_enforced));
@@ -223,6 +236,9 @@ fn table_extras(c: &mut CreateStmt) -> Option<(Vec<String>, Vec<Constr>)> {
                         out.push(format!("{} {}", d.colname, identity_sequence(&std::mem::take(&mut c.options), &data_type)?));
                     }
                     name(c, &table, Some(&d.colname), &mut names);
+                    if is(c, &[ConstrType::ConstrNotnull]) {
+                        c.keys = vec![Node { node: Some(NodeEnum::String(pg_query::protobuf::String { sval: d.colname.clone() })) }];
+                    }
                     out.extend(constraint_extras(c)?);
                     kept.push(k);
                 }
@@ -234,8 +250,10 @@ fn table_extras(c: &mut CreateStmt) -> Option<(Vec<String>, Vec<Constr>)> {
                 out.extend(constraint_extras(c)?);
                 if is(c, &[ConstrType::ConstrExclusion]) {
                     exclusions.push(*c.clone());
-                } else if is(c, &[ConstrType::ConstrNotnull]) && !c.is_no_inherit {
-                    not_null.extend(pg::strings(&c.keys));
+                } else if is(c, &[ConstrType::ConstrNotnull]) {
+                    if !c.skip_validation {
+                        not_null.extend(pg::strings(&c.keys));
+                    }
                 } else {
                     elements.push(n);
                 }
@@ -268,10 +286,7 @@ pub(super) fn primary_key(stmts: &[&Opaque]) -> Vec<String> {
 fn alter(create: &mut CreateStmt, c: &AlterTableCmd, extras: &mut Vec<String>) -> Option<bool> {
     use AlterTableType::*;
     let def = c.def.as_deref().and_then(|d| d.node.as_ref());
-    let column = |create: &mut CreateStmt| {
-        let at = create.table_elts.iter().position(|n| matches!(&n.node, Some(NodeEnum::ColumnDef(d)) if d.colname == c.name))?;
-        Some(at)
-    };
+    let column = |create: &mut CreateStmt| create.table_elts.iter().position(|n| matches!(&n.node, Some(NodeEnum::ColumnDef(d)) if d.colname == c.name && d.type_name.is_some()));
     match AlterTableType::try_from(c.subtype).ok()? {
         AtAddConstraint => create.table_elts.push(*c.def.clone()?),
         AtSetRelOptions => {
@@ -292,6 +307,21 @@ fn alter(create: &mut CreateStmt, c: &AlterTableCmd, extras: &mut Vec<String>) -
                 // A column that comes from the parent or from the type.
                 _ => extras.push(format!("{} {} {}", c.name, if storage { "storage" } else { "compression" }, s.sval.to_lowercase())),
             }
+        }
+        AtColumnDefault | AtSetNotNull => {
+            let (kind, expr) = match c.subtype == AtColumnDefault as i32 {
+                true => (ConstrType::ConstrDefault, Some(c.def.clone().unwrap_or_else(|| Box::new(Node { node: Some(NodeEnum::AConst(AConst { isnull: true, ..Default::default() })) })))),
+                false => (ConstrType::ConstrNotnull, None),
+            };
+            // As in `PARTITION OF p (a DEFAULT 1)`, for a column that the table does not define.
+            let at = create.table_elts.iter().position(|n| matches!(&n.node, Some(NodeEnum::ColumnDef(d)) if d.colname == c.name));
+            let at = at.unwrap_or_else(|| {
+                create.table_elts.push(Node { node: Some(NodeEnum::ColumnDef(Box::new(ColumnDef { colname: c.name.clone(), is_local: true, ..Default::default() }))) });
+                create.table_elts.len() - 1
+            });
+            let Some(NodeEnum::ColumnDef(d)) = &mut create.table_elts[at].node else { return None };
+            d.constraints.retain(|k| !matches!(&k.node, Some(NodeEnum::Constraint(k)) if is(k, &[kind])));
+            d.constraints.push(Node { node: Some(NodeEnum::Constraint(Box::new(Constr { contype: kind as i32, raw_expr: expr, is_enforced: true, ..Default::default() }))) });
         }
         AtAddIdentity => match column(create).map(|i| &mut create.table_elts[i].node) {
             Some(Some(NodeEnum::ColumnDef(d))) => d.constraints.push(*c.def.clone()?),
@@ -326,6 +356,11 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
             rest.push(o);
         }
     }
+    // The columns that the table does not define come in any order.
+    create.table_elts.sort_by_key(|n| match &n.node {
+        Some(NodeEnum::ColumnDef(d)) if d.type_name.is_none() => Some(d.colname.clone()),
+        _ => None,
+    });
     // The last value of an option counts.
     let (all, mut seen) = (std::mem::take(&mut create.options), std::collections::BTreeSet::new());
     let mut last: Vec<Node> = all.into_iter().rev().filter(|n| if let Some(NodeEnum::DefElem(d)) = &n.node { seen.insert((d.defnamespace.clone(), d.defname.clone())) } else { true }).collect();
