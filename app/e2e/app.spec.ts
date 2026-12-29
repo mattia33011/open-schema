@@ -146,6 +146,17 @@ test('a relationship to a single-column primary key takes one column', async ({ 
   await expect.poll(async () => await ops(page)).toMatchObject([{ op: 'AddForeignKey', foreign_key: { name: 'customer_email_fkey', columns: ['email'], ref_columns: ['id'] } }]);
 });
 
+test('a table in a schema with a dot in its name is the one that changes', async ({ page }) => {
+  const name = { schema: 'a.b', name: 'customer' };
+  await boot(page, { view: { ...VIEW, tables: [{ ...customer, name }, { ...orders, foreign_keys: [] }] } });
+  await openProject(page);
+  await page.getByRole('button', { name: 'customer' }).click();
+  await expect.poll(async () => (await calls(page)).filter((c) => c.cmd === 'object_usages').map((c) => (c.args as { table?: unknown }).table)).toContainEqual(name);
+  await page.keyboard.press('Delete');
+  await page.getByRole('button', { name: 'Elimina tabella' }).click();
+  await expect.poll(() => ops(page)).toEqual([expect.objectContaining({ op: 'DropTable', table: name })]);
+});
+
 test('deleting a table asks first and lists the FKs that go with it', async ({ page }) => {
   await boot(page);
   await openProject(page);
@@ -493,7 +504,9 @@ const ISSUES = [
 test('the inspector shows problems with fixes, usages, and asks before a rename that leaves views behind', async ({ page }) => {
   await boot(page, { view: { ...VIEW, issues: ISSUES }, usages: [{ kind: 'view', object: 'store.v_totals', detail: '', exact: true }, { kind: 'fk-in', object: 'store.orders', detail: 'orders_customer_id_fkey', exact: true }] });
   await openProject(page);
-  await page.getByRole('button', { name: 'customer', exact: true }).click();
+  // The table with an error has its sign in the list, the others do not.
+  await expect(page.getByRole('button', { name: 'orders', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'customer Errori', exact: true }).click();
   const problems = page.getByRole('region', { name: 'Problemi' });
   await expect(problems).toContainText('datetime non è un tipo PostgreSQL');
   await problems.getByRole('button', { name: 'Usa timestamptz' }).click();

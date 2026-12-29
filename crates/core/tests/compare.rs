@@ -523,6 +523,42 @@ fn sync_proposed_renames_add_prior() {
     assert_eq!(names, ["id", "new_c"]);
 }
 
+/// PostgreSQL renames the column in the keys, checks and indexes too: they are not differences.
+#[test]
+fn sync_of_a_guessed_rename_leaves_nothing() {
+    const P: &str = "CREATE TABLE s.t (id bigint, x int, g int GENERATED ALWAYS AS (x * 2) STORED, CONSTRAINT t_pkey PRIMARY KEY (id), CONSTRAINT x_ok CHECK (x > 0));
+        CREATE INDEX i ON s.t (x) WHERE x > 1;
+        CREATE TABLE s.r (n int, t_id bigint, CONSTRAINT r_fk FOREIGN KEY (t_id) REFERENCES s.t (id));";
+    let d = ds("");
+    let o = opts(&d);
+    let id = P.replace("t (id", "t (id2").replace("(id)", "(id2)");
+    let x = P.replace(" x ", " x2 ").replace("(x", "(x2");
+    let r = P.replace("t_id", "t_id2");
+    let moved = P.replace("s.t ", "s.t2 ").replace("n int", "n bigint");
+    for (db, id, rename) in [(&id, "column:s.t.id2", true), (&x, "column:s.t.x2", true), (&r, "column:s.r.t_id2", true), (&moved, "table:s.t2", true), (&id, "column:s.t.id2", false), (&moved, "table:s.t2", false)] {
+        let (_dir, mut s) = session(P);
+        let start = base(P, P, &o);
+        let prepared = prepare_db(&sch(db), &o);
+        let cmp = compare(&s.project.schema, &sch(db), Some(&start), &o);
+        assert!(get(&cmp, id).rename.is_some(), "{id}");
+        let all: Vec<&str> = cmp.changes.iter().map(|c| c.id.as_str()).collect();
+        let c = SyncChoice { split: if rename { vec![] } else { vec![id.to_string()] }, ..choice(&all) };
+        let ops = sync_ops(&s.project.schema, &prepared, &cmp, &c).unwrap();
+        s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+        let b = base_after_sync(Some(start), &prepared, &cmp, &c);
+        assert_eq!(compare(&s.project.schema, &sch(db), Some(&b), &o).changes, [], "{id} {rename}");
+        assert_eq!(compare(&s.project.schema, &sch(db), None, &o).changes, [], "{id} {rename}");
+        assert_eq!((&b.project.tables, &b.db.tables), (&prepared.tables, &prepared.tables), "{id} {rename}");
+        assert!(s.issues().iter().all(|i| i.code != "missing-reference"), "{id} {rename}");
+    }
+}
+
+#[test]
+fn sync_of_a_renamed_table_in_a_schema_with_a_dot() {
+    let out = sync("CREATE TABLE \"a.b\".c (id int, x text);", "CREATE TABLE \"a.b\".d (id int, x text);", None, &choice(&["table:a.b.d"])).unwrap();
+    assert_eq!(out.tables.keys().collect::<Vec<_>>(), [&q("a.b", "d")]);
+}
+
 #[test]
 fn sync_declared_rename_imports_part_of_renamed_table() {
     // @prior table: the Project already has the new name; a database column change is imported on it.
@@ -1491,4 +1527,23 @@ fn an_attached_partition_follows_the_project() {
     }
     // Removed from the Project: the table it was.
     assert_eq!(follow(parent, Some(&base(&project, &project, &o))).tables.len(), 1);
+}
+
+#[test]
+fn a_schema_in_use_is_not_a_removed_one() {
+    let d = ds("");
+    let o = opts(&d);
+    let table = "CREATE TABLE ab.t (id int);";
+    let db = format!("CREATE SCHEMA ab; {table}");
+    let clean = |p: &str, b: Option<(&str, &str)>| assert_eq!(ids(&run(p, &db, b, &o)), Vec::<&str>::new(), "{p}");
+    clean(table, None);
+    clean(table, Some((table, &db)));
+    clean(table, Some((&db, &db)));
+    // A view uses it too; nothing left in it, it is removed as before.
+    let c = run("CREATE VIEW ab.v AS SELECT 1 AS x;", &db, Some((&db, &db)), &o);
+    assert_eq!(ids(&c), ["table:ab.t", "view:ab.v"]);
+    let c = run("", &db, Some((&db, &db)), &o);
+    assert_eq!((side(&c, "schema:ab"), side(&c, "table:ab.t")), (Side::Project, Side::Project));
+    // Only in the database: Sync still brings it.
+    assert_eq!(side(&run("", &db, Some(("", "")), &o), "schema:ab"), Side::Db);
 }

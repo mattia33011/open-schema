@@ -8,6 +8,7 @@ use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, follow_created_again, SyncChoice};
 use open_schema_core::compare::{follow_serials, compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, SslMode, Targets};
+use open_schema_core::git::parse_status;
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -77,12 +78,9 @@ fn lint_errors(project: &Project) -> BTreeSet<QName> {
         .issues()
         .into_iter()
         .filter(|i| i.severity == Severity::Error)
-        .filter_map(|i| {
-            let from_object = i.object.as_deref().and_then(|o| {
-                let mut it = o.splitn(3, '.');
-                Some(QName::new(it.next()?, it.next()?))
-            });
-            from_object.or_else(|| i.file.as_deref().and_then(by_file))
+        .flat_map(|i| match i.object.as_deref() {
+            Some(o) => project.schema.named(o).cloned().collect::<Vec<_>>(),
+            None => i.file.as_deref().and_then(by_file).into_iter().collect(),
         })
         .collect()
 }
@@ -99,9 +97,10 @@ pub fn uncommitted(root: &Path) -> Vec<String> {
     for v in crate::secret::secret_vars() {
         cmd.env_remove(v);
     }
-    let out = cmd.arg("-C").arg(root).args(["status", "--porcelain", "--", "schema", "diagrams", "open-schema.yaml"]).output();
+    let out = cmd.arg("-C").arg(root).args(["status", "--porcelain=v2", "-z", "--", "schema", "diagrams", "open-schema.yaml"]).output();
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|l| l.get(3..).unwrap_or(l).to_string()).collect(),
+        // A name that is not UTF-8 is still listed.
+        Ok(o) if o.status.success() => parse_status(String::from_utf8_lossy(&o.stdout).as_bytes()).map(|s| s.entries.into_iter().map(|e| e.path).collect()).unwrap_or_default(),
         _ => vec![],
     }
 }
@@ -172,6 +171,7 @@ const GRANTS: bool = true;
 
 /// Connects, reads the database (READ ONLY) and compares it with the Project.
 pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target: Target, secrets: &Secrets<'_>) -> Result<(Conn, Compared), String> {
+    project.check_sql_files()?;
     let start = Instant::now();
     let mut conn = Conn::open(driver, &target.ds, secrets).await?;
     let read = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
@@ -203,6 +203,8 @@ pub fn finish_sync(project: &Project, c: &Compared, choice: &SyncChoice) -> Resu
 
 /// The plan for the chosen items, with impact checks run (READ ONLY).
 pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, selected: &[String], o: &PlanOptions) -> Result<Plan, String> {
+    // The files may have changed since the compare.
+    project.check_sql_files()?;
     let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?, Some(&c.version))?;
     apply::impacts(&mut *conn.reader, &mut p).await?;
     Ok(p)
