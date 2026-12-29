@@ -1188,7 +1188,7 @@ fn a_column_becomes_or_stops_being_a_serial() {
             "ALTER TABLE s.x ALTER COLUMN id SET NOT NULL;",
             "CREATE SEQUENCE s.x_id_seq AS integer;",
             "ALTER SEQUENCE s.x_id_seq OWNED BY s.x.id;",
-            "SELECT setval('s.x_id_seq'::regclass, (SELECT COALESCE(max(id), 0) + 1 FROM s.x), false);",
+            "SELECT setval('s.x_id_seq'::regclass, (SELECT GREATEST(max(id), 0) + 1 FROM s.x), false);",
             "ALTER TABLE s.x ALTER COLUMN id SET DEFAULT nextval('s.x_id_seq'::regclass);",
         ]
     );
