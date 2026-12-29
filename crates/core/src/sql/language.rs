@@ -203,7 +203,7 @@ pub trait Language: Sync {
     /// For each object, given with its statements, the others that must be there when it is created, by position.
     fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>>;
     /// The table that a statement without a name is about.
-    fn about_table(&self, sql: &str) -> Option<QName>;
+    fn about_tables(&self, sql: &str) -> Vec<QName>;
     /// An index with the place of its data, as the definition without it and that place.
     fn index_place(&self, definition: &str) -> Option<(String, String)>;
     /// What drops the object made by these statements, and whether each loses data.
