@@ -1450,3 +1450,29 @@ fn what_a_function_in_use_reads_is_left_out() {
     let (_, left) = chosen(&f("a int, ", "a", create), &f("", "b", create));
     assert_eq!(ids(left), ["column:public.x.a", "function:public.f"]);
 }
+
+#[test]
+fn a_name_still_in_use_is_put_aside() {
+    // The new name is free, and short enough.
+    let long = "z".repeat(63);
+    let (steps, left) = chosen(&format!("CREATE TABLE public.x (a int); CREATE VIEW public.{long} AS SELECT 1 AS a; CREATE SEQUENCE public.{}_old;", &long[..55]), &format!("-- @prior x\nCREATE TABLE public.{long} (a int);\nCREATE SEQUENCE public.{}_old;", &long[..55]));
+    assert_eq!(left, []);
+    assert_eq!(steps, [format!("ALTER VIEW public.{long} RENAME TO {}_old2;", &long[..55]), format!("ALTER TABLE public.x RENAME TO {long};"), format!("DROP VIEW public.{}_old2;", &long[..55])]);
+    // An index goes with its own change, under the name it has by then.
+    for (what, drop) in [("CREATE INDEX z ON public.x (a);", "DROP INDEX public.z_old;"), ("ALTER TABLE public.x ADD CONSTRAINT z UNIQUE (a);", "ALTER TABLE public.z DROP CONSTRAINT z_old;")] {
+        let (steps, left) = chosen(&format!("CREATE TABLE public.x (a int); {what}"), "-- @prior x\nCREATE TABLE public.z (a int);");
+        assert_eq!(left, []);
+        assert_eq!(steps, ["ALTER INDEX public.z RENAME TO z_old;", "ALTER TABLE public.x RENAME TO z;", drop]);
+    }
+    for (from, to, first) in [
+        ("CREATE SEQUENCE public.i; CREATE TABLE public.y (a int DEFAULT nextval('public.i'));", "CREATE TABLE public.y (a int); CREATE INDEX i ON public.y (a);", "ALTER SEQUENCE public.i RENAME TO i_old;"),
+        ("CREATE TYPE public.i AS ENUM ('a'); CREATE TABLE public.y (a int, b public.i);", "CREATE TABLE public.y (a int); CREATE TABLE public.i (a int);", "ALTER TYPE public.i RENAME TO i_old;"),
+        ("CREATE TABLE public.i (a int); CREATE TABLE public.y (a int, b public.i);", "CREATE TABLE public.y (a int); CREATE INDEX i ON public.y (a);", "ALTER TABLE public.i RENAME TO i_old;"),
+        ("CREATE TABLE public.x (a int, CONSTRAINT k UNIQUE (a)); CREATE TABLE public.y (a int);", "CREATE TABLE public.y (a int, CONSTRAINT k UNIQUE (a));", "ALTER TABLE public.x DROP CONSTRAINT k;"),
+        ("CREATE TABLE public.x (a int); CREATE INDEX k ON public.x (a); CREATE TABLE public.y (a int);", "CREATE TABLE public.y (a int); CREATE INDEX k ON public.y (a);", "DROP INDEX public.k;"),
+    ] {
+        let v = mig(from, to);
+        assert_eq!(v[0], first, "{v:#?}");
+        assert!(v.last().unwrap().starts_with("DROP "), "{v:#?}");
+    }
+}

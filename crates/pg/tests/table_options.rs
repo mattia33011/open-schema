@@ -372,3 +372,58 @@ fn what_a_function_in_use_reads_is_left_out() {
     pg.psql("one", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
     assert_eq!(changes(&pg, &project, &read_again(&pg, "one").schema).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["column:public.x.a", "view:public.v"]);
 }
+
+/// A name goes from something that is removed to something new, while the first one is still used.
+#[test]
+fn a_name_is_left_before_it_is_taken() {
+    let Some(pg) = Pg::start(None) else { return };
+    let x = |rest: &str| format!("CREATE TABLE public.x (a int, b int); {rest}");
+    let y = "CREATE TABLE public.y (a int, b int);";
+    let cases = [
+        // Indexes and keys of a removed table, and its own name.
+        (x("CREATE TABLE public.y (a int, b int); CREATE INDEX i ON public.x (a); ALTER TABLE public.x ADD CONSTRAINT k UNIQUE (b);"), format!("{y} CREATE INDEX i ON public.y (a); CREATE INDEX x ON public.y (b); ALTER TABLE public.y ADD CONSTRAINT k UNIQUE (b);")),
+        (x("CREATE INDEX i ON public.x (a);"), "CREATE SEQUENCE public.i;".to_string()),
+        // A table whose rows are the type of a column.
+        (x("CREATE TABLE public.y (a int, b int, r public.x);"), format!("{y} CREATE VIEW public.x AS SELECT a FROM public.y;")),
+        // A sequence and a type that a column uses until the end.
+        ("CREATE SEQUENCE public.i; CREATE TABLE public.y (a int DEFAULT nextval('public.i'), b int);".to_string(), format!("{y} CREATE INDEX i ON public.y (a);")),
+        ("CREATE SEQUENCE public.i; CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT nextval('public.i'); END; CREATE TABLE public.y (a int DEFAULT public.f(), b int);".to_string(), format!("{y} CREATE TABLE public.i (a int);")),
+        ("CREATE TYPE public.i AS ENUM ('a'); CREATE TABLE public.y (a int, b int, c public.i, d public.i);".to_string(), "CREATE TABLE public.y (a int, b int, c text); CREATE TABLE public.i (a int);".to_string()),
+    ];
+    for (i, (from, to)) in cases.iter().enumerate() {
+        let name = format!("one{i}");
+        let (a, b) = (read(&pg, &name, from).schema, read(&pg, &format!("two{i}"), to).schema);
+        run(&pg, &name, &a, &b);
+    }
+}
+
+/// A renamed table takes the name of something that is removed.
+#[test]
+fn a_renamed_table_takes_a_name_in_use() {
+    let Some(pg) = Pg::start(None) else { return };
+    let x = "CREATE TABLE public.x (a int);";
+    for (i, other) in [
+        "CREATE VIEW public.z AS SELECT a FROM public.x; CREATE FUNCTION public.t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER g INSTEAD OF INSERT ON public.z FOR EACH ROW EXECUTE FUNCTION public.t();",
+        "CREATE MATERIALIZED VIEW public.z AS SELECT 1 AS a;",
+        "CREATE SEQUENCE public.z;",
+        "CREATE TYPE public.z AS ENUM ('a');",
+        "CREATE UNLOGGED TABLE public.z (b text);",
+        "CREATE INDEX z ON public.x (a);",
+        "ALTER TABLE public.x ADD CONSTRAINT z PRIMARY KEY (a);",
+        "CREATE TABLE public.w (b text); CREATE INDEX z ON public.w (b);",
+    ].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let db = read(&pg, &name, &format!("{x} INSERT INTO public.x VALUES (7); {other}")).schema;
+        let project = sch("-- @prior x\nCREATE TABLE public.z (a int);");
+        let ds = pg.datasource("t", &name);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let cmp = compare(&project, &db, None, &o).unwrap();
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
+        assert_eq!(plan.excluded, []);
+        pg.psql(&name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{other}: {e}"));
+        assert_eq!(pg.value(&name, "SELECT a FROM public.z"), "7");
+        let left = changes(&pg, &project, &read_again(&pg, &name).schema);
+        assert_eq!(left, [], "{other}");
+    }
+}
