@@ -380,6 +380,18 @@ fn a_view_dropped_for_a_column_type_is_run_again_with_its_privileges_and_comment
     assert!(get(&out, "R__90_s.v.sql").contains("-- open-schema: again 202601020304"));
 }
 
+/// The file of a view or a function has its comment: a comment that changes runs it again.
+#[test]
+fn a_comment_that_changes_is_in_the_file_of_its_object() {
+    let schema = |c: &str| format!("CREATE VIEW s.v AS SELECT 1 AS a;\nCOMMENT ON VIEW s.v IS '{c}';\nCREATE OR REPLACE FUNCTION s.f() RETURNS int LANGUAGE sql AS 'SELECT 1';\nCOMMENT ON FUNCTION s.f() IS '{c}';");
+    let out = inc(&schema("new"), &schema("old"), true).unwrap();
+    for file in ["R__10_s.v.sql", "R__00_s.f.sql"] {
+        let r = get(&out, file);
+        assert!(r.contains("IS 'new';") && r.find("CREATE").unwrap() < r.find("COMMENT ON").unwrap(), "{r}");
+    }
+    assert!(out.iter().filter(|f| f.name.starts_with('V')).all(|f| !f.sql.contains("COMMENT")), "{out:?}");
+}
+
 #[test]
 fn the_privileges_of_a_new_view_come_after_it() {
     let t = "CREATE TABLE s.t (id int);";

@@ -24,7 +24,7 @@ data_type: string, not_null: boolean, default: string | null, identity: Identity
  */
 generated: Generated | null, collation: string | null, comment: string | null, 
 /**
- * What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). Always empty for PostgreSQL.
+ * What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). For PostgreSQL only `NOT NULL NOT VALID`.
  */
 native_options?: Array<string>, annotations: Array<Annotation>, };
 
@@ -32,7 +32,7 @@ export type ConstraintKind = { "PrimaryKey": { columns: Array<string>, } } | { "
 
 export type Constraint = { name: string, kind: ConstraintKind, 
 /**
- * What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). Always empty for PostgreSQL.
+ * What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). For PostgreSQL only `NOT VALID` of a check.
  */
 native_options?: Array<string>, annotations: Array<Annotation>, };
 
