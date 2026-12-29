@@ -200,15 +200,6 @@ fn repeatables(lang: &dyn Language, schema: &Schema, from: &str, pick: &dyn Fn(&
     (files.into_iter().map(|(name, sql)| File { name, sql }).collect(), found)
 }
 
-/// Adds a statement that needs the view `name` to the file that creates it.
-fn add_to_view(lang: &dyn Language, files: &mut [File], schema: &Schema, from: &str, name: &str, statement: &str) {
-    let view = |o: &Opaque| o.kind == "view" && o.name.as_ref().is_some_and(|q| object_name(q) == name);
-    let its = repeatables(lang, schema, from, &view).0;
-    for f in files.iter_mut().filter(|f| its.iter().any(|v| v.name == f.name)) {
-        f.sql.push_str(&format!("\n{statement}\n"));
-    }
-}
-
 fn is_early(o: &Opaque, early: &BTreeSet<String>) -> bool {
     o.kind == "function" && o.name.as_ref().is_some_and(|q| early.contains(&q.name.to_lowercase()))
 }
@@ -237,19 +228,11 @@ pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Result<Vec<File>, Stri
     let early = functions_used_by_tables(schema);
     let pick = picker(schema, &early);
     let mut rest = schema.clone();
-    // The comment of a view needs it: it goes in its file.
-    let views: BTreeSet<&QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
-    let of_view = |o: &Opaque| if o.name.is_none() { lang.commented_view(o) } else { None }.filter(|q| views.contains(q));
-    rest.opaque.retain(|o| of_view(o).is_none() && (o.name.is_none() || !pick(o)));
+    rest.opaque.retain(|o| o.name.is_none() || !pick(o));
     let script: Vec<String> = lang.full_script(&rest).into_iter().map(|s| lang.local_setting(&s).map(String::from).unwrap_or(s)).collect();
     let sql = format!("{}\n{}\n", header(from), script.join("\n\n"));
     let mut out = vec![File { name: file_name(ts, "baseline"), sql }];
     out.extend(repeatables(lang, schema, from, &pick).0);
-    for o in &schema.opaque {
-        if let Some(q) = of_view(o) {
-            add_to_view(lang, &mut out, schema, from, &object_name(&q), &terminate(&o.sql));
-        }
-    }
     Ok(out)
 }
 
@@ -268,7 +251,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let cmp = compare(current, old, None, &co).map_err(|e| vec![e])?;
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
-    let po = PlanOptions { concurrently: true, ..PlanOptions::default() };
+    let po = PlanOptions { concurrently: true, whole_objects: true, ..PlanOptions::default() };
     // The files may run on any version.
     let p = plan(current, old, &cmp, &ids, &po, &co, None).map_err(|e| vec![e])?;
     // A guessed rename (same shape under a new name) is not applied: the Project must declare it.
@@ -285,10 +268,8 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     }
     let early = functions_used_by_tables(current);
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
-    // Views the versioned file drops, and the comment that goes in the file of a view after it: the
-    // Project keeps it apart from the view.
+    // Views the versioned file drops.
     let mut dropped: BTreeSet<String> = BTreeSet::new();
-    let mut again: Vec<(String, String)> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || lang.local_setting(&s.sql).is_none()) {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
@@ -301,11 +282,6 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 continue;
             }
             sql = lang.if_view_exists(view, &sql);
-        }
-        let created = dropped.contains(name) || changed.contains(&("view".to_string(), name.to_string()));
-        if created && lang.is_view_comment(&sql) {
-            again.push((name.to_string(), sql));
-            continue;
         }
         if REPEATABLE.contains(&kind) {
             if sql.starts_with("DROP ") {
@@ -370,9 +346,6 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             f.sql.push_str(&format!("\n-- open-schema: again {ts}\n"));
         }
         out.push(f);
-    }
-    for (name, statement) in &again {
-        add_to_view(lang, &mut out, current, from, name, statement);
     }
     Ok(out)
 }

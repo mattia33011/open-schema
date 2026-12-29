@@ -24,6 +24,8 @@ pub struct Catalog {
     pub relations: Vec<Relation>,
     /// `pg_get_functiondef` of functions and procedures.
     pub functions: Vec<(QName, String)>,
+    /// `(object, COMMENT ON)` of the functions and the types.
+    pub comments: Vec<(QName, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -437,6 +439,9 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
     for (name, def) in &cat.functions {
         add(&name.to_string(), format!("{};", def.trim().trim_end_matches(';').trim_end()));
     }
+    for (name, sql) in &cat.comments {
+        add(&name.to_string(), sql.clone());
+    }
     out
 }
 
@@ -492,8 +497,6 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
         of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND {}", commented("c", "pg_class"))),
         of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &commented("x", "pg_constraint")),
         of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &commented("x", "pg_trigger")),
-        of_schema("COMMENT ON FUNCTION", "pg_proc", "pronamespace", &commented("x", "pg_proc")),
-        of_schema("COMMENT ON TYPE", "pg_type", "typnamespace", &commented("x", "pg_type")),
     ];
     if grants {
         all.extend([
@@ -751,6 +754,19 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             Some(def) if included(ds, &name) => cat.functions.push((name, def)),
             None if included(ds, &name) => warnings.push(open_schema_core::tr!("Funzione {name}: aggregati e funzioni window non sono letti", "Function {name}: aggregates and window functions are not read")),
             _ => {}
+        }
+    }
+    let comments = format!(
+        "SELECT n.nspname::text, p.proname::text, format('COMMENT ON %s %I.%I(%s) IS %L;', CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), obj_description(p.oid, 'pg_proc')) \
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND p.prokind IN ('f', 'p') AND obj_description(p.oid, 'pg_proc') IS NOT NULL AND {} \
+         UNION ALL SELECT n.nspname::text, t.typname::text, format('COMMENT ON TYPE %I.%I IS %L;', n.nspname, t.typname, obj_description(t.oid, 'pg_type')) \
+         FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {ns} AND obj_description(t.oid, 'pg_type') IS NOT NULL AND {} ORDER BY 1, 2, 3",
+        not_ext("pg_proc", "p.oid"),
+        not_ext("pg_type", "t.oid")
+    );
+    for r in rows(tx, &comments).await? {
+        if included(ds, &qn(&r, 0)) {
+            cat.comments.push((qn(&r, 0), r.get(2)));
         }
     }
     Ok(cat)

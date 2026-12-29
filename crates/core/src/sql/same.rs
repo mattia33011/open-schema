@@ -287,7 +287,7 @@ pub(crate) fn normalize_stmt(sql: &str) -> String {
 
 /// The same, where the domains say what a cast adds.
 pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
-    if let Some(key) = super::alike::object(sql, domains) {
+    if let Some(key) = super::comments::key(sql).or_else(|| super::alike::object(sql, domains)) {
         return key;
     }
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).

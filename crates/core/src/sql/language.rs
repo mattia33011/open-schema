@@ -172,9 +172,6 @@ pub trait Language: Sync {
     fn about_table(&self, sql: &str) -> Option<QName>;
     /// An index with the place of its data, as the definition without it and that place.
     fn index_place(&self, definition: &str) -> Option<(String, String)>;
-    /// The view that a statement kept as text comments.
-    fn commented_view(&self, o: &Opaque) -> Option<QName>;
-    fn is_view_comment(&self, sql: &str) -> bool;
     /// What drops the object made by these statements, and whether each loses data.
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>>;
     /// The `DROP` of a view, function or trigger, fine also where the object is not there.

@@ -145,7 +145,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             migrate::run(&root, &m, env, out)
         }),
         Some(cmd @ ("sync" | "diff" | "plan" | "apply")) => project().map_err(|e| (3, e)).and_then(|root| {
-            let options = open_schema_core::plan::PlanOptions { concurrently: a.concurrently, not_valid: a.not_valid, single_transaction: true };
+            let options = open_schema_core::plan::PlanOptions { concurrently: a.concurrently, not_valid: a.not_valid, single_transaction: true, whole_objects: false };
             let d = db::DbArgs { env: a.env.as_deref(), json: a.json, confirm: a.confirm.as_deref(), allow_destructive: a.allow_destructive, options };
             db::run(cmd, &root, &d, env, out)
         }),

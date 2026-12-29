@@ -21,6 +21,15 @@ pub fn qname(rv: &protobuf::RangeVar) -> QName {
 }
 
 /// Canonical text of an expression node, via `SELECT <expr>`.
+/// `public` when no schema is stated.
+pub(super) fn qname_of(names: &[String]) -> Option<QName> {
+    match names {
+        [name] => Some(QName::new("public", name)),
+        [schema, name] => Some(QName::new(schema, name)),
+        _ => None,
+    }
+}
+
 pub fn deparse_expr(node: &Node) -> Result<String, String> {
     let target = Node {
         node: Some(NodeEnum::ResTarget(Box::new(ResTarget { val: Some(Box::new(node.clone())), ..Default::default() }))),

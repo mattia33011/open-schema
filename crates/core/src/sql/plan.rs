@@ -20,11 +20,11 @@ use crate::model::*;
 use crate::plan::{Impact, PlanOptions, Renames, Step};
 use crate::project::layout::stmt_rank;
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
-use pg_query::protobuf::{Node, ObjectType};
+use pg_query::protobuf::Node;
 use pg_query::NodeEnum;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn st(sql: String, item: &ItemKey) -> Step {
+pub(super) fn st(sql: String, item: &ItemKey) -> Step {
     Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, transactional: true, impact: None }
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option
 
 /// Only `CREATE OR REPLACE FUNCTION` statements: they replace in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
-    kind == "function" && stmts.iter().all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+    kind == "function" && stmts.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
 }
 
 /// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
@@ -938,20 +938,6 @@ fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaqu
     }
 }
 
-/// The view of a `COMMENT ON [MATERIALIZED] VIEW`: such a statement is kept without a name.
-pub(crate) fn commented_view(o: &Opaque) -> Option<QName> {
-    let NodeEnum::CommentStmt(c) = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
-    if !matches!(ObjectType::try_from(c.objtype), Ok(ObjectType::ObjectView | ObjectType::ObjectMatview)) {
-        return None;
-    }
-    let NodeEnum::List(l) = c.object?.node? else { return None };
-    match l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?.as_slice() {
-        [name] => Some(QName::new("public", *name)),
-        [schema, name] => Some(QName::new(*schema, *name)),
-        _ => None,
-    }
-}
-
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
 /// to the database's. `renames` are done first, so data stays. `version`: see [`super::Language::migrate`].
 pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
@@ -1425,16 +1411,6 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let late = kind == "function" && is_atomic(stmts) && stmts.iter().any(|o| !relations(&o.sql).is_empty()) && !called_by_tables(to, q);
         let into = if EARLY.contains(&kind.as_str()) && !late { &mut ph.early_objects } else { &mut ph.late_objects };
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
-    }
-
-    for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        let new = |q: &QName| {
-            let k = ("view".to_string(), q.clone());
-            gb.contains_key(&k) && !ga.contains_key(&k)
-        };
-        if let Some(q) = commented_view(o).filter(|q| again.contains(q) || new(q)) {
-            ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
-        }
     }
 
     // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.

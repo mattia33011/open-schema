@@ -2,7 +2,7 @@
 
 use super::language::{Domains, Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
+use super::{comments, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
@@ -205,11 +205,14 @@ impl Language for Postgres {
         rewrite::rename_tables_in(sql, renamed)
     }
     fn full_script(&self, schema: &Schema) -> Vec<String> {
-        script::full_script(schema)
+        let (schema, comments) = comments::last(schema);
+        let mut script = script::full_script(&schema);
+        script.extend(comments);
+        script
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = plan::migrate(from, to, renames, o, version, roles);
+        let (steps, excluded) = comments::after(from, to, o, |from, to| plan::migrate(from, to, renames, o, version, roles));
         Plan { steps, excluded }
     }
 
@@ -223,14 +226,6 @@ impl Language for Postgres {
 
     fn index_place(&self, definition: &str) -> Option<(String, String)> {
         facts::index_place(definition)
-    }
-
-    fn commented_view(&self, o: &Opaque) -> Option<QName> {
-        plan::commented_view(o)
-    }
-
-    fn is_view_comment(&self, sql: &str) -> bool {
-        sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")
     }
 
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {

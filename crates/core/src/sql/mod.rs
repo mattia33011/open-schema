@@ -2,6 +2,7 @@
 
 mod alike;
 pub mod assemble;
+mod comments;
 pub(crate) mod facts;
 mod flyway;
 mod grant;

@@ -277,7 +277,7 @@ fn constraints_indexes_and_foreign_keys() {
 
 #[test]
 fn not_valid_and_concurrently_options() {
-    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true };
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false };
     let a = "CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);";
     let b = "CREATE TABLE s.t (a int, CONSTRAINT ck CHECK (a > 1), CONSTRAINT u UNIQUE (a));\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (a);\nCREATE INDEX i ON s.t (a);\nCREATE UNIQUE INDEX j ON s.t (a);\nCREATE INDEX k ON s.t (a) WHERE a > 0;\nCREATE TABLE s.n (id int, CONSTRAINT c CHECK (id > 0));\nCREATE INDEX n_i ON s.n (id);";
     let (steps, _) = mig_full(a, b, &Renames::default(), &o);
@@ -832,7 +832,7 @@ fn hostile_schema(variant: u8) -> String {
 fn hostile_names_are_always_quoted() {
     let roles = |r: &str| format!("map_{r}");
     let (a, b) = (hostile_schema(0), hostile_schema(1));
-    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true };
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false };
     for (from, to) in [("", a.as_str()), (a.as_str(), ""), (a.as_str(), b.as_str()), (b.as_str(), a.as_str())] {
         let (steps, _) = migrate(&sch(from), &sch(to), &Renames::default(), &o, &roles);
         assert!(!steps.is_empty());
@@ -1364,7 +1364,7 @@ fn the_statements_without_a_name_come_with_their_table() {
     }
 }
 
-/// The comment of a view is kept without a name: it comes with a view that is created.
+/// The comment of a view is a part of it. One of a view that is not there stays out.
 #[test]
 fn a_new_view_has_its_comment() {
     let d = ds("");
@@ -1374,7 +1374,35 @@ fn a_new_view_has_its_comment() {
     let cmp = compare(&p, &db, None, &o);
     let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     let v = steps_sql(&plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps);
-    assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
+    assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON MATERIALIZED VIEW s.m IS 'c';", "COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
+    assert!(!v.iter().any(|s| s.contains("DROP")), "{v:#?}");
+}
+
+/// What has a comment is not made again for it.
+#[test]
+fn a_comment_changes_alone() {
+    let d = ds("");
+    let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let made = |project: &str, db: &str| {
+        let (p, db) = (sch(project), sch(db));
+        let cmp = compare(&p, &db, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let made = plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+        assert!(made.excluded.is_empty(), "{:?}", made.excluded);
+        (ids, steps_sql(&made.steps).into_iter().filter(|s| !s.starts_with("SET ")).collect::<Vec<_>>())
+    };
+    let objects = "CREATE TYPE e AS ENUM ('a'); CREATE DOMAIN d AS int; CREATE FUNCTION f(a int) RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'; CREATE VIEW v AS SELECT 1 AS a;";
+    let old = format!("{objects} ALTER TABLE v OWNER TO x; COMMENT ON TYPE e IS 'e'; COMMENT ON TYPE d IS 'd'; COMMENT ON FUNCTION f(integer) IS 'f'; COMMENT ON VIEW v IS 'v';");
+    let new = format!("{objects} COMMENT ON TYPE e IS 'it''s'; COMMENT ON DOMAIN d IS 'd'; COMMENT ON PROCEDURE p IS 'p'; COMMENT ON VIEW v IS NULL;");
+    let (ids, steps) = made(&new, &old);
+    assert_eq!(ids, ["function:public.f", "function:public.p", "type:public.e", "view:public.v"]);
+    assert_eq!(steps, ["COMMENT ON FUNCTION public.f(integer) IS NULL;", "COMMENT ON VIEW public.v IS NULL;", "COMMENT ON PROCEDURE public.p IS 'p';", "COMMENT ON TYPE public.e IS 'it''s';"]);
+    // The same comment, with the arguments written in another way.
+    assert!(made(&format!("{objects} COMMENT ON FUNCTION f IS 'f';"), &format!("{objects} COMMENT ON FUNCTION public.f(int) IS 'f';")).0.is_empty());
+    // A function that has to be dropped gets its comment again.
+    let f = |t: &str| format!("CREATE FUNCTION f() RETURNS {t} LANGUAGE sql AS 'SELECT 1'; COMMENT ON FUNCTION f() IS 'f';");
+    let (_, steps) = made(&f("bigint"), &f("int"));
+    assert!(steps[0].starts_with("DROP FUNCTION") && steps[1].starts_with("CREATE FUNCTION") && steps[2] == "COMMENT ON FUNCTION public.f() IS 'f';", "{steps:?}");
 }
 
 #[test]
