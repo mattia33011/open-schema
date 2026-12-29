@@ -392,3 +392,13 @@ fn privileges_of_a_view_that_does_not_change() {
     assert!(f[0].sql.contains("IF to_regclass('s.\"V x\"') IS NOT NULL THEN\n    REVOKE SELECT ON TABLE s.\"V x\" FROM b;"), "{}", f[0].sql);
     assert!(baseline(&sch(&two), TS, "x").unwrap().iter().any(|f| f.name == "R__80_s.V_x.sql"));
 }
+
+#[test]
+fn a_view_leaves_its_name_to_a_renamed_table() {
+    let f = inc("-- @prior x\nCREATE TABLE s.z (a int);", "CREATE TABLE s.x (a int); CREATE VIEW s.z AS SELECT a FROM s.x;", true).unwrap();
+    assert_eq!(names(&f), ["V202601020304__my_change.sql"]);
+    let v = &f[0].sql;
+    let at = |s: &str| v.find(s).unwrap_or_else(|| panic!("{s} not in {v}"));
+    assert!(at("IF to_regclass('s.z') IS NOT NULL THEN\n    ALTER VIEW s.z RENAME TO z_old;") < at("ALTER TABLE s.x RENAME TO z;"), "{v}");
+    assert!(at("ALTER TABLE s.x RENAME TO z;") < at("DROP VIEW IF EXISTS s.z_old;"), "{v}");
+}
