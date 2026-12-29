@@ -4,6 +4,7 @@ use super::{group_kind, rename_column_in, rename_table_in, rename_table_only, Ba
 use crate::model::*;
 use crate::ops::ModelOp;
 use crate::sql::write::terminate;
+use crate::sql::Language;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -202,6 +203,12 @@ fn keep_part(to: &mut PartValue, from: PartValue, comments: bool) {
     }
 }
 
+/// Whether the statement gives an owner to a sequence of the Project that states none: it stays unmanaged.
+fn unmanaged_role(lang: &dyn Language, project: &Schema, o: &Opaque) -> bool {
+    let mut mine = project.opaque.iter().filter(|x| x.kind == "sequence" && x.kind == o.kind && x.name == o.name).peekable();
+    mine.peek().is_some() && lang.read_role(o).is_some() && !mine.any(|x| lang.read_role(x).is_some())
+}
+
 /// The operations that import the chosen database items into the Project, for one undoable
 /// `Session::apply`. `project` is the Project as loaded (annotations kept); `db` the prepared
 /// database side the comparison used.
@@ -252,7 +259,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
         match &ch.key.part {
             Part::Grants | Part::Object { .. } => {
                 let sql = match get_part(db, &ch.key) {
-                    Some(PartValue::Opaque(v)) => v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n"),
+                    Some(PartValue::Opaque(v)) => v.iter().filter(|o| !unmanaged_role(lang, project, o)).map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n"),
                     _ => String::new(),
                 };
                 let kind = object_kind(&ch.key).unwrap_or_default().to_string();

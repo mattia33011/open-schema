@@ -1019,6 +1019,82 @@ fn a_column_a_policy_uses_is_left_out() {
     assert!(e.iter().any(|m| m.contains("column:public.x.a") && m.contains("policy own")), "{e:?}");
 }
 
+/// Comments of views, functions and types are read, compared and applied without making their object again.
+#[test]
+fn comments_of_views_functions_and_types_apply() {
+    let objects = "CREATE TYPE public.e AS ENUM ('a'); CREATE DOMAIN public.d AS int; CREATE TABLE public.t (a public.e, b public.d);
+        CREATE FUNCTION public.f(a int, OUT b text) LANGUAGE sql AS 'SELECT ''x''::text'; CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE PROCEDURE public.p(a numeric(10,2)) LANGUAGE sql AS 'SELECT 1'; CREATE VIEW public.v AS SELECT a FROM public.t; CREATE MATERIALIZED VIEW public.m AS SELECT 1 AS a;";
+    let old = format!("{objects} COMMENT ON TYPE public.e IS 'it''s'; COMMENT ON DOMAIN public.d IS 'd'; COMMENT ON FUNCTION public.f(int) IS 'f1'; COMMENT ON FUNCTION public.f() IS 'f0';
+        COMMENT ON PROCEDURE public.p(numeric) IS E'a\\nb'; COMMENT ON VIEW public.v IS 'v'; COMMENT ON MATERIALIZED VIEW public.m IS 'm';");
+    let new = format!("{objects} COMMENT ON TYPE public.e IS 'new'; COMMENT ON FUNCTION public.f(int) IS 'f2'; COMMENT ON VIEW public.v IS 'w'; COMMENT ON MATERIALIZED VIEW public.m IS 'm';");
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", "CREATE DATABASE c").unwrap();
+        pg.psql("c", &old).unwrap();
+        let ds = pg.datasource("d1", "c");
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let same = compare(&sch(&old), &read(&pg, "c"), None, &o).changes;
+        assert!(same.is_empty(), "{major}: {:#?}", same.iter().map(|c| (&c.project, &c.db)).collect::<Vec<_>>());
+        let (p, d) = (sch(&new), read(&pg, "c"));
+        let cmp = compare(&p, &d, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(ids.len(), 5, "{major}: {ids:?}");
+        let made = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+        assert!(made.excluded.is_empty() && !made.steps.iter().any(|s| s.sql.contains("DROP") || s.sql.contains("CREATE")), "{made:#?}");
+        pg.psql("c", &made.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+        assert!(compare(&p, &read(&pg, "c"), None, &o).changes.is_empty(), "{major}");
+    }
+}
+
+/// The role that owns a sequence is read, compared where the Project states one and applied.
+#[test]
+fn the_role_that_owns_a_sequence_is_read_and_applied() {
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", "CREATE ROLE keeper; CREATE ROLE other;").unwrap();
+        let role = |db: &str| pg.value(db, "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.s'::regclass");
+        let s = |options: &str, to: &str| format!("CREATE SEQUENCE public.s{options}; ALTER TABLE public.s OWNER TO {to};");
+        assert!(apply_twice(&pg, "alone", &s("", "keeper"), "", &s(" INCREMENT BY 5", "other")).is_empty());
+        assert_eq!((role("alone"), role("alone_migrate")), ("other".into(), "other".into()), "{major}");
+        assert!(left(&pg, "alone", &s(" INCREMENT BY 5", "other").replace("ALTER TABLE", "ALTER SEQUENCE")).is_empty());
+        assert_eq!(left(&pg, "alone", &s(" INCREMENT BY 5", "keeper")), ["sequence:public.s"]);
+        // The Project that does not state it.
+        assert!(left(&pg, "alone", "CREATE SEQUENCE public.s INCREMENT BY 5;").is_empty());
+        apply_all(&pg, "alone", "CREATE SEQUENCE public.s INCREMENT BY 7;");
+        assert_eq!(role("alone"), "other");
+
+        // PostgreSQL wants one owner for a table and the sequence of its column.
+        let table = |to: &str| format!("CREATE TABLE public.t (id int); ALTER TABLE public.t OWNER TO {to};");
+        let inside = |to: &str| format!("{} {}", table(to), s(" OWNED BY public.t.id", to));
+        let apart = format!("{} {} ALTER SEQUENCE public.s OWNED BY public.t.id;", table("keeper"), s("", "keeper"));
+        for (name, old, new) in [("new", String::new(), inside("keeper")), ("new_apart", String::new(), apart.clone()), ("moved", apart.clone(), inside("other"))] {
+            assert!(apply_twice(&pg, name, &old, "", &new).is_empty(), "{name}");
+            assert!(left(&pg, name, &new).is_empty(), "{name}");
+        }
+        assert_eq!((role("new"), role("new_apart"), role("moved")), ("keeper".into(), "keeper".into(), "other".into()));
+        // The whole script, also of what is read from a database.
+        for (db, schema) in [("script_inside", sch(&inside("keeper"))), ("script_apart", sch(&apart)), ("script_read", read(&pg, "new"))] {
+            pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
+            pg.psql(db, &format!("BEGIN;\n{}\nCOMMIT;", full_script(&schema).unwrap().join("\n"))).unwrap_or_else(|e| panic!("{db}: {e}"));
+            assert!(left(&pg, db, &inside("keeper")).is_empty(), "{db}");
+        }
+    }
+}
+
+/// `pg_dump` states the owner of every sequence.
+#[test]
+fn the_sequences_of_pagila_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = open_schema_core::project::Project::open(format!("{}/../../fixtures/pagila", env!("CARGO_MANIFEST_DIR"))).unwrap().schema;
+    pg.psql("postgres", "CREATE DATABASE pagila").unwrap();
+    pg.psql("pagila", &full_script(&project).unwrap().join("\n")).unwrap();
+    let ds = pg.datasource("d1", "pagila");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let different: Vec<String> = compare(&project, &read(&pg, "pagila"), None, &o).changes.into_iter().map(|c| c.id).filter(|i| i.starts_with("sequence:")).collect();
+    assert_eq!(different, Vec::<String>::new());
+}
+
 /// A function keeps its privileges, its owner and what uses it when only its body changes.
 #[test]
 fn a_function_with_another_body_keeps_its_privileges() {
