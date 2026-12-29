@@ -1,6 +1,7 @@
 //! Two ways of writing the same thing: Postgres gives back a default with its type (`'a'::text`) and
 //! a sequence with every option, the Project may leave them out.
 
+use super::constants::{canonical, number};
 use super::language::{Domains, Sequence};
 use super::plan::{created, signature_type, text_of};
 use crate::model::*;
@@ -27,7 +28,7 @@ pub(super) fn type_of(data_type: &str) -> Option<TypeName> {
 pub(crate) fn default_text(c: &Column) -> Option<String> {
     let d = c.default.as_ref()?;
     if !d.contains('\'') && !d.to_uppercase().starts_with("NULL") {
-        return Some(d.clone());
+        return Some(number(d).unwrap_or_else(|| d.clone()));
     }
     constant(d, &c.data_type).unwrap_or_else(|| Some(d.clone()))
 }
@@ -57,16 +58,14 @@ fn constant(default: &str, data_type: &str) -> Option<Option<String>> {
         _ => return None,
     };
     let exact = |t: &str| matches!(t, "int2" | "int4" | "int8" | "numeric");
-    if exact(&cast) && exact(&column) && is_number(&s.sval) {
-        return Some(Some(s.sval));
+    // The same with and without quotes.
+    if exact(&cast)
+        && (exact(&column) || matches!(column.as_str(), "float4" | "float8"))
+        && let Some(n) = number(&s.sval)
+    {
+        return Some(Some(n));
     }
-    (cast == column).then(|| Some(literal(&s.sval)))
-}
-
-/// `-1`, `2.50`: as Postgres prints it, so that it reads the same with and without quotes.
-fn is_number(s: &str) -> bool {
-    let (whole, decimals) = s.strip_prefix('-').unwrap_or(s).split_once('.').unwrap_or((s.strip_prefix('-').unwrap_or(s), "0"));
-    [whole, decimals].iter().all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+    (cast == column).then(|| Some(literal(&canonical(&s.sval, &column).unwrap_or(s.sval))))
 }
 
 /// The column of an `OWNED BY`, with its schema; `Some(None)` for `NONE`.
@@ -104,6 +103,18 @@ pub(crate) fn owner_apart(o: &Opaque) -> Option<(String, String)> {
     let Some(NodeEnum::DefElem(d)) = s.options.remove(at).node else { return None };
     let owner = owning_column(&d)??;
     Some((parsed.deparse(pg_query::DeparseOptions::default()).ok()?, format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(q))))
+}
+
+/// The role an `OWNER TO` gives an object kept as text to.
+pub(crate) fn role_of(o: &Opaque) -> Option<String> {
+    let text = normalize_stmt(&o.sql);
+    text.strip_prefix("ALTER ")?.split_once(" OWNER TO ").map(|(_, role)| role.trim_end_matches(';').to_string())
+}
+
+/// The statements of a sequence without the one that gives it to a role, and that one.
+pub(crate) fn role_apart<'a>(stmts: &[&'a Opaque]) -> (Vec<&'a Opaque>, Option<&'a Opaque>) {
+    let (role, rest): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| role_of(o).is_some());
+    (rest, role.last().copied())
 }
 
 /// `owner`: the column an `ALTER SEQUENCE … OWNED BY` gives it to, for a `CREATE` that does not say.
@@ -279,6 +290,18 @@ fn view(v: &mut ViewStmt) {
     }
 }
 
+/// `ATTACH PARTITION` says the same with `ONLY`, and `public` is implied.
+fn attach(a: &mut pg_query::protobuf::AlterTableStmt) {
+    let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_mut_slice() else { return };
+    let Some(NodeEnum::PartitionCmd(p)) = c.def.as_mut().and_then(|d| d.node.as_mut()) else { return };
+    for r in a.relation.iter_mut().chain(&mut p.name) {
+        r.inh = true;
+        if r.schemaname.is_empty() {
+            r.schemaname = "public".into();
+        }
+    }
+}
+
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
@@ -287,7 +310,7 @@ pub(crate) fn normalize_stmt(sql: &str) -> String {
 
 /// The same, where the domains say what a cast adds.
 pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
-    if let Some(key) = super::alike::object(sql, domains) {
+    if let Some(key) = super::comments::key(sql).or_else(|| super::alike::object(sql, domains)) {
         return key;
     }
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
@@ -305,11 +328,14 @@ pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
                         }
                     }
                 }
+                Some(NodeEnum::AlterTableStmt(a)) => attach(a),
                 _ => {}
             }
         }
         r.deparse(pg_query::DeparseOptions::default())
     };
+    let constants = pg_query::parse(sql, 0).ok().and_then(|r| super::alike::with_constants(sql, &r.protobuf));
+    let sql = constants.as_deref().unwrap_or(sql);
     let parsed = pg_query::parse(sql, 0).and_then(|r| match unqualified(sql, &r.protobuf) {
         Some(bare) => pg_query::parse(&bare, 0),
         None => Ok(r),

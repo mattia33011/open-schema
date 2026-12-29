@@ -2,10 +2,10 @@
 
 use super::language::{Domains, Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
+use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
 use crate::model::*;
-use crate::plan::{Plan, PlanOptions, Renames};
+use crate::plan::{Plan, PlanOptions, Renames, Step};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -123,6 +123,10 @@ impl Language for Postgres {
         super::calls::signature(sql, &Domains::new())
     }
 
+    fn settle(&self, s: &mut Schema) {
+        partitions::whole_indexes(s);
+    }
+
     fn domains(&self, s: &Schema) -> Domains {
         alike::domains(s)
     }
@@ -153,6 +157,10 @@ impl Language for Postgres {
 
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {
         same::sequence(stmts, owner)
+    }
+
+    fn read_role(&self, o: &Opaque) -> Option<String> {
+        same::role_of(o)
     }
 
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)> {
@@ -209,12 +217,22 @@ impl Language for Postgres {
         rewrite::rename_tables_in(sql, renamed)
     }
     fn full_script(&self, schema: &Schema) -> Vec<String> {
-        script::full_script(schema)
+        let (mut schema, comments) = comments::last(schema);
+        partitions::whole_indexes(&mut schema);
+        let mut script = script::full_script(&schema);
+        script.extend(comments);
+        script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = plan::migrate(from, to, renames, o, version, roles);
-        Plan { steps, excluded }
+        let (steps, excluded) = comments::after(from, to, o, |from, to| plan::migrate(from, to, renames, o, version, roles));
+        // Not known: the statements are only those that every version has.
+        let old = version.and_then(|v| v.split('.').next()?.parse::<u32>().ok()).is_none_or(|v| v < 16);
+        let apart = |s: Step| match write::storage_apart(&s.sql).filter(|_| old) {
+            Some((create, later)) => std::iter::once(create).chain(later).map(|sql| Step { sql, ..s.clone() }).collect(),
+            None => vec![s],
+        };
+        Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded }
     }
 
     fn view_deps(&self, sql: &str) -> BTreeSet<String> {
@@ -227,14 +245,6 @@ impl Language for Postgres {
 
     fn index_place(&self, definition: &str) -> Option<(String, String)> {
         facts::index_place(definition)
-    }
-
-    fn commented_view(&self, o: &Opaque) -> Option<QName> {
-        plan::commented_view(o)
-    }
-
-    fn is_view_comment(&self, sql: &str) -> bool {
-        sql.starts_with("COMMENT ON VIEW ") || sql.starts_with("COMMENT ON MATERIALIZED VIEW ")
     }
 
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {

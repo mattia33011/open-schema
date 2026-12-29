@@ -198,7 +198,7 @@ mod tests {
         let (mut schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
         schema.function_rights.insert("a.f(int4)".into(), open_schema_core::model::FunctionRights { owner: "o".into(), granted: vec![(None, false), (Some("r".into()), true)], revoked: vec![Some("s".into())] });
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
-        let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()] }];
+        let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()], attached: None }];
         same(ReadSchema { schema, plain, warnings: vec!["w".into()] });
         #[cfg(debug_assertions)] // Other dialects are read only in development builds.
         same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, plain: vec![], warnings: vec![] });

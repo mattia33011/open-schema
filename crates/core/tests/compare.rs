@@ -1260,7 +1260,7 @@ fn a_table_with_options_follows_the_project() {
     use open_schema_core::compare::{follow_project, PlainTable};
     let normal = "CREATE TABLE s.t (id int);\nCOMMENT ON TABLE s.t IS 'c';";
     let text = "CREATE TABLE s.t (id int) WITH (fillfactor=50);\nCOMMENT ON TABLE s.t IS 'c';";
-    let plain = [PlainTable { table: sch(normal).tables.into_values().next().unwrap(), options: vec!["fillfactor=50".into()] }];
+    let plain = [PlainTable { table: sch(normal).tables.into_values().next().unwrap(), options: vec!["fillfactor=50".into()], attached: None }];
     let follow = |p: &str, base: Option<&Baseline>| {
         let mut db = sch(text);
         let w = follow_project(&sch(p), base, &mut db, &plain);
@@ -1301,8 +1301,9 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         // Names that PostgreSQL gives, of a table or a column that had another name.
         ("CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME old_a_seq));", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY NOT NULL);"),
         ("CREATE UNLOGGED TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME old_a_seq1));", "CREATE UNLOGGED TABLE s.t (a int GENERATED ALWAYS AS IDENTITY NOT NULL);"),
+        ("CREATE DOMAIN public.d AS varchar; ALTER DOMAIN d ADD CHECK (lower(VALUE) <> 'a') NOT VALID;", "CREATE DOMAIN public.d AS character varying; ALTER DOMAIN public.d ADD CONSTRAINT d_check CHECK ((lower((VALUE)::text) <> 'a'::text)) NOT VALID;"),
         // What an `ALTER TABLE` says apart.
-        ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD CONSTRAINT v NOT NULL a NOT VALID;\nALTER TABLE s.t ADD CONSTRAINT c CHECK (b > 0) NOT VALID;", "CREATE UNLOGGED TABLE s.t (a int, b int, CONSTRAINT c CHECK (b > 0) NOT VALID);\nALTER TABLE s.t ADD CONSTRAINT w NOT NULL a NOT VALID;"),
+        ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD CONSTRAINT v NOT NULL a NOT VALID;\nALTER TABLE s.t ADD CONSTRAINT c CHECK (b > 0);", "CREATE UNLOGGED TABLE s.t (a int, b int, CONSTRAINT c CHECK (b > 0) NOT VALID);\nALTER TABLE s.t ADD CONSTRAINT w NOT NULL a NOT VALID;"),
         ("CREATE TABLE s.t (d int) INHERITS (s.p);\nALTER TABLE s.t ALTER b SET DEFAULT 1;\nALTER TABLE s.t ALTER a SET NOT NULL;\nALTER TABLE s.t ALTER a DROP DEFAULT;", "CREATE TABLE s.t (d int) INHERITS (s.p);\nALTER TABLE s.t ALTER a SET DEFAULT NULL;\nALTER TABLE s.t ALTER a SET NOT NULL;\nALTER TABLE s.t ALTER b SET DEFAULT 1;"),
         ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD PRIMARY KEY (a), ADD CHECK (b > 0);\nALTER TABLE s.t ADD UNIQUE (b);", "CREATE UNLOGGED TABLE s.t (a int NOT NULL, b int, CONSTRAINT t_b_check CHECK ((b > 0)), CONSTRAINT t_b_key UNIQUE (b), CONSTRAINT t_pkey PRIMARY KEY (a));"),
         ("CREATE UNLOGGED TABLE s.t (a int, b text) WITH (fillfactor=40);\nALTER TABLE s.t SET (fillfactor=50);\nALTER TABLE s.t ALTER b SET STORAGE EXTERNAL;\nALTER TABLE s.t ALTER b SET COMPRESSION lz4;\nALTER TABLE s.t SET TABLESPACE x;\nALTER TABLE s.t SET ACCESS METHOD y;\nALTER TABLE s.t INHERIT s.p;\nALTER TABLE s.t ALTER a ADD GENERATED ALWAYS AS IDENTITY (START 5);\nALTER TABLE s.t SET LOGGED;", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (START 5) NOT NULL, b text STORAGE external COMPRESSION lz4) INHERITS (s.p) USING y WITH (fillfactor='50') TABLESPACE x;"),
@@ -1481,6 +1482,80 @@ fn the_tablespace_of_an_index_follows_the_project() {
     assert_eq!(follow("CREATE TABLE s.t (a int);", Some(&b)).1.len(), 1);
 }
 
+/// Only an index that every partition has attached is whole; and only where the partitions are made as such.
+#[test]
+fn an_index_on_only_its_table_becomes_whole_with_its_partitions() {
+    let d = ds("");
+    let o = opts(&d);
+    let tables = "CREATE TABLE s.p (a int) PARTITION BY RANGE (a);\nCREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2);\n";
+    let whole = format!("{tables}CREATE INDEX i ON s.p (a);");
+    let pieces = format!("{tables}CREATE INDEX i ON ONLY s.p (a);\nCREATE INDEX i1 ON s.p1 (a);\nALTER INDEX s.i ATTACH PARTITION s.i1;");
+    assert!(run(&pieces, &whole, None, &o).changes.is_empty());
+    let more = format!("CREATE TABLE s.p2 PARTITION OF s.p DEFAULT;\n{pieces}");
+    assert_eq!(ids(&run(&more, &format!("CREATE TABLE s.p2 PARTITION OF s.p DEFAULT;\n{whole}"), None, &o)), ["table-text:s.p", "table-text:s.p1"]);
+    let attached = format!("{pieces}\nCREATE TABLE s.p2 (a int);\nALTER TABLE s.p ATTACH PARTITION s.p2 DEFAULT;");
+    assert!(ids(&run(&attached, &whole, None, &o)).contains(&"table-text:s.p"));
+    let script = open_schema_core::ddl::full_script(&sch(&pieces)).unwrap().join("\n");
+    assert!(!script.contains("ONLY") && !script.contains("ALTER INDEX") && script.contains("CREATE INDEX i ON s.p"), "{script}");
+}
+
+#[test]
+fn an_attached_partition_follows_the_project() {
+    use open_schema_core::compare::{follow_project, Attached, PlainTable};
+    let d = ds("");
+    let o = opts(&d);
+    let text = "CREATE TABLE s.p (a int PRIMARY KEY, b int) PARTITION BY RANGE (a);\nCREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2);";
+    let full = "CREATE TABLE s.p1 (a int GENERATED ALWAYS AS IDENTITY, b int REFERENCES s.r (a), CONSTRAINT p1_pkey PRIMARY KEY (a));\nCREATE INDEX x ON s.p1 (b);";
+    let attached = Some(Attached { statement: "ALTER TABLE ONLY s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2)".into(), from_parent: vec!["p1_pkey".into(), "p1_b_fkey".into(), "x".into()], instants: false });
+    let plain = [PlainTable { table: sch(full).tables.into_values().next().unwrap(), options: vec![], attached }];
+    let follow = |p: &str, base: Option<&Baseline>| {
+        let mut db = sch(text);
+        assert!(follow_project(&sch(p), base, &mut db, &plain).is_empty());
+        db
+    };
+    let parent = "CREATE TABLE s.p (a int PRIMARY KEY, b int) PARTITION BY RANGE (a);\n";
+    let project = format!("{parent}CREATE TABLE s.p1 (a int, b int);\nALTER TABLE s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2);");
+    assert!(compare(&sch(&project), &follow(&project, None), None, &o).changes.is_empty());
+    // What the Project states stays.
+    let stated = project.replace("(a int, b int);\nALTER", "(a int, b int, CONSTRAINT p1_pkey PRIMARY KEY (a));\nALTER");
+    let db = follow(&stated, None);
+    assert_eq!(db.tables.values().next().unwrap().constraints.len(), 1);
+    assert!(compare(&sch(&stated), &db, None, &o).changes.is_empty());
+    // Not attached, attached elsewhere, or only in the database: a partition kept as text.
+    for p in [project.replace("TO (2)", "TO (3)"), format!("{parent}CREATE TABLE s.p1 (a int, b int);"), parent.to_string()] {
+        assert_eq!(follow(&p, None), sch(text), "{p}");
+    }
+    // Removed from the Project: the table it was.
+    assert_eq!(follow(parent, Some(&base(&project, &project, &o))).tables.len(), 1);
+}
+
+/// Constants are the same when their value is, whatever the server.
+#[test]
+fn constants_compare_by_their_value() {
+    let d = ds("");
+    let o = opts(&d);
+    let table = |t: &str, v: &str| format!("CREATE TABLE s.t (a {t} DEFAULT {v}, CHECK (a <> {v}));");
+    for (t, a, b) in [
+        ("interval", "'30 min'", "'00:30:00'::interval"),
+        ("time", "'9:00'", "'09:00:00'::time without time zone"),
+        ("timestamptz", "'2020-01-05 10:00:00+01'", "'2020-01-05 14:30:00+05:30'::timestamp with time zone"),
+        ("numeric", "1e3", "'1000'::numeric"),
+        ("numeric", "'1e3'", "'1000'::numeric"),
+        ("float8", "1.5e-3", "0.0015"),
+        ("integer", "1e3", "'1000'::numeric"),
+    ] {
+        assert!(run(&table(t, a), &table(t, b), None, &o).changes.is_empty(), "{t} {a} {b}");
+    }
+    for (t, a, b) in [("interval", "'30 min'", "'00:31:00'::interval"), ("date", "'now'", "'2020-01-01'::date"), ("timestamptz", "'2020-01-05 10:00:00'", "'2020-01-05 10:00:00+00'::timestamptz"), ("text", "'1e3'", "'1000'"), ("text", "'1 week'", "'7 days'"), ("numeric", "1e3", "'1000.0'::numeric")] {
+        assert!(!run(&table(t, a), &table(t, b), None, &o).changes.is_empty(), "{t} {a} {b}");
+    }
+    // In a view 1000 is an integer, and 1e3 is not.
+    let view = |v: &str| format!("CREATE VIEW s.v AS SELECT {v} AS a;");
+    for (a, b, same) in [("1e3", "'1000'::numeric", true), ("interval '1 week'", "'7 days'::interval", true), ("1e3", "1000", false), ("'1 week'::text", "'7 days'::text", false)] {
+        assert_eq!(run(&view(a), &view(b), None, &o).changes.is_empty(), same, "{a} {b}");
+    }
+}
+
 #[test]
 fn a_schema_in_use_is_not_a_removed_one() {
     let d = ds("");
@@ -1532,4 +1607,49 @@ fn a_call_reads_the_parameters_of_its_function() {
     assert_eq!(changes(&of("t.a%TYPE, public.t.b%TYPE, s.t.a%TYPE", "SETOF t.a%TYPE"), &of("integer, character varying, date[]", "SETOF integer")), Vec::<String>::new());
     assert_eq!(changes(&of("t.a%TYPE", "int"), &of("bigint", "int")), ["function:public.g"]);
     assert_eq!(changes(&of("t.missing%TYPE", "int"), &of("int", "int")), ["function:public.g"]);
+}
+
+#[test]
+fn the_role_that_owns_a_sequence_counts_where_the_project_states_it() {
+    let d = ds("");
+    let o = opts(&d);
+    let s = |more: &str| format!("CREATE SEQUENCE s.q; {more}");
+    let (x, y) = (s("ALTER SEQUENCE s.q OWNER TO x;"), s("ALTER TABLE s.q OWNER TO y;"));
+    assert!(run(&x.replace("SEQUENCE s.q OWNER", "TABLE s.q OWNER"), &x, None, &o).changes.is_empty());
+    assert!(run(&s(""), &x, None, &o).changes.is_empty());
+    let c = run(&y, &x, None, &o);
+    assert_eq!(ids(&c), ["sequence:s.q"]);
+    assert!(get(&c, "sequence:s.q").db.as_ref().unwrap().contains("OWNER TO x"));
+    let steps = |p: &str, db: &str, o: &CompareOptions| -> Vec<String> {
+        let (p, db) = (sch(p), sch(db));
+        let c = compare(&p, &db, None, o);
+        let all: Vec<String> = c.changes.iter().map(|c| c.id.clone()).collect();
+        let made = open_schema_core::plan::plan(&p, &db, &c, &all, &Default::default(), o, None).unwrap();
+        made.steps.into_iter().skip(1).map(|s| s.sql).collect()
+    };
+    assert_eq!(steps(&y, &x, &o), ["ALTER TABLE s.q OWNER TO y;"]);
+    // An owner that is not stated, or not looked at, stays as it is.
+    let by_5 = |t: &str| t.replace("s.q;", "s.q INCREMENT BY 5;");
+    assert_eq!(steps(&by_5(&s("")), &x, &o), ["ALTER SEQUENCE s.q INCREMENT BY 5;"]);
+    let ignoring = ds("  ignore_owner: true\n");
+    assert!(run(&y, &x, None, &opts(&ignoring)).changes.is_empty());
+    assert_eq!(steps(&by_5(&y), &x, &opts(&ignoring)), ["ALTER SEQUENCE s.q INCREMENT BY 5;"]);
+    // The sequence of a `serial` is not one of the Project: as before, the statement has no name.
+    let serial = sch("CREATE TABLE s.t (id serial); ALTER SEQUENCE s.t_id_seq OWNER TO x;");
+    assert_eq!(serial.opaque.iter().map(|x| (x.kind.as_str(), x.name.clone())).collect::<Vec<_>>(), [("other", None)]);
+    // A baseline from before the owner was read.
+    assert!(run(&x, &x, Some((&x, &s(""))), &o).changes.is_empty());
+    assert_eq!(side(&run(&y, &x, Some((&x, &s(""))), &o), "sequence:s.q"), Side::Project);
+    // Sync does not write an owner the Project does not state.
+    for (mine, written) in [(s(""), false), (x.clone(), true)] {
+        let (p, db) = (sch(&mine), prepare_db(&sch(&by_5(&x)), &o));
+        let ops = sync_ops(&p, &db, &compare(&p, &db, None, &o), &SyncChoice { import: vec!["sequence:s.q".into()], ..Default::default() }).unwrap();
+        let text = format!("{ops:?}");
+        assert!(text.contains("INCREMENT BY 5") && text.contains("OWNER TO") == written, "{text}");
+    }
+    // A column takes the sequence before the table and then the sequence get their role.
+    let owned = sch("CREATE SEQUENCE s.q; ALTER SEQUENCE s.q OWNER TO x; CREATE TABLE s.t (a int); ALTER TABLE s.t OWNER TO x; ALTER SEQUENCE s.q OWNED BY s.t.a;");
+    let script = open_schema_core::ddl::full_script(&owned).unwrap();
+    let at = |t: &str| script.iter().position(|s| s.contains(t)).unwrap();
+    assert!(at("OWNED BY") < at("TABLE s.t OWNER") && at("TABLE s.t OWNER") < at("SEQUENCE s.q OWNER"), "{script:#?}");
 }

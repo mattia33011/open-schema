@@ -92,7 +92,7 @@ pub struct Column {
     pub generated: Option<Generated>,
     pub collation: Option<String>,
     pub comment: Option<String>,
-    /// What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). Always empty for PostgreSQL.
+    /// What only the native dialect has, as written in it (e.g. `ON UPDATE CURRENT_TIMESTAMP`). For PostgreSQL only `NOT NULL NOT VALID`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub native_options: Vec<String>,
@@ -114,7 +114,7 @@ pub enum ConstraintKind {
 pub struct Constraint {
     pub name: String,
     pub kind: ConstraintKind,
-    /// What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). Always empty for PostgreSQL.
+    /// What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). For PostgreSQL only `NOT VALID` of a check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub native_options: Vec<String>,

@@ -1,9 +1,11 @@
 //! Statements from all files → one [`Schema`]. The content wins over the path (SPEC §2.2): an index
 //! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
 
-use super::read::{ColumnChange, Item, Stmt};
+use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT, SEQUENCE_PART};
 use crate::dialect::Dialect;
 use crate::model::*;
+use pg_query::protobuf::{ConstrType, SortByDir, SortByNulls};
+use pg_query::{Node, NodeEnum};
 
 pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
     let mut schema = Schema { dialect: Dialect::Postgres, ..Schema::default() };
@@ -33,6 +35,9 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         }
     }
 
+    // What a comment may be about: a view and a function may have the same name.
+    let objects: std::collections::BTreeSet<(String, QName)> = schema.opaque.iter().map(|o| (&o.kind, &o.name)).chain(rest.iter().filter_map(|(_, s)| if let Item::Opaque { kind, name } = &s.item { Some((kind, name)) } else { None })).filter_map(|(k, n)| Some((k.clone(), n.clone()?))).collect();
+
     // Named opaque objects (unmodeled tables, views, sequences…): statements that target them, such
     // as pg_dump's `ALTER TABLE <view or sequence> OWNER TO`, stay opaque next to them instead of
     // being reported as missing references. A function, a schema or the triggers of a view may have the
@@ -49,7 +54,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
         .chain(rest.iter().filter_map(|(_, s)| match &s.item {
             // A GRANT names its object but is not one, and so does a part of a table.
-            Item::Opaque { kind, name: Some(n) } if kind != "grant" && kind != "table-part" => Some((n.clone(), kind.clone())),
+            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | SEQUENCE_PART | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
             _ => None,
         }))
         .collect();
@@ -133,6 +138,15 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 true
             }
             (Item::Opaque { kind, name }, _) => {
+                let (kind, name) = match super::comments::parse(&sql).filter(|_| kind == OBJECT_COMMENT) {
+                    Some(c) if objects.contains(&(c.kind.to_string(), c.name.clone())) => (c.kind.to_string(), name),
+                    Some(_) => ("other".into(), None),
+                    None if kind == SEQUENCE_PART => match name.filter(|n| opaque_kinds.get(n).is_some_and(|k| k == "sequence")) {
+                        Some(n) => ("sequence".into(), Some(n)),
+                        None => ("other".into(), None),
+                    },
+                    None => (kind, name),
+                };
                 // A part has the kind of what it is a part of, if that is kept as text.
                 let (kind, name) = match name.as_ref().filter(|_| kind == "table-part").map(|n| opaque_kinds.get(n).map(String::as_str)) {
                     Some(Some("table")) | None => (kind, name),
@@ -153,7 +167,42 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
         }
     }
+    let Schema { tables, opaque, .. } = &mut schema;
+    opaque.retain(|o| o.name.is_some() || !o.sql.to_uppercase().contains("USING INDEX") || !key_from_index(tables, &o.sql));
     (schema, issues)
+}
+
+/// `ALTER TABLE … ADD PRIMARY KEY USING INDEX i`: the index becomes that of the key, and takes its name. False
+/// when the key would have something that the model does not.
+fn key_from_index(tables: &mut std::collections::BTreeMap<QName, Table>, sql: &str) -> bool {
+    let mut run = || {
+        let NodeEnum::AlterTableStmt(a) = pg_query::parse(sql, 0).ok()?.protobuf.stmts.pop()?.stmt?.node? else { return None };
+        let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice() else { return None };
+        let Some(NodeEnum::Constraint(c)) = c.def.as_ref()?.node.as_ref() else { return None };
+        let t = tables.get_mut(&super::pg::qname(a.relation.as_ref()?))?;
+        let at = t.indexes.iter().position(|i| i.name == c.indexname)?;
+        let columns = plain_columns(&t.indexes[at].definition).filter(|_| !c.deferrable && !c.initdeferred)?;
+        let kind = match ConstrType::try_from(c.contype).ok()? {
+            ConstrType::ConstrPrimary => ConstraintKind::PrimaryKey { columns },
+            ConstrType::ConstrUnique => ConstraintKind::Unique { columns, nulls_not_distinct: false },
+            _ => return None,
+        };
+        let i = t.indexes.remove(at);
+        t.constraints.push(Constraint { native_options: vec![], name: if c.conname.is_empty() { i.name } else { c.conname.clone() }, kind, annotations: i.annotations });
+        Some(())
+    };
+    run().is_some()
+}
+
+/// The columns of a unique index with nothing else in it.
+fn plain_columns(definition: &str) -> Option<Vec<String>> {
+    let NodeEnum::IndexStmt(i) = pg_query::parse(definition, 0).ok()?.protobuf.stmts.pop()?.stmt?.node? else { return None };
+    let more = !i.unique || i.nulls_not_distinct || i.where_clause.is_some() || !i.index_including_params.is_empty() || !i.options.is_empty() || !i.table_space.is_empty() || !matches!(i.access_method.as_str(), "" | "btree");
+    let column = |n: &Node| match &n.node {
+        Some(NodeEnum::IndexElem(e)) if !e.name.is_empty() && e.collation.is_empty() && e.opclass.is_empty() && e.ordering <= SortByDir::SortbyAsc as i32 && e.nulls_ordering <= SortByNulls::SortbyNullsDefault as i32 => Some(e.name.clone()),
+        _ => None,
+    };
+    i.index_params.iter().filter(|_| !more).map(column).collect::<Option<Vec<_>>>().filter(|c| !c.is_empty())
 }
 
 /// Primary keys and UNIQUE have an index of their own, with their name. The names of checks and foreign keys
@@ -171,6 +220,11 @@ fn free_name(t: &Table, i: &super::read::Implicit) -> String {
 
 fn index_name_clash(t: &Table, c: &Constraint) -> bool {
     has_index(c) && t.indexes.iter().any(|i| i.name == c.name)
+}
+
+fn set_not_null(c: &mut Column, valid: bool, not_valid: bool) {
+    c.not_null = valid;
+    c.native_options = if not_valid { vec![super::write::NOT_NULL_NOT_VALID.into()] } else { vec![] };
 }
 
 /// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
@@ -196,7 +250,8 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
             None => false,
         },
         ColumnChange::SetDefault(name, expr) => col(t, &name).map(|i| t.columns[i].default = expr).is_some(),
-        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| t.columns[i].not_null = nn).is_some(),
+        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], nn, false)).is_some(),
+        ColumnChange::NotNullNotValid(name) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], false, true)).is_some(),
         ColumnChange::SetIdentity(name, i) => col(t, &name).map(|n| t.columns[n].identity = Some(i)).is_some(),
         ColumnChange::SetType(name, ty) => col(t, &name).map(|i| t.columns[i].data_type = ty).is_some(),
     }
