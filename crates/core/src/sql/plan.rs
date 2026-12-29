@@ -1177,7 +1177,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             if !cur.opaque.iter().any(|o| of(&o)) {
                 let base = serial::base(&c.data_type).unwrap_or_default();
                 let made = |o: &Opaque| if o.name.is_some() { Opaque { sql: format!("CREATE SEQUENCE {} AS {base}", quote_qname(&s)), ..o.clone() } } else { o.clone() };
-                cur.opaque.extend(to.opaque.iter().filter(of).map(made));
+                cur.opaque.extend(to.opaque.iter().filter(of).filter(|o| o.name.is_none() || role_of(o).is_none()).map(made));
             }
         }
     }
@@ -1950,7 +1950,7 @@ fn identity_word(i: Identity) -> &'static str {
 /// The sequences that a column owns, with the column as `OWNED BY` names it after the renames and the item that
 /// removes it.
 fn owned_sequences(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, owners: &BTreeMap<QName, String>) -> Vec<(QName, String, ItemKey)> {
-    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(v, owners.get(q))?.owned_by?))).collect();
+    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(&role_apart(v).0, owners.get(q))?.owned_by?))).collect();
     let written = |q: &QName, c: &str| format!("{}.{}", quote_qname(q), quote_ident(c));
     let mut out = vec![];
     for (q, t) in &from.tables {
