@@ -44,7 +44,8 @@ pub enum TypeKind {
     Domain { base: String, collation: Option<QName>, default: Option<String>, not_null: bool, /** `(name, pg_get_constraintdef)` */ checks: Vec<(String, String)> },
     /// `(attribute, type, collation)`.
     Composite(Vec<(String, String, Option<QName>)>),
-    Range { subtype: String },
+    /// `multirange`: only a name that PostgreSQL would not give.
+    Range { subtype: String, multirange: Option<String> },
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +119,10 @@ pub struct ColumnRow {
     pub compression: Option<String>,
     /// It comes from a parent of `INHERITS`, and the table does not define it too.
     pub inherited: bool,
+    /// Its `NOT NULL` is `NO INHERIT`.
+    pub no_inherit: bool,
+    /// The name of its `NOT NULL`, if that is `NOT VALID`.
+    pub not_valid: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,18 +168,50 @@ fn column_rest(c: &ColumnRow) -> String {
         _ => {}
     }
     if c.not_null {
-        s += " NOT NULL";
+        s += if c.no_inherit { " NOT NULL NO INHERIT" } else { " NOT NULL" };
     }
     s
+}
+
+/// The column as a parent gives it: the rest a table can only say apart ([`column_changes`]).
+fn same_column(a: &ColumnRow, b: &ColumnRow) -> bool {
+    a.data_type == b.data_type && a.collation == b.collation && a.identity == b.identity && a.generated == b.generated && (a.generated.is_empty() || a.default == b.default)
+}
+
+/// What a table says of a column that it does not define, because it comes from a parent or from a type.
+fn column_changes(cat: &Catalog, r: &Relation) -> Vec<String> {
+    let of_type = r.options.of_type.is_some();
+    let parents: Vec<&QName> = r.partition_of.iter().map(|(p, _)| p).chain(&r.options.inherits).collect();
+    let parents: Vec<&Relation> = parents.iter().filter_map(|p| cat.relations.iter().find(|x| &x.name == *p)).collect();
+    let mut out = vec![];
+    for c in &r.columns {
+        let up = parents.iter().flat_map(|p| &p.columns).find(|x| x.name == c.name);
+        if !of_type && (up.is_none() || (r.partition_of.is_none() && !(c.inherited && up.is_some_and(|u| same_column(u, c))))) {
+            continue;
+        }
+        if r.partition_of.is_none() && !of_type {
+            if c.default != up.and_then(|u| u.default.clone()) {
+                out.push(format!("ALTER COLUMN {} SET DEFAULT {}", quote_ident(&c.name), c.default.as_deref().unwrap_or("NULL")));
+            }
+            if c.not_null && !up.is_some_and(|u| u.not_null) {
+                out.push(format!("ALTER COLUMN {} SET NOT NULL", quote_ident(&c.name)));
+            }
+        }
+        for (what, own, theirs) in [("STORAGE", &c.storage, up.and_then(|u| u.storage.as_ref())), ("COMPRESSION", &c.compression, up.and_then(|u| u.compression.as_ref()))] {
+            if own.as_ref() != theirs {
+                out.push(format!("ALTER COLUMN {} SET {what} {}", quote_ident(&c.name), own.as_deref().unwrap_or("DEFAULT")));
+            }
+        }
+    }
+    out
 }
 
 /// The columns as the table defines them: not those it only inherits, and those of its type only if they say more.
 fn column_defs(cat: &Catalog, r: &Relation) -> Vec<String> {
     let parents: Vec<&Relation> = r.options.inherits.iter().filter_map(|p| cat.relations.iter().find(|x| &x.name == p)).collect();
     let from_parent = |c: &ColumnRow| {
-        let mut same = parents.iter().flat_map(|p| &p.columns).filter(|x| x.name == c.name).map(column_def).peekable();
-        // An inherited column may have a default of its own.
-        c.inherited && (same.peek().is_none() || same.any(|d| d == column_def(c)))
+        let mut same = parents.iter().flat_map(|p| &p.columns).filter(|x| x.name == c.name).peekable();
+        c.inherited && (same.peek().is_none() || same.any(|d| same_column(d, c)))
     };
     let own = r.columns.iter().filter(|c| !from_parent(c));
     if r.options.of_type.is_none() {
@@ -208,8 +245,9 @@ impl ConstraintRow {
     }
 
     fn definition(&self) -> String {
-        // The storage goes after the last list of columns, before `DEFERRABLE`.
-        match (&self.storage, self.def.rfind(')')) {
+        // The storage goes after the last list of columns, before `DEFERRABLE` and the `WHERE` of an `EXCLUDE`.
+        let list = if self.kind == 'x' { self.def.find(" WHERE (").unwrap_or(self.def.len()) } else { self.def.len() };
+        match (&self.storage, self.def[..list].rfind(')')) {
             (Some(s), Some(at)) => format!("{}{s}{}", &self.def[..=at], &self.def[at + 1..]),
             _ => self.def.clone(),
         }
@@ -236,7 +274,7 @@ impl Relation {
         out.extend(o.tablespace.iter().map(|t| format!("TABLESPACE {}", quote_ident(t))));
         for c in &self.columns {
             let own = c.sequence.iter().cloned().chain(c.storage.iter().map(|s| format!("STORAGE {s}"))).chain(c.compression.iter().map(|m| format!("COMPRESSION {m}")));
-            out.extend(own.map(|x| format!("{} {x}", quote_ident(&c.name))));
+            out.extend(own.chain(c.no_inherit.then(|| "NOT NULL NO INHERIT".to_string())).map(|x| format!("{} {x}", quote_ident(&c.name))));
         }
         out.extend(self.constraints.iter().filter_map(|k| k.storage.as_ref().map(|s| format!("{}{s}", quote_ident(&k.name)))));
         out.extend(self.constraints.iter().filter(|k| k.only_text()).map(|k| format!("{} {}", quote_ident(&k.name), k.def)));
@@ -246,7 +284,7 @@ impl Relation {
     fn without_options(&self) -> Relation {
         let mut r = Relation { options: TableOptions::default(), ..self.clone() };
         for c in &mut r.columns {
-            (c.sequence, c.storage, c.compression, c.inherited) = (None, None, None, false);
+            (c.sequence, c.storage, c.compression, c.inherited, c.no_inherit) = (None, None, None, false, false);
         }
         r.constraints.retain(|k| !k.only_text());
         r.constraints.iter_mut().for_each(|k| (k.inherited, k.storage) = (false, None));
@@ -289,7 +327,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 s + ";"
             }
             TypeKind::Composite(attrs) => format!("CREATE TYPE {q} AS ({});", attrs.iter().map(|(n, t, co)| format!("{} {t}{}", quote_ident(n), co.as_ref().map(|c| format!(" COLLATE {}", collation(c))).unwrap_or_default())).collect::<Vec<_>>().join(", ")),
-            TypeKind::Range { subtype } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype});"),
+            TypeKind::Range { subtype, multirange } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype}{});", multirange.as_ref().map(|m| format!(", MULTIRANGE_TYPE_NAME = {}", quote_qname(&QName::new(&t.name.schema, m)))).unwrap_or_default()),
         };
         add(&t.name.to_string(), sql);
     }
@@ -305,15 +343,25 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
     for r in &cat.relations {
         let (q, label) = (quote_qname(&r.name), r.name.to_string());
         let child = r.partition_of.is_some();
+        // In `CREATE TABLE` a `NOT VALID` constraint is valid. A table that the model has must say it there anyway.
+        let as_text = child || r.unlogged || r.partition_by.is_some() || !r.options().is_empty();
+        let later = |k: &ConstraintRow| as_text && k.kind == 'c' && k.def.ends_with(" NOT VALID");
+        let mut r = std::borrow::Cow::Borrowed(r);
+        if as_text && r.columns.iter().any(|c| c.not_valid.is_some()) {
+            r.to_mut().columns.iter_mut().for_each(|c| c.not_null &= c.not_valid.is_none());
+        }
+        let r = r.as_ref();
         let (create, what) = match &r.view {
             Some(v) => {
                 let mat = if v.materialized { "MATERIALIZED " } else { "" };
                 let with = v.options.as_ref().map(|o| format!(" WITH ({o})")).unwrap_or_default();
-                (format!("CREATE {mat}VIEW {q}{with} AS {};", v.query.trim().trim_end_matches(';').trim_end()), format!("{mat}VIEW"))
+                let method = r.options.access_method.as_ref().map(|m| format!(" USING {}", quote_ident(m))).unwrap_or_default();
+                let tablespace = r.options.tablespace.as_ref().map(|t| format!(" TABLESPACE {}", quote_ident(t))).unwrap_or_default();
+                (format!("CREATE {mat}VIEW {q}{method}{with}{tablespace} AS {};", v.query.trim().trim_end_matches(';').trim_end()), format!("{mat}VIEW"))
             }
             None => {
                 let mut s = format!("CREATE {}TABLE {q}", if r.unlogged { "UNLOGGED " } else { "" });
-                let (o, inline) = (&r.options, |k: &ConstraintRow| !child && !k.inherited && (k.kind != 'f' || k.only_text()));
+                let (o, inline) = (&r.options, |k: &ConstraintRow| !child && !k.inherited && !later(k) && (k.kind != 'f' || k.only_text()));
                 let elems: Vec<String> = if child { vec![] } else { column_defs(cat, r) }
                     .into_iter()
                     .chain(r.constraints.iter().filter(|k| inline(k)).map(|k| format!("CONSTRAINT {} {}", quote_ident(&k.name), k.definition())))
@@ -348,7 +396,15 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             }
         };
         add(&label, create);
-        for k in r.constraints.iter().filter(|k| (child || (k.kind == 'f' && !k.only_text())) && !k.inherited) {
+        if r.view.is_none() {
+            for change in column_changes(cat, r) {
+                add(&label, format!("ALTER TABLE {q} {change};"));
+            }
+        }
+        for (c, name) in r.columns.iter().filter(|_| as_text).filter_map(|c| c.not_valid.as_ref().map(|n| (c, n))) {
+            add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} NOT NULL {} NOT VALID;", quote_ident(name), quote_ident(&c.name)));
+        }
+        for k in r.constraints.iter().filter(|k| (child || later(k) || (k.kind == 'f' && !k.only_text())) && !k.inherited) {
             add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} {};", quote_ident(&k.name), k.definition()));
         }
         for i in &r.indexes {
@@ -408,6 +464,52 @@ fn qn(r: &Row, i: usize) -> QName {
     QName::new(r.get::<_, String>(i), r.get::<_, String>(i + 1))
 }
 
+/// What is in the database and is not in the model: how many of each kind, in the words of SQL.
+async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result<Vec<String>, String> {
+    let ns = ns_clause(ds);
+    let of_relation = |label: &str, from: &str, relation: &str, cond: &str| {
+        format!("SELECT '{label}', count(*) FROM {from} JOIN pg_class c ON c.oid = {relation} JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {ns} AND {cond} AND {}", not_ext("pg_class", "c.oid"))
+    };
+    let of_schema = |label: &str, class: &str, schema: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x JOIN pg_namespace n ON n.oid = x.{schema} WHERE {ns} AND {cond} AND {}", not_ext(class, "x.oid"));
+    let commented = |label: &str, class: &str| format!("EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = '{class}'::regclass AND d.objoid = {label}.oid AND d.objsubid = 0)");
+    let mut all = vec![
+        of_relation("RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN'"),
+        of_relation("ROW LEVEL SECURITY", "(SELECT 1) x", "c.oid", "c.relrowsecurity"),
+        of_relation("POLICY", "pg_policy x", "x.polrelid", "true"),
+        of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> 'O'"),
+        of_relation("FOREIGN TABLE", "pg_foreign_table x", "x.ftrelid", "true"),
+        of_schema("STATISTICS", "pg_statistic_ext", "stxnamespace", "true"),
+        of_schema("COLLATION", "pg_collation", "collnamespace", "true"),
+        of_schema("OPERATOR", "pg_operator", "oprnamespace", "true"),
+        of_schema("TEXT SEARCH CONFIGURATION", "pg_ts_config", "cfgnamespace", "true"),
+        of_schema("TEXT SEARCH DICTIONARY", "pg_ts_dict", "dictnamespace", "true"),
+        of_relation("COMMENT ON INDEX", "(SELECT 1) x", "c.oid", &format!("c.relkind IN ('i', 'I') AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &commented("x", "pg_constraint")),
+        of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &commented("x", "pg_trigger")),
+        of_schema("COMMENT ON FUNCTION", "pg_proc", "pronamespace", &commented("x", "pg_proc")),
+        of_schema("COMMENT ON TYPE", "pg_type", "typnamespace", &commented("x", "pg_type")),
+    ];
+    if grants {
+        all.extend([
+            of_relation("GRANT ON COLUMN", "pg_attribute x", "x.attrelid", "x.attacl IS NOT NULL AND NOT x.attisdropped"),
+            of_relation("WITH GRANT OPTION", "(SELECT 1) x", "c.oid", "c.relkind IN ('r', 'p', 'v', 'm') AND EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.is_grantable AND a.grantee <> c.relowner)"),
+            of_relation("GRANT ON SEQUENCE", "(SELECT 1) x", "c.oid", "c.relkind = 'S' AND c.relacl IS NOT NULL"),
+            of_schema("GRANT ON FUNCTION", "pg_proc", "pronamespace", "x.proacl IS NOT NULL"),
+            of_schema("GRANT ON TYPE", "pg_type", "typnamespace", "x.typacl IS NOT NULL"),
+            // `public` always has some.
+            of_schema("GRANT ON SCHEMA", "pg_namespace", "oid", "x.nspacl IS NOT NULL AND n.nspname <> 'public'"),
+        ]);
+    }
+    // Those of the whole database, when a compare is not only about some schemas.
+    if ds.scope.is_empty() {
+        let of_database = |label: &str, class: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x WHERE {cond} AND {}", not_ext(class, "x.oid"));
+        // Below 16384 are the ones of PostgreSQL.
+        all.extend([of_database("CAST", "pg_cast", "x.oid >= 16384 AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_cast'::regclass AND d.objid = x.oid AND d.deptype = 'i')"), of_database("EVENT TRIGGER", "pg_event_trigger", "true"), of_database("PUBLICATION", "pg_publication", "true"), of_database("SERVER", "pg_foreign_server", "true")]);
+    }
+    Ok(rows(tx, &all.join(" UNION ALL ")).await?.iter().map(|r| (r.get::<_, &str>(0), r.get::<_, i64>(1))).filter(|(_, n)| *n > 0).map(|(kind, n)| format!("{kind} ({n})")).collect())
+}
+
 async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warnings: &mut Vec<String>) -> Result<Catalog, String> {
     let mut cat = Catalog::default();
     let ns = ns_clause(ds);
@@ -429,8 +531,10 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, &ty("(SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid)", "", "AND t.typtype = 'e'")).await? {
         push_type(qn(&r, 0), TypeKind::Enum(r.get(2)));
     }
+    // A domain takes the default of the one it is made of.
     let domains = ty(
-        "format_type(t.typbasetype, t.typtypmod), cn.nspname::text, co.collname::text, pg_get_expr(t.typdefaultbin, 0), t.typnotnull, \
+        "format_type(t.typbasetype, t.typtypmod), cn.nspname::text, co.collname::text, \
+         CASE WHEN b.typtype = 'd' AND pg_get_expr(t.typdefaultbin, 0) IS NOT DISTINCT FROM pg_get_expr(b.typdefaultbin, 0) THEN NULL WHEN b.typtype = 'd' THEN coalesce(pg_get_expr(t.typdefaultbin, 0), 'NULL') ELSE pg_get_expr(t.typdefaultbin, 0) END, t.typnotnull, \
          (SELECT array_agg(k.conname::text ORDER BY k.conname) FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = 'c'), \
          (SELECT array_agg(pg_get_constraintdef(k.oid) ORDER BY k.conname) FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = 'c')",
         "JOIN pg_type b ON b.oid = t.typbasetype LEFT JOIN pg_collation co ON co.oid = t.typcollation AND t.typcollation <> b.typcollation LEFT JOIN pg_namespace cn ON cn.oid = co.collnamespace",
@@ -458,13 +562,15 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         push_type(qn(&r, 0), TypeKind::Composite(names.unwrap_or_default().into_iter().zip(types.unwrap_or_default()).zip(collations).map(|((n, t), c)| (n, t, c)).collect()));
     }
     let ranges = ty(
-        "format_type(g.rngsubtype, NULL), (g.rngcanonical = 0 AND g.rngsubdiff = 0 AND (g.rngcollation = 0 OR g.rngcollation = st.typcollation) AND EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = g.rngsubopc AND oc.opcdefault))",
-        "JOIN pg_range g ON g.rngtypid = t.oid JOIN pg_type st ON st.oid = g.rngsubtype",
+        "format_type(g.rngsubtype, NULL), (g.rngcanonical = 0 AND g.rngsubdiff = 0 AND (g.rngcollation = 0 OR g.rngcollation = st.typcollation) AND EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = g.rngsubopc AND oc.opcdefault)), \
+         CASE WHEN m.typname <> CASE WHEN t.typname LIKE '%range%' THEN regexp_replace(t.typname, 'range', 'multirange') ELSE t.typname || '_multirange' END THEN m.typname::text END",
+        // Before 14 there are no multiranges.
+        "JOIN pg_range g ON g.rngtypid = t.oid JOIN pg_type st ON st.oid = g.rngsubtype LEFT JOIN pg_type m ON m.oid = (to_jsonb(g) ->> 'rngmultitypid')::oid",
         "AND t.typtype = 'r'",
     );
     for r in rows(tx, &ranges).await? {
         if r.get::<_, bool>(3) {
-            push_type(qn(&r, 0), TypeKind::Range { subtype: r.get(2) });
+            push_type(qn(&r, 0), TypeKind::Range { subtype: r.get(2), multirange: r.get(4) });
         } else if included(ds, &qn(&r, 0)) {
             warnings.push(open_schema_core::tr!("Tipo range {}: opzioni non supportate (canonical, subtype_diff, collation o opclass), non letto", "Range type {}: options not supported (canonical, subtype_diff, collation or opclass), not read", qn(&r, 0)));
         }
@@ -498,9 +604,9 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
          CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END, \
          CASE WHEN c.relkind IN ('v', 'm') THEN array_to_string(c.reloptions, ', ') END, \
          CASE WHEN c.reloftype <> 0 THEN format_type(c.reloftype, NULL) END, \
-         CASE WHEN c.relkind IN ('r', 'p') THEN (SELECT am.amname::text FROM pg_am am WHERE am.oid = c.relam AND am.amname <> 'heap') END, \
+         CASE WHEN c.relkind IN ('r', 'p', 'm') THEN (SELECT am.amname::text FROM pg_am am WHERE am.oid = c.relam AND am.amname <> 'heap') END, \
          CASE WHEN c.relkind IN ('r', 'p') THEN coalesce(c.reloptions, '{{}}') || ARRAY(SELECT 'toast.' || o FROM pg_class tc, unnest(tc.reloptions) o WHERE tc.oid = c.reltoastrelid) ELSE '{{}}' END, \
-         CASE WHEN c.relkind IN ('r', 'p') THEN (SELECT ts.spcname::text FROM pg_tablespace ts WHERE ts.oid = c.reltablespace) END \
+         CASE WHEN c.relkind IN ('r', 'p', 'm') THEN (SELECT ts.spcname::text FROM pg_tablespace ts WHERE ts.oid = c.reltablespace) END \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND {ns} AND {} ORDER BY 2, 3",
         not_ext("pg_class", "c.oid")
     );
@@ -544,18 +650,20 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     let columns = format!(
         "SELECT a.attrelid, a.attname::text, format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attidentity::text, a.attgenerated::text, pg_get_expr(d.adbin, d.adrelid), cn.nspname::text, co.collname::text, col_description(a.attrelid, a.attnum), \
          CASE WHEN a.attidentity <> '' THEN (SELECT nullif(concat_ws(' ', \
+           CASE WHEN sc.relname !~ '_seq[0-9]*$' THEN format('SEQUENCE NAME %I.%I', sn.nspname, sc.relname) END, \
            CASE WHEN s.seqstart <> CASE WHEN s.seqincrement > 0 THEN s.seqmin ELSE s.seqmax END THEN 'START WITH ' || s.seqstart END, \
            CASE WHEN s.seqincrement <> 1 THEN 'INCREMENT BY ' || s.seqincrement END, \
            CASE WHEN s.seqmin <> CASE WHEN s.seqincrement > 0 THEN 1 ELSE -m.top - 1 END THEN 'MINVALUE ' || s.seqmin END, \
            CASE WHEN s.seqmax <> CASE WHEN s.seqincrement > 0 THEN m.top ELSE -1 END THEN 'MAXVALUE ' || s.seqmax END, \
            CASE WHEN s.seqcache <> 1 THEN 'CACHE ' || s.seqcache END, CASE WHEN s.seqcycle THEN 'CYCLE' END), '') \
-           FROM pg_depend sd JOIN pg_sequence s ON s.seqrelid = sd.objid, \
+           FROM pg_depend sd JOIN pg_sequence s ON s.seqrelid = sd.objid JOIN pg_class sc ON sc.oid = s.seqrelid JOIN pg_namespace sn ON sn.oid = sc.relnamespace, \
            LATERAL (SELECT CASE s.seqtypid WHEN 'int2'::regtype THEN 32767 WHEN 'int4'::regtype THEN 2147483647 ELSE 9223372036854775807 END AS top) m \
            WHERE sd.classid = 'pg_class'::regclass AND sd.refclassid = 'pg_class'::regclass AND sd.refobjid = a.attrelid AND sd.refobjsubid = a.attnum AND sd.deptype = 'i') END, \
          CASE WHEN c.relkind IN ('r', 'p') AND a.attstorage <> t.typstorage THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' WHEN 'x' THEN 'EXTENDED' END END, \
          CASE to_jsonb(a) ->> 'attcompression' WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' END, \
-         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition \
+         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition, coalesce(nn.connoinherit, false), CASE WHEN NOT nn.convalidated THEN nn.conname::text END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
+         LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey[1] = a.attnum \
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
          LEFT JOIN pg_collation co ON co.oid = a.attcollation AND a.attcollation <> 0 AND a.attcollation <> t.typcollation LEFT JOIN pg_namespace cn ON cn.oid = co.collnamespace \
          WHERE a.attnum > 0 AND NOT a.attisdropped AND c.relkind IN ('r', 'p', 'v', 'm') AND {ns} ORDER BY a.attrelid, a.attnum"
@@ -563,12 +671,12 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, &columns).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             let collation = r.get::<_, Option<String>>(7).zip(r.get::<_, Option<String>>(8)).map(|(s, n)| QName::new(s, n));
-            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), compression: r.get(12), inherited: r.get(13) });
+            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), compression: r.get(12), inherited: r.get(13), no_inherit: r.get(14), not_valid: r.get(15) });
         }
     }
     // Inherited constraints, indexes and triggers of partitions come from the parent.
     for r in rows(tx, "SELECT k.conrelid, k.conname::text, k.contype::text, pg_get_constraintdef(k.oid), k.coninhcount > 0 AND NOT k.conislocal, \
-        CASE WHEN k.contype IN ('p', 'u') THEN ic.reloptions END, CASE WHEN k.contype IN ('p', 'u') THEN ts.spcname::text END \
+        CASE WHEN k.contype IN ('p', 'u') THEN ic.reloptions END, CASE WHEN k.contype IN ('p', 'u', 'x') THEN ts.spcname::text END \
         FROM pg_constraint k LEFT JOIN pg_class ic ON ic.oid = k.conindid LEFT JOIN pg_tablespace ts ON ts.oid = ic.reltablespace WHERE k.conrelid <> 0 AND k.contype IN ('p', 'u', 'c', 'x', 'f') AND k.conparentid = 0 ORDER BY k.conrelid, k.conname").await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             let with = r.get::<_, Option<Vec<String>>>(5).map(|o| format!(" WITH ({})", o.iter().map(|w| storage_option(w)).collect::<Vec<_>>().join(", ")));
@@ -578,13 +686,20 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         }
     }
     // A partitioned index prints `ON ONLY`: without it, creating the index also creates the partitions' ones.
-    let indexes = r#"SELECT i.indrelid, regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX ("([^"]|"")*"|[^ ]+) ON )ONLY ', '\1')
-        FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid
-        WHERE NOT ic.relispartition AND i.indisvalid AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
+    // Not valid, it is one that some partitions do not have, and `ONLY` stays.
+    let indexes = r#"SELECT i.indrelid, regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX ("([^"]|"")*"|[^ ]+) ON )ONLY ', CASE WHEN i.indisvalid THEN '\1' ELSE '\1ONLY ' END), ts.spcname::text, pg_get_expr(i.indpred, i.indrelid)
+        FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid LEFT JOIN pg_tablespace ts ON ts.oid = ic.reltablespace
+        WHERE NOT ic.relispartition AND (i.indisvalid OR ic.relkind = 'I') AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
         ORDER BY i.indrelid, ic.relname"#;
     for r in rows(tx, indexes).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
-            cat.relations[i].indexes.push(r.get(1));
+            // The definition does not say the tablespace, which goes before the `WHERE`.
+            let (mut def, place, only): (String, Option<String>, Option<String>) = (r.get(1), r.get(2), r.get(3));
+            if let Some(place) = place {
+                let at = only.map(|p| format!(" WHERE {p}")).filter(|w| def.ends_with(w)).map_or(def.len(), |w| def.len() - w.len());
+                def.insert_str(at, &format!(" TABLESPACE {}", quote_ident(&place)));
+            }
+            cat.relations[i].indexes.push(def);
         }
     }
     for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
@@ -618,9 +733,11 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         }
     }
 
+    // Those of a range type come with it.
     let funcs = format!(
         "SELECT n.nspname::text, p.proname::text, p.prokind::text, CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) END \
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND {} ORDER BY 1, 2, p.oid",
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND {} \
+         AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'i') ORDER BY 1, 2, p.oid",
         not_ext("pg_proc", "p.oid")
     );
     for r in rows(tx, &funcs).await? {
@@ -659,6 +776,11 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     // As pg_dump: with an empty search path every name the server prints is schema-qualified, like the Project's.
     tx.batch_execute("SET LOCAL search_path = ''").await.map_err(|e| crate::connect::error_text(&e))?;
     let cat = read_catalog(&tx, ds, grants, &mut warnings).await?;
+    let others = not_read(&tx, ds, grants).await?;
+    if !others.is_empty() {
+        let others = others.join(", ");
+        warnings.push(open_schema_core::tr!("Nel database, non letti e non confrontati: {others}", "In the database, neither read nor compared: {others}"));
+    }
     // Nothing to commit. Rolled back now, not on drop: a dropped transaction only queues its ROLLBACK for the connection task, and the locks stay until it runs.
     let _ = tx.rollback().await;
     let mut stmts = vec![];
@@ -693,7 +815,7 @@ mod tests {
     const EVIL: &str = r#"x"; DROP TABLE v; --"#;
 
     fn column(name: &str, ty: &str) -> ColumnRow {
-        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, compression: None, inherited: false }
+        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, compression: None, inherited: false, no_inherit: false, not_valid: None }
     }
 
     fn relation(name: QName) -> Relation {

@@ -523,6 +523,42 @@ fn sync_proposed_renames_add_prior() {
     assert_eq!(names, ["id", "new_c"]);
 }
 
+/// PostgreSQL renames the column in the keys, checks and indexes too: they are not differences.
+#[test]
+fn sync_of_a_guessed_rename_leaves_nothing() {
+    const P: &str = "CREATE TABLE s.t (id bigint, x int, g int GENERATED ALWAYS AS (x * 2) STORED, CONSTRAINT t_pkey PRIMARY KEY (id), CONSTRAINT x_ok CHECK (x > 0));
+        CREATE INDEX i ON s.t (x) WHERE x > 1;
+        CREATE TABLE s.r (n int, t_id bigint, CONSTRAINT r_fk FOREIGN KEY (t_id) REFERENCES s.t (id));";
+    let d = ds("");
+    let o = opts(&d);
+    let id = P.replace("t (id", "t (id2").replace("(id)", "(id2)");
+    let x = P.replace(" x ", " x2 ").replace("(x", "(x2");
+    let r = P.replace("t_id", "t_id2");
+    let moved = P.replace("s.t ", "s.t2 ").replace("n int", "n bigint");
+    for (db, id, rename) in [(&id, "column:s.t.id2", true), (&x, "column:s.t.x2", true), (&r, "column:s.r.t_id2", true), (&moved, "table:s.t2", true), (&id, "column:s.t.id2", false), (&moved, "table:s.t2", false)] {
+        let (_dir, mut s) = session(P);
+        let start = base(P, P, &o);
+        let prepared = prepare_db(&sch(db), &o);
+        let cmp = compare(&s.project.schema, &sch(db), Some(&start), &o);
+        assert!(get(&cmp, id).rename.is_some(), "{id}");
+        let all: Vec<&str> = cmp.changes.iter().map(|c| c.id.as_str()).collect();
+        let c = SyncChoice { split: if rename { vec![] } else { vec![id.to_string()] }, ..choice(&all) };
+        let ops = sync_ops(&s.project.schema, &prepared, &cmp, &c).unwrap();
+        s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+        let b = base_after_sync(Some(start), &prepared, &cmp, &c);
+        assert_eq!(compare(&s.project.schema, &sch(db), Some(&b), &o).changes, [], "{id} {rename}");
+        assert_eq!(compare(&s.project.schema, &sch(db), None, &o).changes, [], "{id} {rename}");
+        assert_eq!((&b.project.tables, &b.db.tables), (&prepared.tables, &prepared.tables), "{id} {rename}");
+        assert!(s.issues().iter().all(|i| i.code != "missing-reference"), "{id} {rename}");
+    }
+}
+
+#[test]
+fn sync_of_a_renamed_table_in_a_schema_with_a_dot() {
+    let out = sync("CREATE TABLE \"a.b\".c (id int, x text);", "CREATE TABLE \"a.b\".d (id int, x text);", None, &choice(&["table:a.b.d"])).unwrap();
+    assert_eq!(out.tables.keys().collect::<Vec<_>>(), [&q("a.b", "d")]);
+}
+
 #[test]
 fn sync_declared_rename_imports_part_of_renamed_table() {
     // @prior table: the Project already has the new name; a database column change is imported on it.
@@ -1260,6 +1296,17 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         ("CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (START 5 MINVALUE 1)) WITH (fillfactor='50', user_catalog_table);", "CREATE TABLE s.t (a integer GENERATED ALWAYS AS IDENTITY (START WITH 5) NOT NULL) WITH (user_catalog_table=true, fillfactor=50);"),
         ("CREATE TABLE s.p (a int PRIMARY KEY);\nCREATE UNLOGGED TABLE s.t (a int REFERENCES s.p);", "CREATE TABLE s.p (a int PRIMARY KEY);\nCREATE UNLOGGED TABLE s.t (a int);\nALTER TABLE s.t ADD CONSTRAINT t_a_fkey FOREIGN KEY (a) REFERENCES s.p (a);"),
         ("CREATE TABLE s.t OF s.ty (a WITH OPTIONS DEFAULT 1);", "CREATE TABLE s.t OF s.ty (a WITH OPTIONS DEFAULT 1);"),
+        ("CREATE TABLE s.t (a int, CONSTRAINT z NOT NULL a NO INHERIT);", "CREATE TABLE s.t (a int NOT NULL NO INHERIT);"),
+        ("CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME foo START 5));", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME s.foo START WITH 5) NOT NULL);"),
+        // Names that PostgreSQL gives, of a table or a column that had another name.
+        ("CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME old_a_seq));", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY NOT NULL);"),
+        ("CREATE UNLOGGED TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME old_a_seq1));", "CREATE UNLOGGED TABLE s.t (a int GENERATED ALWAYS AS IDENTITY NOT NULL);"),
+        // What an `ALTER TABLE` says apart.
+        ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD CONSTRAINT v NOT NULL a NOT VALID;\nALTER TABLE s.t ADD CONSTRAINT c CHECK (b > 0) NOT VALID;", "CREATE UNLOGGED TABLE s.t (a int, b int, CONSTRAINT c CHECK (b > 0) NOT VALID);\nALTER TABLE s.t ADD CONSTRAINT w NOT NULL a NOT VALID;"),
+        ("CREATE TABLE s.t (d int) INHERITS (s.p);\nALTER TABLE s.t ALTER b SET DEFAULT 1;\nALTER TABLE s.t ALTER a SET NOT NULL;\nALTER TABLE s.t ALTER a DROP DEFAULT;", "CREATE TABLE s.t (d int) INHERITS (s.p);\nALTER TABLE s.t ALTER a SET DEFAULT NULL;\nALTER TABLE s.t ALTER a SET NOT NULL;\nALTER TABLE s.t ALTER b SET DEFAULT 1;"),
+        ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD PRIMARY KEY (a), ADD CHECK (b > 0);\nALTER TABLE s.t ADD UNIQUE (b);", "CREATE UNLOGGED TABLE s.t (a int NOT NULL, b int, CONSTRAINT t_b_check CHECK ((b > 0)), CONSTRAINT t_b_key UNIQUE (b), CONSTRAINT t_pkey PRIMARY KEY (a));"),
+        ("CREATE UNLOGGED TABLE s.t (a int, b text) WITH (fillfactor=40);\nALTER TABLE s.t SET (fillfactor=50);\nALTER TABLE s.t ALTER b SET STORAGE EXTERNAL;\nALTER TABLE s.t ALTER b SET COMPRESSION lz4;\nALTER TABLE s.t SET TABLESPACE x;\nALTER TABLE s.t SET ACCESS METHOD y;\nALTER TABLE s.t INHERIT s.p;\nALTER TABLE s.t ALTER a ADD GENERATED ALWAYS AS IDENTITY (START 5);\nALTER TABLE s.t SET LOGGED;", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (START 5) NOT NULL, b text STORAGE external COMPRESSION lz4) INHERITS (s.p) USING y WITH (fillfactor='50') TABLESPACE x;"),
+        ("CREATE TABLE s.t (a int) INHERITS (s.p);\nALTER TABLE s.t SET UNLOGGED;", "CREATE UNLOGGED TABLE s.t (a int) INHERITS (s.p);"),
     ] {
         assert!(same(project, db), "{project}");
         assert!(same(db, project), "{project}");
@@ -1286,7 +1333,16 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         "CREATE TABLE s.t PARTITION OF s.p FOR VALUES IN (1);",
         "CREATE TABLE s.t PARTITION OF s.p FOR VALUES IN (2);",
         "CREATE TABLE s.t PARTITION OF s.p DEFAULT;",
+        "CREATE TABLE s.t (a int NOT NULL NO INHERIT, b text);",
+        "CREATE UNLOGGED TABLE s.t (a int NOT NULL, b text);",
+        "CREATE UNLOGGED TABLE s.t (a int, b text);\nALTER TABLE s.t ADD NOT NULL a NOT VALID;",
+        "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME foo), b text);",
+        "CREATE TABLE s.t (a int, b text) INHERITS (s.p);\nALTER TABLE s.t ALTER c SET DEFAULT 1;",
+        "CREATE TABLE s.t (a int, b text) INHERITS (s.p);\nALTER TABLE s.t ALTER c SET NOT NULL;",
         "CREATE TABLE s.t OF s.ty;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b SET STORAGE EXTERNAL;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b SET COMPRESSION lz4;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b ADD GENERATED ALWAYS AS IDENTITY;",
         "CREATE TABLE s.t OF s.ty (a WITH OPTIONS NOT NULL);",
         "CREATE TABLE s.t (a int, b text STORAGE EXTERNAL);",
         "CREATE TABLE s.t (a int, b text STORAGE MAIN);",
@@ -1398,4 +1454,48 @@ fn a_key_towards_a_table_kept_as_text_needs_no_columns() {
             assert_eq!(run(&p, &t("b"), None, &o).changes.len(), 1, "{p}");
         }
     }
+}
+
+/// The tablespace of an index that the Project does not say is left out, and said.
+#[test]
+fn the_tablespace_of_an_index_follows_the_project() {
+    use open_schema_core::compare::follow_project;
+    let sql = |place: &str| format!("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a){place} WHERE a > 0;\nCREATE INDEX j ON s.t (a);");
+    let (with, without) = (sql(" TABLESPACE \"Fast\""), sql(""));
+    let d = ds("");
+    let o = opts(&d);
+    let follow = |p: &str, base: Option<&Baseline>| {
+        let mut db = sch(&with);
+        let w = follow_project(&sch(p), base, &mut db, &[]);
+        (compare(&sch(p), &db, base, &o).changes.len(), w)
+    };
+    let (changes, w) = follow(&without, None);
+    assert_eq!((changes, w.len()), (0, 1));
+    assert!(w[0].contains("s.t") && w[0].contains("i TABLESPACE \"Fast\""), "{w:?}");
+    assert_eq!(follow(&with, None), (0, vec![]));
+    // An index that the Project does not have, or in another place, keeps its own.
+    assert_eq!(follow("CREATE TABLE s.t (a int);\nCREATE INDEX j ON s.t (a);", None), (1, vec![]));
+    assert_eq!(follow(&sql(" TABLESPACE other"), None), (1, vec![]));
+    // Removed from the Project: as the baseline has it.
+    let b = base(&without, &without, &o);
+    assert_eq!(follow("CREATE TABLE s.t (a int);", Some(&b)).1.len(), 1);
+}
+
+#[test]
+fn a_schema_in_use_is_not_a_removed_one() {
+    let d = ds("");
+    let o = opts(&d);
+    let table = "CREATE TABLE ab.t (id int);";
+    let db = format!("CREATE SCHEMA ab; {table}");
+    let clean = |p: &str, b: Option<(&str, &str)>| assert_eq!(ids(&run(p, &db, b, &o)), Vec::<&str>::new(), "{p}");
+    clean(table, None);
+    clean(table, Some((table, &db)));
+    clean(table, Some((&db, &db)));
+    // A view uses it too; nothing left in it, it is removed as before.
+    let c = run("CREATE VIEW ab.v AS SELECT 1 AS x;", &db, Some((&db, &db)), &o);
+    assert_eq!(ids(&c), ["table:ab.t", "view:ab.v"]);
+    let c = run("", &db, Some((&db, &db)), &o);
+    assert_eq!((side(&c, "schema:ab"), side(&c, "table:ab.t")), (Side::Project, Side::Project));
+    // Only in the database: Sync still brings it.
+    assert_eq!(side(&run("", &db, Some(("", "")), &o), "schema:ab"), Side::Db);
 }

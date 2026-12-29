@@ -6,6 +6,7 @@
 //! `reset --hard`, `clean`, `push --force` or `checkout -- .`; the only commands that rewrite the
 //! working tree are a merge, a stash round trip, and a conflict resolution the user picked per file.
 
+use crate::model::Schema;
 use crate::ops::State;
 use crate::project::{CONFIG_FILE, Project};
 use crate::review::{self, Change, ReviewItem, Target};
@@ -566,7 +567,20 @@ pub fn refs(dir: &Path) -> Res<Vec<RefInfo>> {
 
 /// The Project as it was at a commit or branch (`None` before the first commit).
 pub fn state_at(dir: &Path, rev: Option<&str>) -> Res<State> {
-    let Some(rev) = rev else { return Ok(State::default()) };
+    let Some(p) = rev.map(|r| project_at(dir, r)).transpose()?.flatten() else { return Ok(State::default()) };
+    Ok(State { dialect: p.schema.dialect, tables: p.schema.tables, opaque: p.schema.opaque, diagrams: p.diagrams })
+}
+
+/// The Schema SQL as it was at a commit or branch, to write a script from it: an error when a file
+/// could not be read.
+pub fn schema_at(dir: &Path, rev: &str) -> Res<Schema> {
+    let Some(p) = project_at(dir, rev)? else { return Ok(Schema::default()) };
+    p.check_sql_files().map_err(|e| format!("{rev}: {e}"))?;
+    Ok(Schema { dialect: p.schema.dialect, tables: p.schema.tables, opaque: p.schema.opaque, ..Schema::default() })
+}
+
+/// `None` when the commit has no Project.
+fn project_at(dir: &Path, rev: &str) -> Res<Option<Project>> {
     safe_arg(rev, crate::lang::pick("Riferimento", "reference"))?;
     let oid = ok(dir, &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")]).map_err(|_| crate::tr!("Riferimento Git sconosciuto: {rev}", "Unknown Git reference: {rev}"))?;
     let prefix = ok(dir, &["rev-parse", "--show-prefix"])?;
@@ -586,10 +600,9 @@ pub fn state_at(dir: &Path, rev: Option<&str>) -> Res<State> {
         std::fs::File::create(&to).and_then(|mut f| f.write_all(&content)).map_err(|e| format!("{rel}: {e}"))?;
     }
     if !tmp.path().join(CONFIG_FILE).is_file() {
-        return Ok(State::default());
+        return Ok(None);
     }
-    let p = Project::open(tmp.path())?;
-    Ok(State { dialect: p.schema.dialect, tables: p.schema.tables, opaque: p.schema.opaque, diagrams: p.diagrams })
+    Project::open(tmp.path()).map(Some)
 }
 
 /// What differs between the open Project and a commit or branch.

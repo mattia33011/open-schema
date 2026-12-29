@@ -71,7 +71,7 @@ fn apply(what: &str, script: &str) {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     let (ok, err) = psql(&format!("{pre}{script}"));
-    let _ = Command::new("docker").args(["rm", "-f", &id]).output();
+    let _ = Command::new("docker").args(["rm", "-f", "-v", &id]).output();
     if std::env::var("OPEN_SCHEMA_ALL_ERRORS").is_ok() {
         eprintln!("{err}");
     }

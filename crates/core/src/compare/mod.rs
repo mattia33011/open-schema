@@ -22,6 +22,7 @@ pub use serial::follow_serials;
 use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource};
 use crate::model::*;
 use crate::sql::write::terminate;
+use crate::sql::language::Domains;
 use crate::sql::Language;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,6 +51,16 @@ pub struct Rename {
     /// Guessed from the database (same structure under a new name): the user confirms it. `false`
     /// for renames declared in the Project with `@prior`.
     pub proposed: bool,
+}
+
+impl Rename {
+    /// The old name of a table that is now `now`.
+    pub(crate) fn old_table(&self, now: &QName) -> QName {
+        // Almost always the same schema, whose name may have a dot.
+        let same = self.from.strip_prefix(now.schema.as_str()).and_then(|t| t.strip_prefix('.')).map(|name| (now.schema.as_str(), name));
+        let (schema, name) = same.or_else(|| self.from.split_once('.')).unwrap_or((&now.schema, &self.from));
+        QName::new(schema, name)
+    }
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -117,7 +128,7 @@ fn strip_table(t: &mut Table) {
 }
 
 /// Opaque statements of a table that the model did not take are grouped with the table.
-fn group_kind(kind: &str) -> &str {
+pub(crate) fn group_kind(kind: &str) -> &str {
     if kind == "table-part" { "table" } else { kind }
 }
 
@@ -230,9 +241,9 @@ fn primary_key(lang: &dyn Language, s: &Schema, table: &QName) -> Vec<String> {
 }
 
 /// The parts of one table present on both sides; `s` is the schema it belongs to.
-fn parts(lang: &dyn Language, s: &Schema, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
+fn parts(lang: &dyn Language, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
-    let k = lang.comparable_table(t);
+    let k = lang.comparable_table(t, domains);
     for (c, k) in t.columns.iter().zip(&k.columns) {
         m.insert(Part::Column { name: c.name.clone() }, Text { norm: column_text(lang, &t.name, k), show: column_text(lang, &t.name, c) });
     }
@@ -289,7 +300,7 @@ pub(crate) fn sequence_owners(lang: &dyn Language, s: &Schema) -> BTreeMap<QName
 }
 
 /// Groups of opaque statements (and GRANTs per object) by key.
-fn objects(lang: &dyn Language, s: &Schema, owners: &Owners) -> BTreeMap<ItemKey, Text> {
+fn objects(lang: &dyn Language, s: &Schema, domains: &Domains, owners: &Owners) -> BTreeMap<ItemKey, Text> {
     let mut groups: BTreeMap<ItemKey, Vec<&Opaque>> = BTreeMap::new();
     for o in &s.opaque {
         let Some(n) = &o.name else { continue };
@@ -306,11 +317,11 @@ fn objects(lang: &dyn Language, s: &Schema, owners: &Owners) -> BTreeMap<ItemKey
             }
             let show = v.iter().map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
             if matches!(&k.part, Part::Object { object } if object == "table")
-                && let Some(norm) = lang.comparable_text_table(&v, &|q| primary_key(lang, s, q))
+                && let Some(norm) = lang.comparable_text_table(&v, &|q| primary_key(lang, s, q), domains)
             {
                 return (k, Text { norm, show });
             }
-            let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_statement(&o.sql)).collect();
+            let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_object(&o.sql, domains)).collect();
             norm.sort();
             (k, Text { norm: norm.join(";\n"), show })
         })
@@ -338,7 +349,7 @@ pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
 
 /// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
 /// Triggers, kept as text, stay: a rename only guessed leaves their difference to Sync.
-fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
+pub(crate) fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
     let Ok(lang) = s.dialect.language() else { return };
     if let Some(mut t) = s.tables.remove(from) {
         t.name = to.clone();
@@ -499,12 +510,13 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     let mut items: BTreeMap<ItemKey, [Option<Text>; 4]> = BTreeMap::new();
     let owner = |q: &QName| !o.ds.ignore_owner && s.p.tables.get(q).is_some_and(|t| t.owner.is_some());
     let names: BTreeSet<QName> = [&s.p, &s.d, &s.bp, &s.bd].iter().flat_map(|x| x.tables.keys().cloned()).collect();
+    let domains = [&s.p, &s.d, &s.bp, &s.bd].map(|x| lang.domains(x));
     for q in &names {
         let sides = [&s.p, &s.d, &s.bp, &s.bd].map(|x| x.tables.get(q));
         if sides[0].is_some() && sides[1].is_some() {
             let own = owner(q);
             let from = [&s.p, &s.d, &s.bp, &s.bd];
-            let ps = [0, 1, 2, 3].map(|i| sides[i].map(|t| parts(lang, from[i], t, own)).unwrap_or_default());
+            let ps = [0, 1, 2, 3].map(|i| sides[i].map(|t| parts(lang, from[i], &domains[i], t, own)).unwrap_or_default());
             let keys: BTreeSet<&Part> = ps.iter().flat_map(|m| m.keys()).collect();
             for part in keys {
                 let k = ItemKey::new(q.clone(), part.clone());
@@ -523,7 +535,8 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     }
     let states = |x: &&Opaque| x.kind == "sequence" && lang.read_sequence(&[*x], None).is_some_and(|s| s.states_owner);
     let counted: BTreeSet<QName> = s.p.opaque.iter().chain(&s.d.opaque).filter(states).filter_map(|x| x.name.clone()).collect();
-    let objs = [&s.p, &s.d, &s.bp, &s.bd].map(|x| {
+    let objs = [0, 1, 2, 3].map(|i| {
+        let x = [&s.p, &s.d, &s.bp, &s.bd][i];
         let mut stated_apart = sequence_owners(lang, x);
         // A baseline written before the owner was compared may not have it: it is not a change.
         if std::ptr::eq(x, &s.bd) {
@@ -531,13 +544,18 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
                 stated_apart.entry(q).or_insert(c);
             }
         }
-        objects(lang, x, &Owners { counted: counted.clone(), stated_apart })
+        objects(lang, x, &domains[i], &Owners { counted: counted.clone(), stated_apart })
     });
     cmp.unnamed = [&s.p, &s.d].iter().map(|x| x.opaque.iter().filter(|o| o.name.is_none()).count() as u32).sum();
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
+    let in_use: BTreeSet<&str> = s.p.tables.keys().chain(s.p.opaque.iter().filter_map(|o| o.name.as_ref())).map(|q| q.schema.as_str()).collect();
     for k in okeys {
         // GRANTs are compared only for objects whose GRANTs the Project manages.
         if k.part == Part::Grants && !objs[0].contains_key(k) {
+            continue;
+        }
+        // A schema the Project uses without creating it is not a removed one: the plan creates it when needed.
+        if matches!(&k.part, Part::Object { object } if object == "schema") && !objs[0].contains_key(k) && in_use.contains(k.name.schema.as_str()) {
             continue;
         }
         items.insert(k.clone(), [0, 1, 2, 3].map(|i| objs[i].get(k).cloned()));
