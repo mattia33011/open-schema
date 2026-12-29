@@ -504,3 +504,24 @@ async fn lint_errors_block_tables_with_dots_in_their_names() {
     let blocked: Vec<String> = c.cmp.changes.iter().filter(|x| x.blocked.is_some()).map(|x| x.key.name.to_string()).collect();
     assert_eq!(blocked, ["a.b.t", "public.x.y"]);
 }
+
+/// A file with a byte order mark says the same things as one without.
+#[tokio::test]
+async fn a_byte_order_mark_is_no_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let mut files = vec![s.root().join("open-schema.yaml")];
+    let mut dirs = vec![s.root().join("schema")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { dirs.push(p) } else { files.push(p) }
+        }
+    }
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(f, format!("\u{feff}{text}")).unwrap();
+    }
+    assert_clean(&s, "dev").await;
+}

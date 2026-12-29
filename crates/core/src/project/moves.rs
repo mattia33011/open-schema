@@ -251,6 +251,7 @@ fn objects(dialect: Dialect, sql: &str) -> Option<Objects> {
 /// kept for its other content. `None` when nothing was dropped or the cut would change anything else.
 pub(super) fn without_dropped(schema: &Schema, moves: &Moves, path: &str, text: &str) -> Option<String> {
     let lang = schema.dialect.language().ok()?;
+    let text = super::without_mark(text);
     let (stmts, _) = lang.parse(text).ok()?;
     let mut before = lang.assemble(vec![(String::new(), stmts.clone())]).0;
     let kept_as_text = |t: &QName| schema.opaque.iter().any(|o| o.kind.starts_with("table") && o.name.as_ref() == Some(t));
