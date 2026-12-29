@@ -3,11 +3,12 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { schemaColor } from '../lib/model';
 import { tr } from '../lib/lang';
 
-/** A schema of a comparison: collapsible, with its counter and (when `onAll` is set) a checkbox that selects/deselects every item inside. */
-export function SchemaSection({ schema, total, picked, onAll, disabled, children }: { schema: string; total: number; picked?: number; onAll?: (on: boolean) => void; disabled?: boolean; children: ReactNode }) {
+/** A schema of a comparison: collapsible, with its counter and (when `onAll` is set) a checkbox that selects/deselects every item inside. `plain`: the database has no schemas, only the items are shown. */
+export function SchemaSection({ plain, schema, total, picked, onAll, disabled, children }: { plain?: boolean; schema: string; total: number; picked?: number; onAll?: (on: boolean) => void; disabled?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(true);
   const box = useRef<HTMLInputElement>(null);
   useEffect(() => { if (box.current && picked !== undefined) box.current.indeterminate = picked > 0 && picked < total; }, [picked, total]);
+  if (plain) return <>{children}</>;
   return (
     <section aria-label={`Schema ${schema}`} className="schema">
       <div className="schema-h">

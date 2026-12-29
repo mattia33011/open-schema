@@ -3,7 +3,7 @@ import { Dialog } from './ui';
 import { tr } from '../lib/lang';
 
 /** The single "Sincronizza" entry: which way to go, before choosing the objects. */
-export function SyncChoiceDialog({ env, onChoose, onClose }: { env?: string; onChoose: (way: 'sync' | 'apply') => void; onClose: () => void }) {
+export function SyncChoiceDialog({ env, schemas, onChoose, onClose }: { env?: string; /** The database has schemas. */ schemas: boolean; onChoose: (way: 'sync' | 'apply') => void; onClose: () => void }) {
   const card = (way: 'sync' | 'apply', tag: string, title: string, text: string, from: 'db' | 'project') => {
     const [A, B] = from === 'db' ? [Database, FolderOpen] : [FolderOpen, Database];
     return (
@@ -14,7 +14,7 @@ export function SyncChoiceDialog({ env, onChoose, onClose }: { env?: string; onC
     );
   };
   return (
-    <Dialog width={640} title={tr('Sincronizza', 'Synchronize')} sub={tr('Scegli la direzione. Poi sceglierai gli oggetti, schema per schema.', 'Choose the direction. Then you choose the objects, schema by schema.')} onClose={onClose}
+    <Dialog width={640} title={tr('Sincronizza', 'Synchronize')} sub={schemas ? tr('Scegli la direzione. Poi sceglierai gli oggetti, schema per schema.', 'Choose the direction. Then you choose the objects, schema by schema.') : tr('Scegli la direzione. Poi sceglierai gli oggetti.', 'Choose the direction. Then you choose the objects.')} onClose={onClose}
       footer={<>{env && <span className="muted env-note"><span className="dot" />{tr('Ambiente ', 'Environment ')}{env}</span>}<span className="spacer" /><button className="btn" onClick={onClose}>{tr('Annulla', 'Cancel')}</button></>}>
       <div className="dlg-body" style={{ display: 'grid', gap: 12 }}>
         {card('sync', tr('Più usata', 'Most used'), tr('Importa nel Progetto dal database', 'Import into the Project from the database'), tr('Porta nel Progetto le modifiche trovate nel database.', 'Brings the changes found in the database into the Project.'), 'db')}

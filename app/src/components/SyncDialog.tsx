@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { ApplyResult } from '../api/bindings';
+import type { ApplyResult, DialectInfo } from '../api/bindings';
 import { core, errorText, type CompareView } from '../api/core';
 import { bySchema, clock, conflicts as conflictsOf, counters, defaultSelection, groups, ignorePath, items, label, seconds, syncChoice, type Pick } from '../lib/datasource';
 import { ChangeRow } from './ChangeRow';
@@ -11,7 +11,7 @@ import { tr } from '../lib/lang';
 const PICKS = (): [Pick, string][] => [['db', tr('Prendi il DB', 'Take the DB')], ['project', tr('Tieni il Progetto', 'Keep the Project')], ['skip', tr('Ignora per ora', 'Ignore for now')]];
 
 /** Sync (SPEC §5.4, screen 02): choose what to take from the database into the Project. */
-export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: string; schemas: string[]; project: string; onClose: () => void; onImported: (r: ApplyResult) => void }) {
+export function SyncDialog({ id, dialect, schemas, project, onClose, onImported }: { id: string; dialect: DialectInfo; schemas: string[]; project: string; onClose: () => void; onImported: (r: ApplyResult) => void }) {
   const [selected, setSelected] = useState(new Set<string>());
   const [picks, setPicks] = useState<Record<string, Pick>>({});
   const [split, setSplit] = useState(new Set<string>());
@@ -51,7 +51,7 @@ export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: 
 
   return (
     <Dialog width={880} title={tr('Sincronizza dal datasource', 'Synchronize from the datasource')} onClose={onClose}
-      sub={<>{cv && <>{tr('Differenze tra il database ', 'Differences between the database ')}<b>{cv.database}</b> (PostgreSQL {cv.version}{tr(') e il Progetto ', ') and the Project ')}<b>{project}</b>{tr('. Seleziona cosa importare nel Progetto.', '. Select what to import into the Project.')}</>}
+      sub={<>{cv && <>{tr('Differenze tra il database ', 'Differences between the database ')}<b>{cv.database}</b> ({dialect.label} {cv.version}{tr(') e il Progetto ', ') and the Project ')}<b>{project}</b>{tr('. Seleziona cosa importare nel Progetto.', '. Select what to import into the Project.')}</>}
         <Steps labels={[tr('Direzione', 'Direction'), tr('Scegli gli oggetti', 'Choose the objects'), tr('Importa', 'Import')]} current={1} route={cv && <>{cv.database} → {project}</>} /></>}
       footer={<>
         <span className="muted" role="status">{n}{tr(' di ', ' of ')}{list.length + clashes.length}{tr(' selezionate', ' selected')}</span>
@@ -78,7 +78,7 @@ export function SyncDialog({ id, schemas, project, onClose, onImported }: { id: 
               const ids = sc.changes.filter((c) => !ignored.has(c.id)).map((c) => c.id);
               const picked = ids.filter((i) => selected.has(i)).length;
               return (
-                <SchemaSection key={sc.schema} schema={sc.schema} total={ids.length} picked={picked}
+                <SchemaSection key={sc.schema} plain={!dialect.capabilities.schemas} schema={sc.schema} total={ids.length} picked={picked}
                   onAll={(on) => setSelected((cur) => { const n = new Set(cur); for (const i of ids) { if (on) n.add(i); else n.delete(i); } return n; })}>
                   {groups(sc.changes, 'db').map((g) => (
                     <section key={g.key} aria-label={g.title}>

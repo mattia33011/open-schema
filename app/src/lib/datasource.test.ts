@@ -213,6 +213,12 @@ describe('form', () => {
     const d = datasourceOf({ ...f, id: ' x ', database: 'd', user: 'u' });
     expect(d).toMatchObject({ id: 'x', port: 5432, ssh: null, ssl_root_cert: null, role_map: {}, include: [] });
   });
+  it('a new one is of the dialect of the Project, and a file has no port or tunnel to check', () => {
+    const f = { ...formOf(undefined, 'sqlite'), port: '', ssh: true, ssh_port: 'x' };
+    expect(formOf(full, 'sqlite').dialect).toBe('postgres');
+    expect(datasourceOf(f, undefined, false)).toMatchObject({ dialect: 'sqlite', ssh: null });
+    expect(datasourceOf(f)).toMatch(/porta/i);
+  });
   it('ssh without user or port', () => {
     const d = datasourceOf({ ...formOf(), ssh: true, ssh_host: ' b ' });
     expect(d).toMatchObject({ ssh: { host: 'b', user: null, port: null } });

@@ -13,6 +13,10 @@ fn bindings_are_up_to_date() {
     let cfg = Config::new();
     let decls = [
         open_schema_core::dialect::Dialect::decl(&cfg),
+        open_schema_core::dialect::Source::decl(&cfg),
+        open_schema_core::dialect::ApplyChoices::decl(&cfg),
+        open_schema_core::dialect::Capabilities::decl(&cfg),
+        open_schema_core::dialect::DialectInfo::decl(&cfg),
         QName::decl(&cfg),
         Annotation::decl(&cfg),
         Identity::decl(&cfg),

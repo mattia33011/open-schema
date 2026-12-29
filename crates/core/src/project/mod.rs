@@ -5,6 +5,7 @@ pub mod diagram;
 pub mod layout;
 pub(crate) mod moves;
 
+use crate::dialect::Dialect;
 use crate::model::*;
 pub use config::Config;
 pub use diagram::Diagram;
@@ -75,13 +76,18 @@ fn issue(severity: Severity, code: &str, message: String, file: &str) -> Issue {
 impl Project {
     /// Creates `open-schema.yaml`, `schema/` and `diagrams/` in an existing or new folder.
     pub fn create(root: impl Into<PathBuf>, name: &str) -> Result<Self, String> {
+        Self::create_for(Dialect::default(), root, name)
+    }
+
+    /// [`Project::create`] for a database, which then never changes.
+    pub fn create_for(dialect: Dialect, root: impl Into<PathBuf>, name: &str) -> Result<Self, String> {
         let root = root.into();
         if root.join(CONFIG_FILE).exists() {
             return Err(crate::tr!("{} contiene già un Progetto", "{} already contains a Project", root.display()));
         }
         fs::create_dir_all(root.join("schema")).map_err(|e| e.to_string())?;
         fs::create_dir_all(root.join("diagrams")).map_err(|e| e.to_string())?;
-        fs::write(root.join(CONFIG_FILE), Config::new(name).to_yaml()).map_err(|e| e.to_string())?;
+        fs::write(root.join(CONFIG_FILE), Config { dialect, ..Config::new(name) }.to_yaml()).map_err(|e| e.to_string())?;
         Self::open(root)
     }
 

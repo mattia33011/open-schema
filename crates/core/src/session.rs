@@ -2,6 +2,7 @@
 //! both drive a `Session`; autosave and the file watcher only call [`Session::save`] and
 //! [`Session::reload_from_disk`].
 
+use crate::dialect::Dialect;
 use crate::model::*;
 use crate::ops::{apply_diagram_op, apply_model_op, DiagramOp, ModelOp, State};
 use crate::project::moves::{Moves, StepIds, Track};
@@ -58,6 +59,7 @@ pub struct ObjectSummary {
 pub struct ProjectView {
     pub root: String,
     pub name: String,
+    pub dialect: Dialect,
     pub tables: Vec<Table>,
     pub objects: Vec<ObjectSummary>,
     pub diagrams: BTreeMap<String, Diagram>,
@@ -391,6 +393,7 @@ impl Session {
         ProjectView {
             root: p.root.to_string_lossy().into_owned(),
             name: p.config.name.clone(),
+            dialect: p.config.dialect,
             tables: p.schema.tables.values().cloned().collect(),
             objects: self.objects(),
             diagrams: p.diagrams.clone(),

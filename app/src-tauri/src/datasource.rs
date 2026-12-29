@@ -12,7 +12,7 @@ use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
 use open_schema_db::apply::{log, Outcome};
 use open_schema_db::driver::TestReport;
-use open_schema_db::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, test_connection, uncommitted, Compared, Conn};
+use open_schema_db::flow::{read_table, build_plan, by_id, finish_sync, list_schemas, options, run_apply, run_compare, same_dialect, test_connection, uncommitted, Compared, Conn};
 use open_schema_drivers::driver;
 use open_schema_db::secret::{pgpass_path, Keyring, OsKeyring, Secrets};
 use serde::Serialize;
@@ -179,6 +179,10 @@ pub async fn ds_test(ds: Datasource, password: Option<String>) -> Res<TestReport
 #[tauri::command(async)]
 pub fn target_set(state: State<'_, AppState>, env: String, id: Option<String>) -> Res<DatasourcesView> {
     let root = root(&state)?;
+    let all = Datasources::load(&ds_path()?)?;
+    if let Some(ds) = id.as_deref().and_then(|id| all.get(id)) {
+        with_session(&state, |s| same_dialect(&s.project, ds))?;
+    }
     let mut t = Targets::load(&root)?;
     t.set(&env, id.as_deref());
     t.save(&root)?;
@@ -312,7 +316,7 @@ pub async fn plan_build(state: State<'_, AppState>, pending: State<'_, Pending>,
     let p = build_plan(&mut cur.conn, &project, &cur.compared, &selected, &options).await?;
     let c = &cur.compared;
     let token = TOKENS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let v = PlanView { token, script: script(&p, &format!("{} → {} · PostgreSQL {}", project.config.name, c.database, c.version), &options), plan: p.clone(), database: c.database.clone(), protected: c.target.protected, read_only: c.target.ds.read_only };
+    let v = PlanView { token, script: script(&p, &format!("{} → {} · {} {}", project.config.name, c.database, project.config.dialect.label(), c.version), &options), plan: p.clone(), database: c.database.clone(), protected: c.target.protected, read_only: c.target.ds.read_only };
     cur.plan = Some(Planned { plan: p, options, project, token });
     Ok(v)
 }

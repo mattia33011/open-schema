@@ -473,3 +473,58 @@ test('Apply: when the first plan fails the selection can still change', async ({
   await expect(d.getByRole('alert')).toContainText('boom');
   await d.getByLabel('Seleziona shop.gift_cards').uncheck();
 });
+
+test.describe('a database in a file, without schemas, roles and Apply options', () => {
+  const server = { source: 'server', schemas: true, roles: true, comments: true, transactional_ddl: true, apply: { single_transaction: true, concurrently: true, not_valid: true }, objects: [] };
+  const file = { source: 'file', schemas: false, roles: false, comments: false, transactional_ddl: true, apply: { single_transaction: false, concurrently: false, not_valid: false }, objects: [] };
+  const dialects = [{ id: 'postgres', label: 'PostgreSQL', capabilities: server }, { id: 'sqlite', label: 'SQLite', capabilities: file }];
+  const environments = [{ name: 'dev', color: null, protected: false, datasource: 'local' }, { name: 'staging', color: null, protected: false, datasource: null }];
+  const extra = { dialects, view: { ...VIEW, dialect: 'sqlite' }, ds: { ...DS, datasources: [shop('local', { dialect: 'sqlite' }), shop('shop-dev')], environments } };
+
+  test('the Datasource fields follow the kind of database', async ({ page }) => {
+    await boot(page, extra);
+    await viaMore(page, 'Datasource…');
+    const d = dialog(page, 'Datasource');
+    await expect(d).toContainText('Le connessioni a PostgreSQL, SQLite.');
+    for (const l of ['Host', 'Porta', 'Database', 'Utente', 'Password', 'Mappa dei ruoli (logico = reale)', 'Ignora i proprietari']) await expect(d.getByLabel(l, { exact: true })).toHaveCount(0);
+    await expect(d.getByRole('combobox', { name: 'SSL', exact: true })).toHaveCount(0);
+    await expect(d.getByLabel('Sola lettura')).toBeVisible();
+    // The kind of a saved datasource is shown, not changed; a new one starts from that of the Project.
+    await expect(d.getByRole('combobox', { name: 'Tipo di database' })).toHaveCount(0);
+    await d.getByRole('button', { name: 'Aggiungi' }).click();
+    const kind = d.getByRole('combobox', { name: 'Tipo di database' });
+    await expect(kind).toContainText('SQLite');
+    await choose(page, kind, 'PostgreSQL');
+    await expect(d.getByLabel('Host', { exact: true })).toBeVisible();
+    await expect(d.getByLabel('Mappa dei ruoli (logico = reale)')).toBeVisible();
+  });
+
+  test('an environment is linked only to datasources of the dialect of the Project', async ({ page }) => {
+    await boot(page, extra);
+    await viaMore(page, 'Datasource…');
+    await dialog(page, 'Datasource').getByRole('combobox', { name: 'Datasource per staging' }).click();
+    await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['(nessuno)', 'Shop local']);
+  });
+
+  test('Sync and Apply skip the schemas, and Apply has no options', async ({ page }) => {
+    await boot(page, extra);
+    const way = async (name: string) => {
+      await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+      await expect(dialog(page, 'Sincronizza')).not.toContainText('schema per schema');
+      await dialog(page, 'Sincronizza').getByRole('button', { name }).click();
+    };
+    await way('Importa nel Progetto dal database');
+    const sync = dialog(page, 'Sincronizza dal datasource');
+    await expect(sync).toContainText('(SQLite 16.4)');
+    await expect(sync.getByText('coupons').first()).toBeVisible();
+    await expect(sync.locator('.schema-h')).toHaveCount(0);
+    expect(await last(page, 'compare_run')).toMatchObject({ schemas: [] });
+    expect((await calls(page)).some((c) => c.cmd === 'schemas_list')).toBe(false);
+    await sync.getByRole('button', { name: 'Annulla' }).click();
+    await way('Importa nel database dal Progetto');
+    const apply = dialog(page, 'Applica al database');
+    await expect(apply).toContainText('Script DDL · SQLite 16.4');
+    await expect(apply.getByRole('group', { name: 'Opzioni' })).toHaveCount(0);
+    await expect(apply.locator('.schema-h')).toHaveCount(0);
+  });
+});

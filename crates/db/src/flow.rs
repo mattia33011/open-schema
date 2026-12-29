@@ -67,8 +67,18 @@ pub fn by_env(project: &Project, all: &Datasources, env: &str) -> Result<Target,
 
 pub fn by_id(project: &Project, all: &Datasources, id: &str) -> Result<Target, String> {
     let ds = all.get(id).cloned().ok_or_else(|| open_schema_core::tr!("Datasource {id} non trovato in datasources.yaml", "Datasource {id} not found in datasources.yaml"))?;
+    same_dialect(project, &ds)?;
     let targets = Targets::load(&project.root)?;
     Ok(Target { env: targets.env_of(id).map(String::from), protected: protected(&project.config, &targets, id), ds })
+}
+
+/// A Project works only with databases of its own dialect.
+pub fn same_dialect(project: &Project, ds: &Datasource) -> Result<(), String> {
+    let (theirs, ours) = (ds.dialect, project.config.dialect);
+    if theirs == ours {
+        return Ok(());
+    }
+    Err(open_schema_core::tr!("Il datasource {} è un database {}, il Progetto è per {}", "The datasource {} is a {} database, the Project is for {}", ds.id, theirs.label(), ours.label()))
 }
 
 /// Tables with lint errors: never applied.
@@ -297,6 +307,22 @@ mod tests {
         // The limit on the rows does not depend on the driver.
         let rows = read_table(driver, &ds, &secrets, &QName::new("a", "b"), "c", 1_000_000).await.unwrap().rows;
         assert_eq!(rows, [[Some(MAX_ROWS.to_string())]]);
+    }
+
+    #[test]
+    fn a_datasource_of_another_dialect_is_refused() {
+        use open_schema_core::dialect::Dialect;
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::create(dir.path(), "x").unwrap();
+        let all = Datasources { datasources: vec![crate::secret::sample("x")] };
+        let mut t = Targets::default();
+        t.set("dev", Some("x"));
+        t.save(dir.path()).unwrap();
+        assert_eq!(by_env(&project, &all, "dev").unwrap().ds.id, "x");
+        project.config.dialect = Dialect::Sqlite;
+        for e in [by_env(&project, &all, "dev"), by_id(&project, &all, "x")] {
+            assert_eq!(e.unwrap_err(), "The datasource x is a PostgreSQL database, the Project is for SQLite");
+        }
     }
 
     #[tokio::test]

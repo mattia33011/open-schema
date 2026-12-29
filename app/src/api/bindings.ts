@@ -2,6 +2,42 @@
 
 export type Dialect = "postgres" | "mysql" | "mariadb" | "mssql" | "sqlite";
 
+export type Source = "server" | "file";
+
+export type ApplyChoices = { 
+/**
+ * Whether everything runs in one transaction; without the choice it always does.
+ */
+single_transaction: boolean, 
+/**
+ * Indexes built while the table is in use.
+ */
+concurrently: boolean, 
+/**
+ * Checks and foreign keys verified after they are added.
+ */
+not_valid: boolean, };
+
+export type Capabilities = { source: Source, schemas: boolean, 
+/**
+ * Owners, roles and grants.
+ */
+roles: boolean, 
+/**
+ * Whether the database keeps the comments; without it only the Project has them.
+ */
+comments: boolean, 
+/**
+ * Whether a transaction rolls back changes to the schema too.
+ */
+transactional_ddl: boolean, apply: ApplyChoices, 
+/**
+ * Kinds of object, as [`crate::model::Opaque::kind`] names them; every database has tables.
+ */
+objects: Array<string>, };
+
+export type DialectInfo = { id: Dialect, label: string, capabilities: Capabilities, };
+
 export type QName = { schema: string, name: string, };
 
 export type Annotation = { raw: string, };
@@ -126,7 +162,7 @@ review: Array<ReviewItem> | null, };
 
 export type ObjectSummary = { kind: string, name: QName | null, file: string | null, };
 
-export type ProjectView = { root: string, name: string, tables: Array<Table>, objects: Array<ObjectSummary>, diagrams: { [key in string]: Diagram }, issues: Array<Issue>, review: Array<ReviewItem>, can_undo: boolean, can_redo: boolean, };
+export type ProjectView = { root: string, name: string, dialect: Dialect, tables: Array<Table>, objects: Array<ObjectSummary>, diagrams: { [key in string]: Diagram }, issues: Array<Issue>, review: Array<ReviewItem>, can_undo: boolean, can_redo: boolean, };
 
 export type ApplyResult = { patch: Patch, can_undo: boolean, can_redo: boolean, };
 

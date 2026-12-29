@@ -1,5 +1,5 @@
 // Pure logic of the datasource screens (Sync, Applica, Diff, configuration). No React, no IPC.
-import type { CompareChange, Datasource, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
+import type { CompareChange, Datasource, Dialect, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
 import type { EnvView, Outcome, Status, StepOutcome } from '../api/core';
 import { decimal, tr } from './lang';
 
@@ -189,15 +189,16 @@ export const formatRoles = (m: Record<string, string> | undefined) => Object.ent
 
 /** The datasource form: every field as typed. */
 export interface Form {
-  id: string; name: string; host: string; port: string; database: string; user: string; ssl: SslMode; ssl_root_cert: string;
+  dialect: Dialect; id: string; name: string; host: string; port: string; database: string; user: string; ssl: SslMode; ssl_root_cert: string;
   ssh: boolean; ssh_host: string; ssh_user: string; ssh_port: string;
   read_only: boolean; ai_access: boolean; roles: string; ignore_owner: boolean; ignore_grants: boolean; include: string; exclude: string;
 }
 
 export const SSL_MODES: SslMode[] = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'];
 
-export function formOf(d?: Datasource): Form {
+export function formOf(d?: Datasource, dialect: Dialect = 'postgres'): Form {
   return {
+    dialect: d?.dialect ?? dialect,
     id: d?.id ?? '', name: d?.name ?? '', host: d?.host ?? 'localhost', port: String(d?.port ?? 5432), database: d?.database ?? '', user: d?.user ?? '',
     ssl: d?.ssl ?? 'prefer', ssl_root_cert: d?.ssl_root_cert ?? '',
     ssh: !!d?.ssh, ssh_host: d?.ssh?.host ?? '', ssh_user: d?.ssh?.user ?? '', ssh_port: d?.ssh?.port ? String(d.ssh.port) : '',
@@ -208,20 +209,20 @@ export function formOf(d?: Datasource): Form {
 
 const port = (v: string) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 65535 ? +v : undefined);
 
-/** The `Datasource` the core expects, or a message (the core validates the rest). */
-export function datasourceOf(f: Form, base?: Datasource): Datasource | string {
-  const p = port(f.port);
+/** The `Datasource` the core expects, or a message (the core validates the rest). `server`: the database is on a server, not in a file. */
+export function datasourceOf(f: Form, base?: Datasource, server = true): Datasource | string {
+  const p = server ? port(f.port) : 0;
   if (p === undefined) return tr('La porta deve essere un numero da 1 a 65535.', 'The port must be a number from 1 to 65535.');
   const roles = parseRoles(f.roles);
   if ('error' in roles) return roles.error;
   let ssh: Datasource['ssh'] = null;
-  if (f.ssh) {
+  if (server && f.ssh) {
     const sp = f.ssh_port.trim() ? port(f.ssh_port) : null;
     if (sp === undefined) return tr('La porta SSH deve essere un numero da 1 a 65535.', 'The SSH port must be a number from 1 to 65535.');
     ssh = { host: f.ssh_host.trim(), user: f.ssh_user.trim() || null, port: sp };
   }
   return {
-    ...base, id: f.id.trim(), name: f.name.trim(), dialect: 'postgres', host: f.host.trim(), port: p, database: f.database.trim(), user: f.user.trim(),
+    ...base, id: f.id.trim(), name: f.name.trim(), dialect: f.dialect, host: f.host.trim(), port: p, database: f.database.trim(), user: f.user.trim(),
     ssl: f.ssl, ssl_root_cert: f.ssl_root_cert.trim() || null, ssh, read_only: f.read_only, ai_access: f.ai_access,
     role_map: roles.map, ignore_owner: f.ignore_owner, ignore_grants: f.ignore_grants, include: ruleLines(f.include), exclude: ruleLines(f.exclude),
   };
