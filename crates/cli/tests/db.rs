@@ -251,3 +251,24 @@ fn a_file_that_cannot_be_read_stops_everything_that_compares() {
     std::fs::write(&file, text).unwrap();
     assert_eq!(cli.run(&["diff", "--env", "dev"]).code, 0);
 }
+
+#[test]
+fn uncommitted_files_have_their_own_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(dir.path()).args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).output().unwrap().status.success());
+    let list = || open_schema_db::flow::uncommitted(dir.path());
+    std::fs::create_dir(dir.path().join("schema")).unwrap();
+    for f in ["schema/città.sql", "schema/a.sql", "open-schema.yaml", "other.txt"] {
+        std::fs::write(dir.path().join(f), "x\n").unwrap();
+    }
+    assert!(list().is_empty(), "outside Git");
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "x"]);
+    assert!(list().is_empty());
+    for f in ["schema/città.sql", "schema/new one.sql", "other.txt"] {
+        std::fs::write(dir.path().join(f), "y\n").unwrap();
+    }
+    git(&["mv", "schema/a.sql", "schema/b.sql"]);
+    assert_eq!(list(), ["schema/b.sql", "schema/città.sql", "schema/new one.sql"]);
+}
