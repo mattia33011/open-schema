@@ -337,6 +337,34 @@ fn what_is_not_valid_is_written_after_the_table() {
     assert!(a.not_null && a.native_options.is_empty());
 }
 
+/// `USING INDEX` makes a key of the index; one with more than columns stays text.
+#[test]
+fn a_key_takes_the_place_of_its_index() {
+    let read = |sql: &str| assemble(vec![("a.sql".into(), parse_file(sql).unwrap().0)]).0;
+    let t = "CREATE TABLE t (a int, b int);\n";
+    let s = read(&format!("{t}ALTER TABLE t ADD CONSTRAINT k UNIQUE USING INDEX i;\nCREATE UNIQUE INDEX i ON t (b, a);\nCREATE UNIQUE INDEX j ON t (a);\nALTER TABLE t ADD PRIMARY KEY USING INDEX j;"));
+    assert_eq!(s.opaque.len(), 0, "{:?}", s.opaque);
+    let table = s.tables.values().next().unwrap();
+    assert!(table.indexes.is_empty());
+    assert_eq!(write_table(table), "CREATE TABLE public.t (\n  a integer,\n  b integer,\n  CONSTRAINT k UNIQUE (b, a),\n  CONSTRAINT j PRIMARY KEY (a)\n);\n");
+    for (index, key) in [("(a) INCLUDE (b)", ""), ("(a) WITH (fillfactor = 50)", ""), ("(a)", " DEFERRABLE"), ("((a + 1))", "")] {
+        let s = read(&format!("{t}CREATE UNIQUE INDEX i ON t {index};\nALTER TABLE t ADD UNIQUE USING INDEX i{key};"));
+        assert_eq!((s.opaque.len(), s.tables.values().next().unwrap().indexes.len()), (1, 1), "{index}");
+    }
+    // No such index.
+    assert_eq!(read(&format!("{t}ALTER TABLE t ADD UNIQUE USING INDEX i;")).opaque.len(), 1);
+}
+
+#[test]
+fn storage_goes_after_the_table_where_the_version_is_not_known() {
+    let s = assemble(vec![("a.sql".into(), parse_file("CREATE TABLE t (a text STORAGE EXTERNAL, b text STORAGE DEFAULT) WITH (fillfactor = 50);").unwrap().0)]).0;
+    let script = open_schema_core::ddl::full_script(&s).unwrap().join("\n");
+    assert!(script.contains("ALTER TABLE public.t ALTER COLUMN a SET STORAGE EXTERNAL;") && script.matches("STORAGE").count() == 1, "{script}");
+    let plan = |v: Option<&str>| s.dialect.language().unwrap().migrate(&Schema::default(), &s, &Default::default(), &Default::default(), v, &|r| r.to_string()).steps;
+    let created = |v: Option<&str>| plan(v).into_iter().find(|s| s.sql.starts_with("CREATE TABLE")).unwrap().sql;
+    assert!(created(Some("18.1")).contains("STORAGE EXTERNAL") && !created(Some("15.4")).contains("STORAGE") && !created(None).contains("STORAGE"));
+}
+
 /// Comments, owners and indexes are about the relation, not about what else has its name.
 #[test]
 fn statements_attach_to_the_relation_with_that_name() {

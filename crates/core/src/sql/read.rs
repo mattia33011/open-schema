@@ -338,6 +338,7 @@ fn opaque_item(node: &NodeEnum) -> Item {
         },
         // A check that is not valid cannot be in the `CREATE DOMAIN`.
         NodeEnum::AlterDomainStmt(d) if d.subtype == "C" && matches!(d.def.as_deref().and_then(constr), Some(c) if c.skip_validation) => ("type", name_list(&d.type_name)),
+        NodeEnum::AlterTableStmt(a) if a.objtype == ObjectType::ObjectView as i32 && a.cmds.len() == 1 && is_default(&a.cmds[0]) => ("view", a.relation.as_ref().map(qname)),
         // Of a table kept as text; next to any other table it has no name.
         NodeEnum::AlterTableStmt(a) if in_text_key(a) => ("table-part", a.relation.as_ref().map(qname)),
         _ => ("other", None),
@@ -352,6 +353,10 @@ fn in_text_key(a: &protobuf::AlterTableStmt) -> bool {
     let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice() else { return false };
     let known = matches!(AlterTableType::try_from(c.subtype), Ok(AtAddConstraint | AtSetRelOptions | AtSetStorage | AtSetCompression | AtSetTableSpace | AtSetAccessMethod | AtSetLogged | AtSetUnLogged | AtAddInherit | AtAddIdentity));
     known && a.objtype == ObjectType::ObjectTable as i32
+}
+
+fn is_default(command: &Node) -> bool {
+    matches!(&command.node, Some(NodeEnum::AlterTableCmd(c)) if c.subtype == AlterTableType::AtColumnDefault as i32)
 }
 
 fn is_schema_comment(node: &NodeEnum) -> bool {

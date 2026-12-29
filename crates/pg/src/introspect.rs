@@ -22,6 +22,8 @@ pub struct Catalog {
     pub sequences: Vec<SequenceRow>,
     /// Tables, partitioned tables, views and materialized views.
     pub relations: Vec<Relation>,
+    /// Before 16 there is no `SET STORAGE DEFAULT`.
+    pub old_storage: bool,
     /// `pg_get_functiondef` of functions and procedures.
     pub functions: Vec<(QName, String)>,
     /// `(object, COMMENT ON)` of the functions and the types.
@@ -120,6 +122,8 @@ pub struct ColumnRow {
     /// Only what differs from the default: the options of the identity sequence, `STORAGE`, `COMPRESSION`.
     pub sequence: Option<String>,
     pub storage: Option<String>,
+    /// The storage of its type.
+    pub usual_storage: String,
     pub compression: Option<String>,
     /// It comes from a parent of `INHERITS`, and the table does not define it too.
     pub inherited: bool,
@@ -203,7 +207,8 @@ fn column_changes(cat: &Catalog, r: &Relation) -> Vec<String> {
         }
         for (what, own, theirs) in [("STORAGE", &c.storage, up.and_then(|u| u.storage.as_ref())), ("COMPRESSION", &c.compression, up.and_then(|u| u.compression.as_ref()))] {
             if own.as_ref() != theirs {
-                out.push(format!("ALTER COLUMN {} SET {what} {}", quote_ident(&c.name), own.as_deref().unwrap_or("DEFAULT")));
+                let usual = if cat.old_storage && what == "STORAGE" { c.usual_storage.as_str() } else { "DEFAULT" };
+                out.push(format!("ALTER COLUMN {} SET {what} {}", quote_ident(&c.name), own.as_deref().unwrap_or(usual)));
             }
         }
     }
@@ -405,7 +410,11 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             }
         };
         add(&label, create);
-        if r.view.is_none() {
+        if r.view.is_some() {
+            for (c, d) in r.columns.iter().filter_map(|c| c.default.as_ref().map(|d| (c, d))) {
+                add(&label, format!("ALTER VIEW {q} ALTER COLUMN {} SET DEFAULT {d};", quote_ident(&c.name)));
+            }
+        } else {
             for change in column_changes(cat, r) {
                 add(&label, format!("ALTER TABLE {q} {change};"));
             }
@@ -521,7 +530,8 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
 }
 
 async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warnings: &mut Vec<String>) -> Result<Catalog, String> {
-    let mut cat = Catalog::default();
+    let old = rows(tx, "SELECT current_setting('server_version_num')::int < 160000").await?;
+    let mut cat = Catalog { old_storage: old.first().is_some_and(|r| r.get(0)), ..Default::default() };
     let ns = ns_clause(ds);
 
     for r in rows(tx, &format!("SELECT n.nspname::text, obj_description(n.oid, 'pg_namespace') FROM pg_namespace n WHERE {ns} AND n.nspname <> 'public' AND {} ORDER BY 1", not_ext("pg_namespace", "n.oid"))).await? {
@@ -672,7 +682,8 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
            WHERE sd.classid = 'pg_class'::regclass AND sd.refclassid = 'pg_class'::regclass AND sd.refobjid = a.attrelid AND sd.refobjsubid = a.attnum AND sd.deptype = 'i') END, \
          CASE WHEN c.relkind IN ('r', 'p') AND a.attstorage <> t.typstorage THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' WHEN 'x' THEN 'EXTENDED' END END, \
          CASE to_jsonb(a) ->> 'attcompression' WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' END, \
-         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition, coalesce(nn.connoinherit, false), CASE WHEN NOT nn.convalidated THEN nn.conname::text END \
+         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition, coalesce(nn.connoinherit, false), CASE WHEN NOT nn.convalidated THEN nn.conname::text END, \
+         CASE t.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' ELSE 'EXTENDED' END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
          LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey[1] = a.attnum \
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
@@ -682,7 +693,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, &columns).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             let collation = r.get::<_, Option<String>>(7).zip(r.get::<_, Option<String>>(8)).map(|(s, n)| QName::new(s, n));
-            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), compression: r.get(12), inherited: r.get(13), no_inherit: r.get(14), not_valid: r.get(15) });
+            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), usual_storage: r.get(16), compression: r.get(12), inherited: r.get(13), no_inherit: r.get(14), not_valid: r.get(15) });
         }
     }
     // Inherited constraints, indexes and triggers of partitions come from the parent.
@@ -856,7 +867,7 @@ mod tests {
     const EVIL: &str = r#"x"; DROP TABLE v; --"#;
 
     fn column(name: &str, ty: &str) -> ColumnRow {
-        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, compression: None, inherited: false, no_inherit: false, not_valid: None }
+        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, usual_storage: "PLAIN".into(), compression: None, inherited: false, no_inherit: false, not_valid: None }
     }
 
     fn relation(name: QName) -> Relation {
@@ -874,6 +885,7 @@ mod tests {
         t.constraints = vec![ConstraintRow { name: EVIL.into(), kind: 'f', def: format!("FOREIGN KEY (\"{}\") REFERENCES a.b(id)", EVIL.replace('"', "\"\"")), inherited: false, storage: None }];
         t.grants = vec![GrantRow { role: Some(EVIL.into()), privileges: vec!["SELECT".into()] }, GrantRow { role: None, privileges: vec!["SELECT".into()] }];
         let cat = Catalog {
+            old_storage: false,
             schemas: vec![SchemaRow { name: EVIL.into(), comment: Some("it's".into()) }],
             extensions: vec![(EVIL.into(), EVIL.into())],
             types: vec![TypeRow { name: QName::new(EVIL, EVIL), kind: TypeKind::Enum(vec!["it's".into(), "a'); DROP TABLE v; --".into()]) }],
@@ -934,6 +946,7 @@ mod tests {
         let mut view = relation(QName::new("public", "v"));
         view.view = Some(View { materialized: true, options: None, query: " SELECT 1 AS x;".into() });
         let cat = Catalog {
+            old_storage: false,
             sequences: vec![SequenceRow { name: QName::new("public", "s"), data_type: "integer".into(), numbers: ["1".into(), "1".into(), "1".into(), "100".into(), "1".into()], cycle: true, unlogged: false, owned_by: Some((parent.name.clone(), "d".into())) }],
             relations: vec![parent, child, view],
             ..Default::default()

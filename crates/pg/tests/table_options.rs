@@ -759,3 +759,37 @@ fn constants_that_postgres_computes_are_not_differences() {
         }
     }
 }
+
+/// Defaults of a view, keys made from an index, and `STORAGE` where a `CREATE TABLE` cannot have it (#269).
+#[test]
+fn rare_statements_are_read_and_run_again() {
+    let project = "CREATE TABLE public.t (a int NOT NULL, b text, c int); CREATE UNIQUE INDEX i ON public.t (a); ALTER TABLE public.t ADD CONSTRAINT pk PRIMARY KEY USING INDEX i;
+        CREATE UNIQUE INDEX j ON public.t (b, c); ALTER TABLE t ADD UNIQUE USING INDEX j;
+        CREATE VIEW public.v AS SELECT a, b FROM public.t; ALTER VIEW public.v ALTER COLUMN a SET DEFAULT 5; ALTER TABLE v ALTER b SET DEFAULT 'x';";
+    let stored = "CREATE TABLE public.p (a text, b int, n numeric); ALTER TABLE public.p ALTER a SET STORAGE EXTERNAL; ALTER TABLE public.p ALTER n SET STORAGE EXTERNAL;
+        CREATE TABLE public.q () INHERITS (public.p); ALTER TABLE public.q ALTER a SET STORAGE EXTENDED; ALTER TABLE public.q ALTER n SET STORAGE MAIN;";
+    let defaults = "SELECT string_agg(pg_get_expr(adbin, adrelid), ' ' ORDER BY adnum) FROM pg_attrdef";
+    let storage = "SELECT string_agg(attstorage::text, ' ' ORDER BY attrelid::regclass::text, attnum) FROM pg_attribute WHERE attrelid IN ('public.p'::regclass, 'public.q'::regclass) AND attnum > 0";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let db = read(&pg, "one", project).schema;
+        assert_eq!(changes(&pg, &sch(project), &db), [], "{major}");
+        read(&pg, "two", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+        let empty = read(&pg, "three", "").schema;
+        run(&pg, "three", &empty, &sch(project));
+        for name in ["one", "two", "three"] {
+            assert_eq!(pg.value(name, defaults), "5 'x'::text", "{major} {name}");
+        }
+        // The default alone.
+        run(&pg, "three", &db, &sch(&project.replace("DEFAULT 5", "DEFAULT 6")));
+        assert_eq!(pg.value("three", defaults), "6 'x'::text", "{major}");
+
+        let db = read(&pg, "four", stored).schema;
+        assert_eq!(pg.value("four", storage), "e p e x p m", "{major}");
+        read(&pg, "five", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+        let plan = db.dialect.language().unwrap().migrate(&Schema::default(), &db, &Default::default(), &Default::default(), Some(&format!("{major}.1")), &|r| r.to_string());
+        pg.psql("postgres", "CREATE DATABASE six").unwrap();
+        pg.psql("six", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!((pg.value("five", storage), pg.value("six", storage)), ("e p e x p m".into(), "e p e x p m".into()), "{major}");
+    }
+}
