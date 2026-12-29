@@ -410,3 +410,44 @@ async fn an_unreadable_file_stops_the_compare_and_the_plan() {
     let e = build_plan(&mut conn, &Project::open(s.root()).unwrap(), &c, &[], &PlanOptions::default()).await.unwrap_err();
     assert!(e.contains("schema/store/product.sql"), "{e}");
 }
+
+/// Imports everything the database has and the Project does not.
+async fn sync_all(s: &Setup, env: &str) {
+    let (_, c) = compare(s, env).await;
+    let import = c.cmp.changes.iter().filter(|x| x.side != Side::Project && x.db.is_some()).map(|x| x.id.clone()).collect();
+    let choice = SyncChoice { import, ..SyncChoice::default() };
+    let project = Project::open(s.root()).unwrap();
+    let prepared = prepare_db(&c.db, &options(&project, &c.target).unwrap());
+    let ops = sync_ops(&project.schema, &prepared, &c.cmp, &choice).unwrap();
+    let mut session = Session::new(project);
+    session.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    assert!(session.save().unwrap().conflicts.is_empty());
+    finish_sync(&session.project, &c, &choice).unwrap();
+}
+
+/// PostgreSQL renames a column in the keys, checks, indexes and foreign keys too.
+#[tokio::test]
+async fn sync_of_renames_made_in_the_database_leaves_nothing() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    pg.psql(
+        "dev",
+        "CREATE SCHEMA \"a.b\"; CREATE TABLE public.a (id int PRIMARY KEY, x int CHECK (x > 0), g int GENERATED ALWAYS AS (x * 2) STORED);
+        CREATE INDEX a_x ON public.a (x) WHERE x > 1; CREATE TABLE \"a.b\".b (id int PRIMARY KEY, z text, a_id int REFERENCES public.a)",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    for sql in [
+        "ALTER TABLE public.a RENAME id TO id2",
+        "ALTER TABLE public.a RENAME x TO x2",
+        "ALTER TABLE \"a.b\".b RENAME a_id TO a_id2",
+        "ALTER TABLE \"a.b\".b RENAME TO c",
+        "ALTER TABLE public.a RENAME TO a2; ALTER TABLE \"a.b\".c ADD COLUMN n int",
+    ] {
+        pg.psql("dev", sql).unwrap();
+        sync_all(&s, "dev").await;
+        let (_, c) = compare(&s, "dev").await;
+        // The fixture's own objects are not in this database: the Project's.
+        assert!(c.cmp.changes.iter().all(|x| x.side == Side::Project && x.db.is_none()), "{sql}: {:#?}", c.cmp.changes);
+    }
+}
