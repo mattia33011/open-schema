@@ -545,9 +545,14 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     });
     cmp.unnamed = [&s.p, &s.d].iter().map(|x| x.opaque.iter().filter(|o| o.name.is_none()).count() as u32).sum();
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
+    let in_use: BTreeSet<&str> = s.p.tables.keys().chain(s.p.opaque.iter().filter_map(|o| o.name.as_ref())).map(|q| q.schema.as_str()).collect();
     for k in okeys {
         // GRANTs are compared only for objects whose GRANTs the Project manages.
         if k.part == Part::Grants && !objs[0].contains_key(k) {
+            continue;
+        }
+        // A schema the Project uses without creating it is not a removed one: the plan creates it when needed.
+        if matches!(&k.part, Part::Object { object } if object == "schema") && !objs[0].contains_key(k) && in_use.contains(k.name.schema.as_str()) {
             continue;
         }
         items.insert(k.clone(), [0, 1, 2, 3].map(|i| objs[i].get(k).cloned()));

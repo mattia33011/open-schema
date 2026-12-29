@@ -525,3 +525,16 @@ async fn a_byte_order_mark_is_no_difference() {
     }
     assert_clean(&s, "dev").await;
 }
+
+/// Apply creates the schema of a table by itself: the next compare does not take it as removed.
+#[tokio::test]
+async fn a_schema_the_project_does_not_create_stays() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    std::fs::write(s.root().join("schema/x.sql"), "CREATE TABLE ab.t (id int PRIMARY KEY, d text);\n").unwrap();
+    align(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    edit(&s, vec![ModelOp::RenameTable { table: QName::new("ab", "t"), new_name: QName::new("ab", "u") }]);
+    align(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+}
