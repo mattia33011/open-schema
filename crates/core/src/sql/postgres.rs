@@ -119,6 +119,10 @@ impl Language for Postgres {
         same::normalize_stmt(sql)
     }
 
+    fn function_signature(&self, sql: &str) -> Option<String> {
+        super::calls::signature(sql, &Domains::new())
+    }
+
     fn domains(&self, s: &Schema) -> Domains {
         alike::domains(s)
     }

@@ -100,15 +100,17 @@ impl ReadSchema {
 mod schema_lists {
     use super::*;
     use open_schema_core::dialect::Dialect;
-    use open_schema_core::model::{Opaque, Table};
+    use open_schema_core::model::{FunctionRights, Opaque, Table};
+    use std::collections::BTreeMap;
 
     pub fn serialize<S: serde::Serializer>(x: &Schema, s: S) -> Result<S::Ok, S::Error> {
-        (x.dialect, x.tables.iter().collect::<Vec<_>>(), &x.opaque, x.table_sources.iter().collect::<Vec<_>>()).serialize(s)
+        (x.dialect, x.tables.iter().collect::<Vec<_>>(), &x.opaque, x.table_sources.iter().collect::<Vec<_>>(), &x.function_rights).serialize(s)
     }
 
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Schema, D::Error> {
-        let (dialect, tables, opaque, sources) = <(Dialect, Vec<(QName, Table)>, Vec<Opaque>, Vec<(QName, String)>)>::deserialize(d)?;
-        Ok(Schema { dialect, tables: tables.into_iter().collect(), opaque, table_sources: sources.into_iter().collect() })
+        type Lists = (Dialect, Vec<(QName, Table)>, Vec<Opaque>, Vec<(QName, String)>, BTreeMap<String, FunctionRights>);
+        let (dialect, tables, opaque, sources, function_rights) = Lists::deserialize(d)?;
+        Ok(Schema { dialect, tables: tables.into_iter().collect(), opaque, table_sources: sources.into_iter().collect(), function_rights })
     }
 }
 
@@ -193,7 +195,8 @@ mod tests {
     #[test]
     fn what_crosses_the_interface_survives_json() {
         let sql = "CREATE SCHEMA a;\nCREATE TABLE a.\"T x\" (id int PRIMARY KEY, n text DEFAULT 'a\"b' NOT NULL);\nCREATE TABLE a.u (id int REFERENCES a.\"T x\" (id));\nCREATE VIEW a.v AS SELECT id FROM a.u;\nGRANT SELECT ON TABLE a.v TO r;";
-        let (schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
+        let (mut schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
+        schema.function_rights.insert("a.f(int4)".into(), open_schema_core::model::FunctionRights { owner: "o".into(), granted: vec![(None, false), (Some("r".into()), true)], revoked: vec![Some("s".into())] });
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
         let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()] }];
         same(ReadSchema { schema, plain, warnings: vec!["w".into()] });

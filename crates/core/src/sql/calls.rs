@@ -14,6 +14,30 @@ fn bare(q: &QName) -> String {
     if q.schema == "public" { q.name.clone() } else { q.to_string() }
 }
 
+/// The name of a function with the types of its parameters, however they are written; `None` for anything else.
+pub(super) fn signature(sql: &str, known: &Domains) -> Option<String> {
+    let node = pg_query::parse(sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
+    let NodeEnum::CreateFunctionStmt(f) = node else { return None };
+    let mut out = vec![];
+    for p in &f.parameters {
+        let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return None };
+        if matches!(p.mode(), FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamTable) {
+            continue;
+        }
+        let mut t = serde_json::to_value(p.arg_type.as_ref()?).ok()?;
+        of_column(&mut t, known);
+        t["typmods"] = Value::Null;
+        // The schema of a type is part of it, but for the ones found without it.
+        let schema = match names(&t["names"])[..] {
+            [schema, _] if !matches!(schema, "public" | "pg_catalog") => format!("{schema}."),
+            _ => String::new(),
+        };
+        out.push(format!("{schema}{}", type_key(&t)?));
+    }
+    let name = super::pg::strings(&f.funcname).join(".");
+    Some(format!("{}({})", name.strip_prefix("public.").unwrap_or(&name), out.join(", ")))
+}
+
 /// The types of the parameters a call gives values to; `None` when their number changes from call to call.
 fn parameters(sql: &str) -> Option<Vec<Option<String>>> {
     let node = pg_query::parse(sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;

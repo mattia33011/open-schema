@@ -145,7 +145,7 @@ fn opaque_kept(o: &Opaque, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) 
 }
 
 fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn Fn(&QName) -> bool, scoped: &dyn Fn(&str) -> bool) -> Schema {
-    let mut out = Schema { dialect: s.dialect, ..Schema::default() };
+    let mut out = Schema { dialect: s.dialect, function_rights: s.function_rights.clone(), ..Schema::default() };
     // What the database cannot have is never a difference: only the Project has it.
     let (comments, roles) = s.dialect.capabilities().map_or((true, true), |c| (c.comments, c.roles));
     for (q, t) in s.tables.iter().filter(|(q, _)| keep(q)) {

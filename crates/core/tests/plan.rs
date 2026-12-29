@@ -1643,3 +1643,38 @@ fn an_index_that_calls_a_function_on_the_rows_goes_before_both() {
     let from = "CREATE TABLE public.a (i int, CONSTRAINT k CHECK (public.f(a.*) > 0), CONSTRAINT l CHECK (i > 0)); CREATE FUNCTION public.f(q public.a) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE INDEX i ON public.a (public.f(a.*)); CREATE INDEX j ON public.a (i);";
     assert_eq!(mig(from, ""), ["DROP INDEX public.i;", "ALTER TABLE public.a DROP CONSTRAINT k;", "DROP FUNCTION public.f(public.a);", "DROP TABLE public.a;"]);
 }
+
+#[test]
+fn a_function_created_again_gets_back_its_owner_and_privileges() {
+    let f = |name: &str, takes: &str, returns: &str| format!("CREATE FUNCTION public.{name}({takes}) RETURNS {returns} LANGUAGE sql AS 'SELECT 1';");
+    let table = "CREATE TABLE public.t (a int);";
+    let mut from = sch(&format!("{table} {} {}", f("f", "a integer, b character varying", "integer"), f("g", "a integer", "integer")));
+    let rights = FunctionRights { owner: "Boss".into(), granted: vec![(None, false), (Some("app".into()), true)], revoked: vec![Some("other".into())] };
+    let lang = from.dialect.language().unwrap();
+    for (name, takes) in [("public.f", "a int, b varchar"), ("public.g", "a int")] {
+        let key = lang.function_signature(&format!("CREATE FUNCTION {name}({takes}) RETURNS int LANGUAGE sql AS ''")).unwrap();
+        from.function_rights.insert(key, rights.clone());
+    }
+    assert_eq!(from.function_rights.keys().collect::<Vec<_>>(), ["f(int4, varchar)", "g(int4)"]);
+    assert_eq!(lang.function_signature("CREATE PROCEDURE s.p(OUT x int, a s.e[], b public.e, c numeric(5,2)) LANGUAGE sql AS ''").as_deref(), Some("s.p(s.e[], e, numeric)"));
+    assert_eq!(lang.function_signature("SELECT 1"), None);
+
+    // One returns another type, the other takes another one: that is a new function.
+    let to = sch(&format!("{table} {} {}", f("f", "a t.a%TYPE, b varchar(9)", "bigint"), f("g", "a text", "integer")));
+    let (steps, _) = migrate(&from, &to, &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+    let v = steps_sql(&steps);
+    let on = "FUNCTION public.f(t.a%type, varchar(9))".to_string();
+    let end: Vec<&String> = v.iter().filter(|s| ["ALTER", "REVOKE", "GRANT"].iter().any(|w| s.starts_with(w))).collect();
+    assert_eq!(end, [&format!("ALTER {on} OWNER TO \"Boss\";"), &format!("REVOKE ALL ON {on} FROM other;"), &format!("GRANT EXECUTE ON {on} TO PUBLIC;"), &format!("GRANT EXECUTE ON {on} TO app WITH GRANT OPTION;")], "{v:#?}");
+    let drop = find(&steps, "DROP FUNCTION public.f(");
+    assert!(!drop.destructive && drop.note.as_ref().unwrap().contains("same privileges"), "{drop:?}");
+    // Another parameter: the old one is lost, and so is an overload that goes.
+    assert!(find(&steps, "DROP FUNCTION public.g(").destructive);
+    let two = |more: &str| sch(&format!("{} {more}", f("f", "a int, b varchar", if more.is_empty() { "bigint" } else { "int" })));
+    let mut both = two(&f("f", "a date", "int"));
+    both.function_rights = ["f(int4, varchar)", "f(date)"].map(|n| (n.to_string(), rights.clone())).into();
+    let (steps, _) = migrate(&both, &two(""), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
+    assert!(find(&steps, "DROP FUNCTION public.f(date)").destructive && steps_sql(&steps).iter().any(|s| s.starts_with("GRANT")), "{steps:#?}");
+    // Nothing is given to a function that stays, and it is never a difference.
+    assert_eq!(migrate(&from, &from, &Renames::default(), &PlanOptions::default(), &|r| r.to_string()).0, []);
+}

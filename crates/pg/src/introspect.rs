@@ -5,7 +5,7 @@
 use crate::connect::{error_text, Link, Reader};
 use open_schema_core::compare::PlainTable;
 use open_schema_core::datasource::{included, Datasource};
-use open_schema_core::model::{QName, Schema, Severity};
+use open_schema_core::model::{FunctionRights, QName, Schema, Severity};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
 use open_schema_core::sql::read::Item;
 use open_schema_core::sql::{assemble, parse_file};
@@ -24,6 +24,8 @@ pub struct Catalog {
     pub relations: Vec<Relation>,
     /// `pg_get_functiondef` of functions and procedures.
     pub functions: Vec<(QName, String)>,
+    /// Their owner and privileges, in the same order.
+    pub function_rights: Vec<FunctionRights>,
 }
 
 #[derive(Clone, Debug)]
@@ -735,15 +737,29 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
 
     // Those of a range type come with it.
     let funcs = format!(
-        "SELECT n.nspname::text, p.proname::text, p.prokind::text, CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) END \
+        "SELECT n.nspname::text, p.proname::text, p.prokind::text, CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) END, pg_get_userbyid(p.proowner)::text, \
+         ARRAY(SELECT CASE WHEN a.grantee <> 0 THEN pg_get_userbyid(a.grantee)::text END FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a ORDER BY a.grantee), \
+         ARRAY(SELECT a.is_grantable AND a.grantee <> p.proowner FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a ORDER BY a.grantee) \
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND {} \
          AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'i') ORDER BY 1, 2, p.oid",
         not_ext("pg_proc", "p.oid")
     );
+    // Who gets every new function, besides PUBLIC and the owner.
+    let given: Vec<String> = rows(tx, "SELECT DISTINCT pg_get_userbyid(a.grantee)::text FROM pg_default_acl d, aclexplode(d.defaclacl) a WHERE d.defaclobjtype = 'f' AND a.grantee <> 0 ORDER BY 1").await?.iter().map(|r| r.get(0)).collect();
+    let defaults = !rows(tx, "SELECT 1 FROM pg_default_acl WHERE defaclobjtype = 'f' LIMIT 1").await?.is_empty();
     for r in rows(tx, &funcs).await? {
         let name = qn(&r, 0);
         match r.get::<_, Option<String>>(3) {
-            Some(def) if included(ds, &name) => cat.functions.push((name, def)),
+            Some(def) if included(ds, &name) => {
+                cat.functions.push((name, def));
+                let owner: String = r.get(4);
+                let (roles, others): (Vec<Option<String>>, Vec<bool>) = (r.get(5), r.get(6));
+                let revoked = [None, Some(owner.clone())].into_iter().chain(given.iter().filter(|g| **g != owner).cloned().map(Some)).filter(|g| !roles.contains(g)).collect();
+                // A new function gives these to its owner and to PUBLIC.
+                let usual = |g: &Option<String>| g.as_ref() == Some(&owner) || (g.is_none() && !defaults);
+                let granted = roles.iter().cloned().zip(others).filter(|(g, _)| !usual(g)).collect();
+                cat.function_rights.push(FunctionRights { owner, granted, revoked });
+            }
             None if included(ds, &name) => warnings.push(open_schema_core::tr!("Funzione {name}: aggregati e funzioni window non sono letti", "Function {name}: aggregates and window functions are not read")),
             _ => {}
         }
@@ -790,7 +806,9 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
             Err(e) => warnings.push(open_schema_core::tr!("{label}: istruzione non leggibile, saltata ({e})", "{label}: statement not readable, skipped ({e})")),
         }
     }
-    let (schema, issues) = assemble(vec![("schema/db.sql".to_string(), stmts)]);
+    let (mut schema, issues) = assemble(vec![("schema/db.sql".to_string(), stmts)]);
+    let lang = schema.dialect.language()?;
+    schema.function_rights = cat.functions.iter().zip(&cat.function_rights).filter_map(|((_, def), r)| Some((lang.function_signature(def)?, r.clone()))).collect();
     warnings.extend(issues.into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message));
     Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings })
 }

@@ -156,6 +156,8 @@ pub trait Language: Sync {
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
     /// The domains of a schema, which the comparison needs to know a cast that says nothing.
+    /// The key of a function in [`Schema::function_rights`]: its name and the types of its parameters.
+    fn function_signature(&self, sql: &str) -> Option<String>;
     fn domains(&self, s: &Schema) -> Domains;
     /// A type, a function or another object as compared.
     fn comparable_object(&self, sql: &str, domains: &Domains) -> String;

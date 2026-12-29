@@ -205,6 +205,16 @@ fn keeps_signature(old: &Opaque, new: &Opaque) -> bool {
     }
 }
 
+/// The statements that give a new function the owner and the privileges of the one that was there. `drop`: what drops it.
+fn give_back(r: &FunctionRights, drop: &[(String, bool)]) -> Vec<String> {
+    let Some(function) = drop.first().and_then(|(sql, _)| sql.strip_prefix("DROP ")) else { return vec![] };
+    let who = |r: &Option<String>| r.as_ref().map_or(grants::PUBLIC.to_string(), |r| quote_ident(r));
+    let mut out = vec![format!("ALTER {function} OWNER TO {}", quote_ident(&r.owner))];
+    out.extend(r.revoked.iter().map(|r| format!("REVOKE ALL ON {function} FROM {}", who(r))));
+    out.extend(r.granted.iter().map(|(r, others)| format!("GRANT EXECUTE ON {function} TO {}{}", who(r), if *others { " WITH GRANT OPTION" } else { "" })));
+    out
+}
+
 /// Whether the text of an expression or a statement calls the function `q`.
 pub(super) fn calls(sql: &str, q: &QName) -> bool {
     let needle = format!("{}(", quote_ident(&q.name));
@@ -1625,6 +1635,26 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             }
         }
     }
+    // The owner and the privileges of the functions that are created again: PostgreSQL forgets them.
+    let mut known = super::language::Domains::new();
+    known.columns = super::calls::columns(to);
+    let signature = |o: &Opaque| super::calls::signature(&o.sql, &known);
+    let mut kept: BTreeSet<QName> = BTreeSet::new();
+    if !cur.function_rights.is_empty() {
+        for (kq, _) in drops.iter().filter(|((k, _), _)| k == "function") {
+            let q = &kq.1;
+            let new: Vec<(String, &Opaque)> = gb.get(kq).into_iter().flatten().filter_map(|o| Some((signature(o)?, *o))).collect();
+            for (n, o) in &new {
+                let sql = cur.function_rights.get(n).zip(drop_object("function", q, &[*o])).map(|(r, drop)| give_back(r, &drop));
+                ph.props.extend(sql.into_iter().flatten().map(|s| st(s, &key(q, Part::Object { object: "function".into() }))));
+            }
+            // With one that does not come back, as another overload, something is lost.
+            let back = |o: &Opaque| signature(o).is_some_and(|x| cur.function_rights.contains_key(&x) && new.iter().any(|(n, _)| *n == x));
+            if cur.opaque.iter().filter(|o| o.kind == "function" && o.name.as_ref() == Some(q) && stmt_rank(&o.sql) == 0).all(back) {
+                kept.insert(q.clone());
+            }
+        }
+    }
     // The texts of what goes last, by its item, for the order among them.
     let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (without_row_calls(&cur, t), key(&t.name, Part::Table).id())).map(|(t, id)| (id, std::iter::once(create_statement(&t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
     for i in order {
@@ -1640,7 +1670,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let with_column = owner.is_some_and(|o| !columns_of(to).contains(&o));
         for (sql, destr) in d {
             let s = st(if with_column { sql.replacen("DROP SEQUENCE ", "DROP SEQUENCE IF EXISTS ", 1) } else { sql }, &k);
-            into.push(if recreated.contains(&(kind.clone(), q.clone())) {
+            into.push(if kind == "function" && kept.contains(&q) {
+                Step { note: Some(crate::lang::pick("La funzione viene eliminata e creata di nuovo, con gli stessi permessi e proprietario", "The function is dropped and created again, with the same privileges and owner").into()), ..s }
+            } else if recreated.contains(&(kind.clone(), q.clone())) {
                 destructive(s, crate::lang::pick("La funzione viene eliminata e creata di nuovo: perde i permessi e il proprietario", "The function is dropped and created again: it loses its privileges and owner"), None)
             } else if destr || removed {
                 destructive(s, crate::lang::pick("Elimina l'oggetto", "Drops the object"), None)
