@@ -229,3 +229,8 @@ pub(super) fn relations_made(sql: &str) -> BTreeSet<QName> {
 pub(super) fn names_relation(sql: &str, q: &QName) -> bool {
     read(sql).uses.contains(&(Space::Relation, q.clone()))
 }
+
+/// Whether a statement names the type, as a function that returns the rows of a table does.
+pub(super) fn names_type(sql: &str, q: &QName) -> bool {
+    read(sql).uses.contains(&(Space::Type, q.clone()))
+}

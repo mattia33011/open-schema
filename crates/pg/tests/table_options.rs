@@ -444,3 +444,13 @@ fn a_foreign_key_follows_the_index_it_uses() {
         assert_eq!(pg.value(&name, "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conparentid = 0"), "2");
     }
 }
+
+/// The rows of a table are a type, that a function may return or take.
+#[test]
+fn a_table_becomes_a_view_under_what_uses_its_rows() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |m: &str| format!("CREATE TABLE public.x (a int, b int); {m} CREATE FUNCTION public.f() RETURNS SETOF public.m LANGUAGE sql AS 'SELECT * FROM public.m'; CREATE FUNCTION public.g(q public.m) RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE VIEW public.v AS SELECT public.g(NULL::public.m) AS n;");
+    let a = read(&pg, "one", &sql("CREATE TABLE public.m (a int, b int);")).schema;
+    let b = read(&pg, "two", &sql("CREATE VIEW public.m AS SELECT a, b FROM public.x;")).schema;
+    run(&pg, "one", &a, &b);
+}

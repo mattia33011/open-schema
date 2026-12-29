@@ -1515,3 +1515,11 @@ fn a_foreign_key_leaves_the_index_it_uses_before_it_changes() {
     let two = |name: &str| format!("{} CREATE UNIQUE INDEX {name} ON public.x (b);", key("k"));
     assert_eq!(mig(&format!("{}{}", two("i"), p("")), &format!("{}{}", two("j"), p(""))).len(), 2);
 }
+
+#[test]
+fn what_uses_the_rows_of_a_table_follows_it_when_it_becomes_a_view() {
+    let sql = |m: &str| format!("CREATE TABLE public.x (a int); {m} CREATE FUNCTION public.f() RETURNS SETOF public.m LANGUAGE sql AS 'SELECT * FROM public.m'; CREATE FUNCTION public.g() RETURNS int LANGUAGE sql AS 'SELECT 1';");
+    let v = mig(&sql("CREATE TABLE public.m (a int);"), &sql("CREATE VIEW public.m AS SELECT a FROM public.x;"));
+    let starts: Vec<String> = v.iter().map(|s| s.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect();
+    assert_eq!(starts, ["DROP FUNCTION public.f();", "DROP TABLE public.m;", "CREATE VIEW public.m", "CREATE FUNCTION public.f()"]);
+}
