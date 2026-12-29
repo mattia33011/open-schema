@@ -61,7 +61,7 @@ test('a cancelled folder picker does nothing', async ({ page }) => {
   await boot(page, { pick: null });
   await page.getByRole('button', { name: /Apri Progetto/ }).click();
   await expect(page.getByText('Nessun Progetto aperto').first()).toBeVisible();
-  expect((await calls(page)).map((c) => c.cmd).filter((c) => !c.startsWith('plugin:app') && c !== 'update_check' && c !== 'set_language')).toEqual(['plugin:dialog|open']);
+  expect((await calls(page)).map((c) => c.cmd).filter((c) => !c.startsWith('plugin:app') && c !== 'update_check' && c !== 'set_language' && c !== 'dialects')).toEqual(['plugin:dialog|open']);
 });
 
 test('inspector edits become core operations', async ({ page }) => {
@@ -1405,8 +1405,35 @@ test('a Project that fails to open clears the loading status and shows the error
 test('creating a Project says so while it works', async ({ page }) => {
   await boot(page, { openDelay: 500 });
   await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
+  await page.getByRole('button', { name: 'Scegli la cartella…' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Creazione del Progetto' })).toBeVisible();
   await expect(page.locator('.tnode')).toHaveCount(2);
+});
+
+test('New Project asks for the database: PostgreSQL is already selected and the others are listed only when offered', async ({ page }) => {
+  await boot(page);
+  await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
+  const d = page.getByRole('dialog', { name: 'Nuovo Progetto' });
+  await expect(d.getByRole('radio')).toHaveCount(1);
+  await expect(d.getByRole('radio', { name: 'PostgreSQL' })).toBeChecked();
+  await d.getByRole('button', { name: 'Annulla' }).click();
+  await expect(d).toHaveCount(0);
+  expect((await calls(page)).some((c) => c.cmd === 'project_create')).toBe(false);
+  await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
+  await d.getByRole('button', { name: 'Scegli la cartella…' }).click();
+  await expect(page.locator('.tnode')).toHaveCount(2);
+  expect((await calls(page)).find((c) => c.cmd === 'project_create')?.args).toEqual({ path: '/tmp/progetto', name: 'progetto', dialect: 'postgres' });
+  await expect(page.locator('.statusbar').getByText('PostgreSQL', { exact: true })).toBeVisible();
+});
+
+test('a Project is created for the chosen database, which is then shown', async ({ page }) => {
+  const capabilities = { source: 'file', schemas: false, roles: false, comments: false, transactional_ddl: true, apply: { single_transaction: false, concurrently: false, not_valid: false }, objects: ['view', 'trigger'] };
+  await boot(page, { view: { ...VIEW, dialect: 'sqlite' }, dialects: [{ id: 'postgres', label: 'PostgreSQL', capabilities: { ...capabilities, source: 'server' } }, { id: 'sqlite', label: 'SQLite', capabilities }] });
+  await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
+  await page.getByRole('radio', { name: 'SQLite' }).check();
+  await page.getByRole('button', { name: 'Scegli la cartella…' }).click();
+  await expect(page.locator('.statusbar').getByText('SQLite', { exact: true })).toBeVisible();
+  expect((await calls(page)).find((c) => c.cmd === 'project_create')?.args).toMatchObject({ dialect: 'sqlite' });
 });
 
 test('zoomed out, tables become cards with their name; zoomed in, the rows come back', async ({ page }) => {

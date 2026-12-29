@@ -77,7 +77,7 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
 
 /** The Documentazione view: index with search, filters and coverage on the left, the page on the right. */
 export function DocsView({ view, selected, usages, onSelect, onComment, onShowInDiagram }: {
-  view: ProjectView; selected?: string; usages?: Usage[]; onSelect: (k: string) => void; onComment?: CommentFn; onShowInDiagram?: (k: string) => void;
+  view: Omit<ProjectView, 'dialect'>; selected?: string; usages?: Usage[]; onSelect: (k: string) => void; onComment?: CommentFn; onShowInDiagram?: (k: string) => void;
 }) {
   const [q, setQ] = useState('');
   const [only, setOnly] = useState(false);

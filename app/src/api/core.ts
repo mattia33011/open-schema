@@ -5,7 +5,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
 import type { Lang } from '../lib/lang';
-import type { ApplyResult, BaselineMeta, CompareChange, Conversion, Datasource, Phase, Plan, PlanOptions, SyncChoice, DbsImport, ImportApplied, NameStyle, Op, Placement, ProjectView, QName, Resolution, SourceDialect, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo, ReviewItem, Side } from './bindings';
+import type { ApplyResult, BaselineMeta, CompareChange, Conversion, Datasource, Dialect, DialectInfo, Phase, Plan, PlanOptions, SyncChoice, DbsImport, ImportApplied, NameStyle, Op, Placement, ProjectView, QName, Resolution, SourceDialect, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo, ReviewItem, Side } from './bindings';
 
 /** A coding agent in the "Collega" dialog (crates/cli/src/setup.rs). */
 /** `prompt_arg` null = the agent cannot start with a prompt (no "Analizza"). */
@@ -44,7 +44,9 @@ export type TermEvent = { kind: 'data'; data: string } | { kind: 'exit' };
 
 export const core = {
   open: (path: string) => invoke<ProjectView>('project_open', { path }),
-  create: (path: string, name: string) => invoke<ProjectView>('project_create', { path, name }),
+  create: (path: string, name: string, dialect: Dialect) => invoke<ProjectView>('project_create', { path, name, dialect }),
+  /** The databases a new Project can be for, the default one first. */
+  dialects: () => invoke<DialectInfo[]>('dialects'),
   importDbs: (file: string, path: string) => invoke<DbsImport>('import_dbs', { file, path }),
   convert: (sql: string, dialect: SourceDialect | null, schema: string, style: NameStyle) => invoke<Conversion>('import_convert', { sql, dialect, schema, style }),
   importApply: (sql: string, resolutions: Record<string, Resolution>, placement: Placement | null) => invoke<ImportApplied>('import_apply', { sql, resolutions, placement }),

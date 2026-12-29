@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Plus } from 'lucide-react';
-import type { Datasource } from '../api/bindings';
+import type { Datasource, Dialect, DialectInfo } from '../api/bindings';
 import { core, errorText, type DatasourcesView, type TestReport } from '../api/core';
 import { datasourceOf, envDot, formOf, SSL_MODES, type Form } from '../lib/datasource';
 import { ConfirmDialog, Dialog, Select } from './ui';
@@ -9,9 +9,9 @@ import { tr } from '../lib/lang';
 const SSL_HELP = (): Record<string, string> => ({ disable: tr('nessuna cifratura', 'no encryption'), prefer: tr('cifra se il server lo permette', 'encrypt if the server allows it'), require: tr('cifra sempre, senza verificare il certificato', 'always encrypt, without verifying the certificate'), 'verify-ca': tr('verifica il certificato, non il nome', 'verify the certificate, not the name'), 'verify-full': tr('verifica certificato e nome', 'verify certificate and name') });
 
 /** Datasource configuration (SPEC §5.1): the list, the form, the password, "Test connessione" and the link with the Project environments. */
-export function DatasourceDialog({ view, onChange, onClose }: { view: DatasourcesView; onChange: (v: DatasourcesView) => void; onClose: () => void }) {
+export function DatasourceDialog({ view, dialects, project, onChange, onClose }: { view: DatasourcesView; dialects: DialectInfo[]; /** The dialect of the Project. */ project: Dialect; onChange: (v: DatasourcesView) => void; onClose: () => void }) {
   const [sel, setSel] = useState<string | null>(view.datasources[0]?.id ?? null); // null = new
-  const [form, setForm] = useState<Form>(() => formOf(view.datasources[0]));
+  const [form, setForm] = useState<Form>(() => formOf(view.datasources[0], project));
   const [password, setPassword] = useState('');
   const [savePw, setSavePw] = useState(!!view.datasources[0]?.keyring);
   const [error, setError] = useState<string>();
@@ -19,15 +19,17 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const saved = view.datasources.find((d) => d.id === sel);
+  const kind = dialects.find((d) => d.id === form.dialect);
+  const server = kind?.capabilities.source !== 'file', roles = kind?.capabilities.roles ?? true;
 
-  const pick = (d?: Datasource) => { setSel(d?.id ?? null); setForm(formOf(d)); setPassword(''); setSavePw(!!d?.keyring); setError(undefined); setReport(undefined); };
+  const pick = (d?: Datasource) => { setSel(d?.id ?? null); setForm(formOf(d, project)); setPassword(''); setSavePw(!!d?.keyring); setError(undefined); setReport(undefined); };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm({ ...form, [k]: v });
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
     try { await f(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
-  const built = () => { const d = datasourceOf(form, saved); if (typeof d === 'string') throw d; return d; };
+  const built = () => { const d = datasourceOf(form, saved, server); if (typeof d === 'string') throw d; return d; };
 
   const save = () => run(async () => {
     const d = built();
@@ -61,7 +63,7 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
 
   return (
     <Dialog width={940} title="Datasource" onClose={onClose}
-      sub={tr('Le connessioni a PostgreSQL. Il Progetto sceglie quale usare per ogni ambiente; la configurazione resta sul tuo computer, fuori dal Progetto.', 'The connections to PostgreSQL. The Project chooses which one each environment uses; the configuration stays on your computer, outside the Project.')}
+      sub={tr('Le connessioni a {0}. Il Progetto sceglie quale usare per ogni ambiente; la configurazione resta sul tuo computer, fuori dal Progetto.', 'The connections to {0}. The Project chooses which one each environment uses; the configuration stays on your computer, outside the Project.', dialects.map((d) => d.label).join(', '))}
       footer={<>
         <span className="faint mono" style={{ fontSize: 11, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={view.path}>{view.path}</span>
         {error && <span className="field-err" role="alert" style={{ margin: 0 }}>{error}</span>}
@@ -83,6 +85,12 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
         </div>
         <div className="ds-form">
           <div className="two">{text('id', 'Id', { mono: true, placeholder: 'shop-dev' })}{text('name', tr('Nome', 'Name'), { placeholder: tr('Shop (sviluppo)', 'Shop (development)') })}</div>
+          {dialects.length > 1 && (
+            <label><div className="field-l">{tr('Tipo di database', 'Kind of database')}</div>
+              {saved ? <div>{kind?.label ?? form.dialect}</div>
+                : <Select label={tr('Tipo di database', 'Kind of database')} value={form.dialect} options={dialects.map((d) => ({ value: d.id, label: d.label }))} onChange={(v) => set('dialect', v)} className="input" style={{ width: '100%' }} />}</label>
+          )}
+          {server && <>
           <div className="two">{text('host', 'Host', { mono: true })}{text('port', tr('Porta', 'Port'), { mono: true })}</div>
           <div className="two">{text('database', 'Database', { mono: true })}{text('user', tr('Utente', 'User'), { mono: true })}</div>
           <div className="two">
@@ -99,16 +107,19 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
           </div>
           {flag('ssh', tr('Connetti tramite tunnel SSH', 'Connect through an SSH tunnel'))}
           {form.ssh && <div className="two" style={{ gridTemplateColumns: '2fr 1fr 1fr' }}>{text('ssh_host', tr('Host SSH', 'SSH host'), { mono: true })}{text('ssh_user', tr('Utente SSH', 'SSH user'), { mono: true })}{text('ssh_port', tr('Porta SSH', 'SSH port'), { mono: true })}</div>}
+          </>}
           {flag('read_only', tr('Sola lettura', 'Read only'), tr('Sincronizza e Confronta funzionano; Applica è disabilitato per questo datasource.', 'Synchronize and Compare work; Apply is disabled for this datasource.'))}
           {flag('ai_access', tr('Accesso agli agent AI', 'Access for AI agents'), tr('Spento di default: se acceso, i coding agent collegati possono chiedere confronto e piano di questo database (mai eseguirli). Lo schema resta leggibile da loro.', 'Off by default: when on, connected coding agents can ask for the comparison and the plan of this database (never run them). They can read its schema.'))}
+          {roles && <>
           {area('roles', tr('Mappa dei ruoli (logico = reale)', 'Role map (logical = actual)'), 'app_owner = shop_dev_owner')}
           <div className="two">{flag('ignore_owner', tr('Ignora i proprietari', 'Ignore owners'))}{flag('ignore_grants', tr('Ignora i permessi (GRANT)', 'Ignore permissions (GRANT)'))}</div>
+          </>}
           <div className="two">{area('include', tr('Includi (un glob per riga)', 'Include (one glob per line)'), 'public.*')}{area('exclude', tr('Escludi (un glob per riga)', 'Exclude (one glob per line)'), 'public.tmp_*')}</div>
           {report && (
             <div className="report" ref={(el) => el?.scrollIntoView({ block: 'nearest' })} role="status" aria-label={tr('Esito del test', 'Test result')}>
               {'error' in report ? <span className="field-err" style={{ margin: 0 }}>{report.error}</span> : <>
-                <b style={{ color: 'var(--green)' }}>{tr('Connessione riuscita.', 'Connection successful.')}</b> PostgreSQL {report.version} · {report.latency_ms}{tr(' ms · utente ', ' ms · user ')}<span className="mono">{report.user}</span>
-                {report.superuser ? ' (superuser)' : ''} · {report.can_create ? tr('può creare schemi', 'can create schemas') : tr('non può creare schemi', 'cannot create schemas')} · {report.read_only ? tr('sessione in sola lettura', 'read-only session') : tr('sessione in scrittura', 'read-write session')} · {report.ssl ? tr('SSL attivo', 'SSL on') : tr('senza SSL', 'without SSL')}
+                <b style={{ color: 'var(--green)' }}>{tr('Connessione riuscita.', 'Connection successful.')}</b> {kind?.label} {report.version} · {report.latency_ms}{server ? <>{tr(' ms · utente ', ' ms · user ')}<span className="mono">{report.user}</span>
+                {report.superuser ? ' (superuser)' : ''} · {report.can_create ? tr('può creare schemi', 'can create schemas') : tr('non può creare schemi', 'cannot create schemas')} · {report.read_only ? tr('sessione in sola lettura', 'read-only session') : tr('sessione in scrittura', 'read-write session')} · {report.ssl ? tr('SSL attivo', 'SSL on') : tr('senza SSL', 'without SSL')}</> : ' ms'}
               </>}
             </div>
           )}
@@ -119,7 +130,7 @@ export function DatasourceDialog({ view, onChange, onClose }: { view: Datasource
               <div key={e.name} className="sync-row">
                 <span className="dot" style={{ background: envDot(e) }} aria-hidden /><span>{e.name}</span>{e.protected && <span className="tag red">{tr('protetto', 'protected')}</span>}
                 <span className="spacer" />
-                <Select label={tr('Datasource per {0}', 'Datasource for {0}', e.name)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.datasources.map((d) => ({ value: d.id, label: d.name || d.id }))]}
+                <Select label={tr('Datasource per {0}', 'Datasource for {0}', e.name)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.datasources.filter((d) => (d.dialect ?? project) === project || d.id === e.datasource).map((d) => ({ value: d.id, label: d.name || d.id }))]}
                   onChange={(v) => void run(async () => onChange(await core.targetSet(e.name, v || null)))} style={{ minWidth: 180 }} />
               </div>
             ))}

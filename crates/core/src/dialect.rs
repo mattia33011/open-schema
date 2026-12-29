@@ -25,6 +25,11 @@ impl Dialect {
         ["postgres", "mysql", "mariadb", "mssql", "sqlite"][self as usize]
     }
 
+    /// The name people know it by.
+    pub fn label(self) -> &'static str {
+        ["PostgreSQL", "MySQL", "MariaDB", "SQL Server", "SQLite"][self as usize]
+    }
+
     /// Whether distributed builds open it.
     pub fn released(self) -> bool {
         self == Self::Postgres
@@ -43,14 +48,17 @@ impl Dialect {
 }
 
 /// Where the database of a datasource is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Source {
     Server,
     File,
 }
 
-/// What the user can choose when applying a plan.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the user can choose when applying a plan, named as in [`crate::plan::PlanOptions`].
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ApplyChoices {
     /// Whether everything runs in one transaction; without the choice it always does.
     pub single_transaction: bool,
@@ -63,7 +71,8 @@ pub struct ApplyChoices {
 /// What a database can do, where shared code or the interface depends on it: to show or hide
 /// something, warn, or choose a path. How something is done stays inside the dialect and the driver.
 /// It is the same for every version, and known without a connection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Capabilities {
     pub source: Source,
     pub schemas: bool,
@@ -75,10 +84,31 @@ pub struct Capabilities {
     pub transactional_ddl: bool,
     pub apply: ApplyChoices,
     /// Kinds of object, as [`crate::model::Opaque::kind`] names them; every database has tables.
+    #[cfg_attr(feature = "ts", ts(type = "Array<string>"))]
     pub objects: &'static [&'static str],
 }
 
+/// A dialect as the interface sees it: what to call it and what to show for it.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct DialectInfo {
+    pub id: Dialect,
+    pub label: &'static str,
+    pub capabilities: Capabilities,
+}
+
 impl Dialect {
+    /// The dialects a new Project can have, the default one first: those this build opens and knows.
+    pub fn offered() -> Vec<DialectInfo> {
+        Self::offered_in(cfg!(debug_assertions))
+    }
+
+    /// [`Dialect::offered`] for a development build or a distributed one.
+    pub fn offered_in(development: bool) -> Vec<DialectInfo> {
+        let known = |id: Self| Some(DialectInfo { id, label: id.label(), capabilities: id.capabilities().ok()? });
+        Self::ALL.into_iter().filter(|d| d.supported_in(development)).filter_map(known).collect()
+    }
+
     /// The error says that this version does not know the dialect yet.
     pub fn capabilities(self) -> Result<Capabilities, String> {
         match self {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy } from 'lucide-react';
-import type { ApplyResult, PlanOptions } from '../api/bindings';
+import type { ApplyResult, DialectInfo, PlanOptions } from '../api/bindings';
 import { core, errorText, type ApplyView, type CompareView, type PlanView } from '../api/core';
 import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, phaseLabel, planSelection, scriptLines, STATUS_LABEL, type Pick } from '../lib/datasource';
 import { ChangeRow } from './ChangeRow';
@@ -12,7 +12,7 @@ import { count, tr } from '../lib/lang';
 const OPTIONS = (): [keyof PlanOptions, string][] => [['single_transaction', tr('Esegui in un’unica transazione', 'Run in a single transaction')], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', tr('Vincoli NOT VALID + VALIDATE', 'NOT VALID constraints + VALIDATE')]];
 
 /** Applica (SPEC §5.5, screens 03 and 03b): choose, read the DDL script, confirm, run, see the outcome. */
-export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id: string; schemas: string[]; onClose: () => void; onImported: (r: ApplyResult) => void; onNotice: (m: string) => void }) {
+export function ApplyDialog({ id, dialect, schemas, onClose, onImported, onNotice }: { id: string; dialect: DialectInfo; schemas: string[]; onClose: () => void; onImported: (r: ApplyResult) => void; onNotice: (m: string) => void }) {
   const [selected, setSelected] = useState(new Set<string>());
   const [picks, setPicks] = useState<Record<string, Pick>>({});
   const [options, setOptions] = useState<PlanOptions>({ single_transaction: true, concurrently: false, not_valid: false });
@@ -25,6 +25,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
   // built, and Esegui waits, so what runs is always what is shown.
   const [builtFor, setBuiltFor] = useState('');
   const [copied, setCopied] = useState(false);
+  const choices = OPTIONS().filter(([k]) => dialect.capabilities.apply[k]);
   const seq = useRef(0), settled = useRef(false);
   const { cv, error, setError, reload } = useCompare(id, schemas, (v: CompareView) => {
     settled.current = false;
@@ -158,7 +159,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
               const ids = sc.changes.filter((c) => !c.blocked).map((c) => c.id);
               const picked = ids.filter((i) => selected.has(i)).length;
               return (
-                <SchemaSection key={sc.schema} schema={sc.schema} total={ids.length} picked={picked} disabled={settling}
+                <SchemaSection key={sc.schema} plain={!dialect.capabilities.schemas} schema={sc.schema} total={ids.length} picked={picked} disabled={settling}
                   onAll={(on) => setSelected((cur) => { const n = new Set(cur); for (const i of ids) { if (on) n.add(i); else n.delete(i); } return n; })}>
                   {groups(sc.changes, 'project').map((g) => (
                     <section key={g.key} aria-label={g.title}>
@@ -199,7 +200,7 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
           </div>
           <div>
             <div className="sync-row" style={{ marginBottom: 6 }}>
-              <span className="group-h" style={{ margin: 0 }}>{tr('Script DDL · PostgreSQL ', 'DDL script · PostgreSQL ')}{cv.version}</span>
+              <span className="group-h" style={{ margin: 0 }}>{tr('Script DDL · {0} {1}', 'DDL script · {0} {1}', dialect.label, cv.version)}</span>
               <span className="spacer" />
               <button className="btn sm" disabled={!pv} onClick={() => navigator.clipboard.writeText(pv!.script).then(() => setCopied(true), () => setError(tr('Copia non riuscita', 'Copy failed')))}><Copy size={13} />{copied ? tr('Copiato', 'Copied') : tr('Copia SQL', 'Copy SQL')}</button>
               <button className="btn sm" disabled={!pv} onClick={() => void save(`${cv.database}.sql`, pv!.script)}>{tr('Esporta .sql', 'Export .sql')}</button>
@@ -210,9 +211,9 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
           </div>
         </div>
       )}
-      {cv && (
+      {cv && choices.length > 0 && (
         <div className="sync-row" style={{ padding: '10px 20px' }} role="group" aria-label={tr('Opzioni', 'Options')}>
-          {OPTIONS().map(([k, text]) => (
+          {choices.map(([k, text]) => (
             <label key={k} className="row" style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
               <input type="checkbox" className="check" checked={options[k]} onChange={(e) => setOptions({ ...options, [k]: e.target.checked })} />{text}
             </label>

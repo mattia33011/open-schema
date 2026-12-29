@@ -8,6 +8,7 @@ mod update;
 use notify::{RecursiveMode, Watcher};
 use open_schema_cli::setup::{self, FileChange};
 use open_schema_core::ddl::full_script;
+use open_schema_core::dialect::{Dialect, DialectInfo};
 use open_schema_core::import::foreign::{convert, detect, Conversion, NameStyle, SourceDialect};
 use open_schema_core::git;
 use open_schema_core::lang;
@@ -258,8 +259,14 @@ fn project_open(app: AppHandle, state: State<'_, AppState>, path: String) -> Res
 }
 
 #[tauri::command(async)]
-fn project_create(app: AppHandle, state: State<'_, AppState>, path: String, name: String) -> Res<ProjectView> {
-    install(&app, &state, Project::create(path, &name)?)
+fn project_create(app: AppHandle, state: State<'_, AppState>, path: String, name: String, dialect: Dialect) -> Res<ProjectView> {
+    install(&app, &state, Project::create_for(dialect, path, &name)?)
+}
+
+/// The databases a new Project can be for, with what the interface shows for each.
+#[tauri::command]
+fn dialects() -> Vec<DialectInfo> {
+    Dialect::offered()
 }
 
 /// Creates a Project in `path` from a DbSchema `.dbs` file; the UI then opens it like any other.
@@ -665,6 +672,7 @@ pub fn run() {
             set_language,
             project_open,
             project_create,
+            dialects,
             import_dbs,
             import_convert,
             import_apply,

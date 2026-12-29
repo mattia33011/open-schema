@@ -105,3 +105,22 @@ fn a_dialect_declares_what_its_database_can_do() {
     }
     assert!(Dialect::Mysql.capabilities().unwrap_err().contains("not read yet"));
 }
+
+#[test]
+fn a_new_project_is_offered_the_released_databases() {
+    let ids = |development| Dialect::offered_in(development).into_iter().map(|d| d.id).collect::<Vec<_>>();
+    assert_eq!(ids(false), [Dialect::Postgres]);
+    // Those whose capabilities are not declared yet cannot be opened at all.
+    assert_eq!(ids(true), [Dialect::Postgres, Dialect::Sqlite]);
+    assert_eq!(Dialect::offered_in(true).iter().map(|d| d.label).collect::<Vec<_>>(), ["PostgreSQL", "SQLite"]);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn a_project_is_created_for_a_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = Project::create_for(Dialect::Sqlite, dir.path(), "shop").unwrap();
+    assert_eq!((p.config.dialect, p.schema.dialect), (Dialect::Sqlite, Dialect::Sqlite));
+    assert_eq!(read(dir.path(), "open-schema.yaml"), "name: shop\ndialect: sqlite\n");
+    assert_eq!(open_schema_core::session::Session::new(p).view().dialect, Dialect::Sqlite);
+}

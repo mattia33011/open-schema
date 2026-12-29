@@ -73,7 +73,7 @@ export function ExportPage({ doc }: { doc: ExportDoc }) {
       <a className="btn" href="#/diagram">{tr('Diagrammi', 'Diagrams')}</a>
     </header>
   );
-  const view: ProjectView = { root: '', name: doc.name, tables: doc.tables, objects: [], diagrams: doc.diagrams, issues: [], review: [], can_undo: false, can_redo: false };
+  const view: Omit<ProjectView, 'dialect'> = { root: '', name: doc.name, tables: doc.tables, objects: [], diagrams: doc.diagrams, issues: [], review: [], can_undo: false, can_redo: false };
 
   if (page === 'diagram') {
     const synthetic = !doc.diagrams[MAIN_DIAGRAM] && doc.tables.length > 0;

@@ -223,6 +223,7 @@
  "The content is not a PDF": "El contenido no es un PDF",
  "The database changed after the comparison: build the plan again": "La base de datos ha cambiado después de la comparación: vuelve a crear el plan",
  "The datasource of the environment {env} does not allow access to agents (ai_access: false). Only the user can enable it.": "El datasource del entorno {env} no permite el acceso a los agentes (ai_access: false). Solo el usuario puede activarlo.",
+ "The datasource {} is a {} database, the Project is for {}": "El datasource {} es una base de datos {}, el Proyecto es para {}",
  "The datasource {} is read-only (read_only): Apply is not allowed": "El datasource {} es de solo lectura (read_only): Aplicar no está permitido",
  "The diagram name cannot be empty": "El nombre del diagrama no puede estar vacío",
  "The diagram {path} already exists": "El diagrama {path} ya existe",

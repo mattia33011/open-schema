@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ReactFlowProvider } from '@xyflow/react';
-import type { ApplyResult, DbsImport, NameStyle, Op, ProjectView, QName, SourceDialect, Usage } from './api/bindings';
+import type { ApplyResult, DbsImport, Dialect, DialectInfo, NameStyle, Op, ProjectView, QName, SourceDialect, Usage } from './api/bindings';
 import { core, errorText, onBackgroundError, onNotice, onReading, onReloaded, pickFile, pickFolder, type AgentRow, type DatasourcesView } from './api/core';
 import { cardinalityOps, linkOps, type Cardinality, type LinkKind } from './lib/links';
 import { parseRecent, pushRecent } from './lib/recent';
@@ -29,6 +29,7 @@ import { AgentsDialog } from './components/AgentsDialog';
 import { mergeReading, nextEnd, type Reading } from './lib/reading';
 import { reviewGroups, reviewMarks, type ReviewGroup } from './lib/review';
 import { pickEnv } from './lib/datasource';
+import { NewProjectDialog } from './components/NewProjectDialog';
 import { DatasourceDialog } from './components/DatasourceDialog';
 import { SyncDialog } from './components/SyncDialog';
 import { ApplyDialog } from './components/ApplyDialog';
@@ -56,9 +57,13 @@ export default function App() {
   const lang = useLang();
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (store.get('theme') === 'light' ? 'light' : 'dark'));
   const [view, setView] = useState<ProjectView | null>(null);
+  const [dialects, setDialects] = useState<DialectInfo[]>([]);
+  const [creating, setCreating] = useState(false);
+  const dialect = dialects.find((d) => d.id === view?.dialect);
   const [selected, setSelected] = useState<string>();
   const [justAdded, setJustAdded] = useState<string>();
   const [error, setError] = useState<string>();
+  useEffect(() => { core.dialects().then(setDialects, (e) => setError(errorText(e))); }, []);
   const [saving, setSaving] = useState(false);
   const [ddl, setDdl] = useState<string | null>(null);
   const [imported, setImported] = useState<DbsImport | null>(null);
@@ -184,7 +189,7 @@ export default function App() {
       if (failed.length) setError(tr('Non importati: {0}', 'Not imported: {0}', failed.join(' · ')));
     } catch (e) { setError(errorText(e)); } finally { setLoading(undefined); }
   };
-  const createProject = async () => { const p = await pickFolder(tr('Cartella del nuovo Progetto', 'Folder for the new Project')); if (p) await tryOpen(() => core.create(p, basename(p)), tr('Creazione del Progetto…', 'Creating the Project…')); };
+  const createProject = async (dialect: Dialect) => { setCreating(false); const p = await pickFolder(tr('Cartella del nuovo Progetto', 'Folder for the new Project')); if (p) await tryOpen(() => core.create(p, basename(p), dialect), tr('Creazione del Progetto…', 'Creating the Project…')); };
 
   const done = (r: ApplyResult) => {
     setView((v) => (v ? applyPatch(v, r.patch, r) : v));
@@ -625,7 +630,7 @@ export default function App() {
               )}
             </>
           ) : (
-            <EmptyState lang={lang} onLang={changeLang} onCreate={createProject} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
+            <EmptyState lang={lang} onLang={changeLang} onCreate={() => setCreating(true)} onOpen={openProject} onImportDbs={importDbs} onClone={git.openClone} error={error}
               recent={recents.map((path) => ({ path, name: basename(path) }))} onReopen={(p) => void tryOpen(() => core.open(p))} onForget={(p) => remember(recents.filter((x) => x !== p))} />
           )}
         </div>
@@ -647,13 +652,14 @@ export default function App() {
               {warnings > 0 && <span style={{ color: 'var(--yellow)' }}>{warnings} {warnings === 1 ? tr('avviso', 'warning') : tr('avvisi', 'warnings')}</span>}
               <span className="spacer" />
               <span className="mono">{tables.length}{tr(' tabelle · ', ' tables · ')}{relations}{tr(' relazioni · ', ' relationships · ')}{view.objects.length}{tr(' altri oggetti', ' other objects')}</span>
+              {dialect && <span title={tr('Il database del Progetto, scelto alla creazione', 'The database of the Project, chosen when it was created')}>{dialect.label}</span>}
               <span className="mono faint sb-path" title={view.root}>{view.root}</span>
             </>
           ) : <><span className="faint">{tr('Nessun Progetto aperto', 'No Project open')}</span><span className="spacer" /></>}
           {update.badge}
         </footer>
 
-        {ddl !== null && <DdlDialog script={ddl} onClose={() => setDdl(null)} />}
+        {ddl !== null && <DdlDialog script={ddl} database={dialect?.label ?? ''} onClose={() => setDdl(null)} />}
         {pending?.mode === 'dialog' && (
           <ImportDialog source={pending.source} state={pending.review} conflicts={importConflicts} busy={importing || converting}
             onSource={editSource} onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onClose={() => setPending(null)} />
@@ -671,14 +677,16 @@ export default function App() {
             startAgents(list.map((a) => ({ title: a.name, launch: a.launch })));
           }} />}
         {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading, tables).schema} name={parseKey(reading, tables).name} onClose={() => setReading(undefined)} />}
-        {dsDialog === 'config' && ds && <DatasourceDialog view={ds} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
-        {dsDialog && dsDialog !== 'config' && view && env?.datasource && (() => {
+        {creating && <NewProjectDialog dialects={dialects} onCreate={(d) => void createProject(d)} onClose={() => setCreating(false)} />}
+        {dsDialog === 'config' && ds && view && <DatasourceDialog view={ds} dialects={dialects} project={view.dialect} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
+        {dsDialog && dsDialog !== 'config' && view && dialect && env?.datasource && (() => {
+          const bySchema = dialect.capabilities.schemas;
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
-          if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} onChoose={(w) => { setWay(w); setDsDialog('pick'); }} onClose={() => setDsDialog(undefined)} />;
+          if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} schemas={bySchema} onChoose={(w) => { setWay(w); setSchemas([]); setDsDialog(bySchema ? 'pick' : w); }} onClose={() => setDsDialog(undefined)} />;
           if (dsDialog === 'pick') return <SchemaPickDialog id={env.datasource} title={way === 'sync' ? tr('Importa nel Progetto dal database', 'Import into the Project from the database') : tr('Importa nel database dal Progetto', 'Import into the database from the Project')} onPick={(s) => { setSchemas(s); setDsDialog(way); }} onClose={() => setDsDialog(undefined)} />;
-          if (dsDialog === 'sync') return <SyncDialog id={env.datasource} schemas={schemas} project={view.name} onClose={close} onImported={done} />;
-          if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;
-          return <DiffDialog id={env.datasource} onClose={close} />;
+          if (dsDialog === 'sync') return <SyncDialog id={env.datasource} dialect={dialect} schemas={schemas} project={view.name} onClose={close} onImported={done} />;
+          if (dsDialog === 'apply') return <ApplyDialog id={env.datasource} dialect={dialect} schemas={schemas} onClose={close} onImported={done} onNotice={setNotice} />;
+          return <DiffDialog id={env.datasource} dialect={dialect} onClose={close} />;
         })()}
         {update.ui}
         {searching && view && <QuickSearch tables={view.tables} onPick={goTo} onClose={() => setSearching(false)} />}

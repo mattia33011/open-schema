@@ -92,7 +92,7 @@ export function newTable(view: ProjectView, schema: string): Table {
 }
 
 /** Schemas in use: from tables and from opaque objects. */
-export function schemasOf(view: ProjectView): string[] {
+export function schemasOf(view: Pick<ProjectView, 'tables' | 'objects'>): string[] {
   const s = new Set<string>(['public']);
   view.tables.forEach((t) => s.add(t.name.schema));
   view.objects.forEach((o) => o.name && o.kind !== 'extension' && s.add(o.name.schema));

@@ -223,6 +223,7 @@
  "The content is not a PDF": "De inhoud is geen PDF",
  "The database changed after the comparison: build the plan again": "De database is na de vergelijking gewijzigd: maak het plan opnieuw",
  "The datasource of the environment {env} does not allow access to agents (ai_access: false). Only the user can enable it.": "De datasource van de omgeving {env} geeft agents geen toegang (ai_access: false). Alleen de gebruiker kan dat inschakelen.",
+ "The datasource {} is a {} database, the Project is for {}": "De datasource {} is een {}-database, het Project is voor {}",
  "The datasource {} is read-only (read_only): Apply is not allowed": "De datasource {} is alleen-lezen (read_only): Toepassen is niet toegestaan",
  "The diagram name cannot be empty": "De naam van het diagram mag niet leeg zijn",
  "The diagram {path} already exists": "Het diagram {path} bestaat al",

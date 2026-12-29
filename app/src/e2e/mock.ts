@@ -1,11 +1,13 @@
 // Dev-only IPC mock for the Playwright E2E tests (e2e/*.spec.ts). Loaded by main.tsx only when the
 // test sets `window.__OPEN_SCHEMA_E2E__`; never part of a production build path.
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
-import type { ApplyResult, Datasource, Plan, PlanOptions, Step, SyncChoice, Conversion, DbsImport, Diagram, DiagramOp, ImportApplied, Op, ProjectView, ReviewItem, Table, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo } from '../api/bindings';
+import type { ApplyResult, Datasource, DialectInfo, Plan, PlanOptions, Step, SyncChoice, Conversion, DbsImport, Diagram, DiagramOp, ImportApplied, Op, ProjectView, ReviewItem, Table, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo } from '../api/bindings';
 import type { AgentsStatus, ApplyView, Outcome, CloneScan, CompareView, DatasourcesView, FileChange, SchemaView, TestReport } from '../api/core';
 
 export interface E2EState {
   view: ProjectView;
+  /** The databases a Project can be for (default: PostgreSQL alone, as in the released app). */
+  dialects?: DialectInfo[];
   calls: { cmd: string; args: unknown }[];
   update?: { version: string; notes: Record<string, string> };
   updateError?: string;
@@ -52,6 +54,10 @@ export interface E2EState {
   git?: { info: GitInfo; pulls?: PullOutcome[]; pushes?: PushOutcome[]; draft?: CommitDraft; refs?: RefInfo[]; diff?: ReviewItem[] };
 }
 
+const POSTGRES: DialectInfo = {
+  id: 'postgres', label: 'PostgreSQL',
+  capabilities: { source: 'server', schemas: true, roles: true, comments: true, transactional_ddl: true, apply: { single_transaction: true, concurrently: true, not_valid: true }, objects: ['extension', 'schema', 'type', 'sequence', 'function', 'view', 'trigger'] },
+};
 const empty = (): ApplyResult['patch'] => ({ tables: [], removed_tables: [], objects: null, issues: null, diagrams: {}, removed_diagrams: [], review: null });
 
 /** Just enough of the core's diagram operations for the UI flows under test. */
@@ -91,6 +97,7 @@ function applyDiagram(diagrams: Record<string, Diagram>, o: DiagramOp, patch: Ap
 
 export function installMock() {
   const state = (window as unknown as { __OPEN_SCHEMA_E2E__: E2EState }).__OPEN_SCHEMA_E2E__;
+  state.view.dialect ??= 'postgres';
   let review: ReviewItem[] = structuredClone(state.view.review ?? []);
   let terms = 0;
   const shells = new Map<number, { onmessage?: (e: unknown) => void } | undefined>();
@@ -143,6 +150,7 @@ export function installMock() {
       case 'plugin:window|is_maximized': return false;
       case 'plugin:window|is_fullscreen': return !!state.fullscreen;
       case 'plugin:window|minimize': case 'plugin:window|toggle_maximize': case 'plugin:window|close': case 'plugin:window|start_dragging': return null;
+      case 'dialects': return state.dialects ?? [POSTGRES];
       case 'project_open': case 'project_create':
         if (state.openError || state.openDelay) return new Promise((ok, fail) => setTimeout(() => (state.openError ? fail(state.openError) : ok(state.view)), state.openDelay ?? 0));
         return state.view;
