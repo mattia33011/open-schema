@@ -80,7 +80,7 @@ fn the_fixture_becomes_a_canonical_project() {
         "COMMENT ON COLUMN store.product.code IS 'Public code, it''s unique';",
         "IS 'Free attributes\n\nJSON fields: color string, fragile boolean';",
         "ALTER TABLE store.product OWNER TO shop_owner;",
-        "CHECK ((weight > 0)) NOT VALID;",
+        "CHECK (weight > 0) NOT VALID;",
         "CREATE TRIGGER product_touch BEFORE UPDATE ON store.product",
     ] {
         assert!(product.contains(want), "{want}\n---\n{product}");

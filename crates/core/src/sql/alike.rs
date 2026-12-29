@@ -2,12 +2,13 @@
 //! `a = ANY (ARRAY[1, 2])`, `'x'` as `'x'::text`. Both give the same key here. A key is only compared:
 //! what is shown and what is applied keep their text.
 
-use super::pg::{quote_ident, quote_qname};
+use super::pg::{literal, quote_ident, quote_qname};
+use super::constants::canonical;
 use super::language::Domains;
 use super::same::type_of;
 use crate::model::*;
-use pg_query::protobuf::{AExprKind, BoolExprType, FunctionParameterMode};
-use pg_query::NodeEnum;
+use pg_query::protobuf::{AExprKind, AlterTableType, BoolExprType, FunctionParameterMode, ObjectType, ParseResult};
+use pg_query::{Node, NodeEnum};
 use serde_json::{json, Value};
 
 /// The columns an expression may name, with the key of their type.
@@ -70,13 +71,23 @@ fn cast(v: &Value) -> Option<(&Value, String)> {
     Some((&c["arg"], type_key(&c["type_name"])?))
 }
 
-/// The constant without the cast to `to`, the type it has there anyway.
+/// The constant without the cast to `to`, the type it has there anyway, and in one form.
 fn uncast(v: &mut Value, to: &str) {
     if let Some((arg, t)) = cast(v)
         && t == to
         && node(arg, "AConst").is_some()
     {
         *v = arg.clone();
+    }
+    let Some(val) = node(v, "AConst").map(|c| &c["val"]) else { return };
+    let (string, decimal) = (val["Sval"]["sval"].as_str(), val["Fval"]["fval"].as_str());
+    let one = match to {
+        "int2" | "int4" | "int8" | "numeric" => string.or(decimal).and_then(number),
+        "float4" | "float8" if decimal.is_some() => decimal.and_then(number),
+        _ => string.and_then(|s| canonical(s, to)).map(|s| json!({"node": {"AConst": {"isnull": false, "val": {"Sval": {"sval": s}}}}})),
+    };
+    if let Some(one) = one {
+        *v = one;
     }
 }
 
@@ -89,13 +100,10 @@ fn both(kind: BoolExprType, args: [Value; 2]) -> Value {
 }
 
 fn number(v: &str) -> Option<Value> {
+    let v = &super::constants::number(v)?;
     let val = match v.parse::<i32>() {
         Ok(n) => json!({"Ival": {"ival": n}}),
-        Err(_) => {
-            let digits = v.strip_prefix('-').unwrap_or(v);
-            let plain = digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') && digits.starts_with(|c: char| c.is_ascii_digit());
-            plain.then(|| json!({"Fval": {"fval": v}}))?
-        }
+        Err(_) => json!({"Fval": {"fval": v}}),
     };
     Some(json!({"node": {"AConst": {"isnull": false, "val": val}}}))
 }
@@ -109,7 +117,11 @@ fn simple_cast(v: &Value, types: &Types) -> Option<Value> {
             "int4" | "int8" | "numeric" => number(s),
             // `b'101'` comes back as `'101'::"bit"`.
             "bit" if s.bytes().all(|b| matches!(b, b'0' | b'1')) => Some(json!({"node": {"AConst": {"isnull": false, "val": {"Bsval": {"bsval": format!("b{s}")}}}}})),
-            _ => None,
+            t => canonical(s, t).map(|s| {
+                let mut v = v.clone();
+                v["node"]["TypeCast"]["arg"]["node"]["AConst"]["val"]["Sval"]["sval"] = s.into();
+                v
+            }),
         };
     }
     let texts = node(arg, "AArrayExpr").and_then(|a| a["elements"].as_array()).is_some_and(|e| e.iter().all(|x| node(x, "AConst").is_some_and(|c| !c["val"]["Sval"].is_null())));
@@ -354,6 +366,50 @@ fn unqualify(v: &mut Value) {
     }
 }
 
+/// A view with its constants in one form, where they say their type: `interval '1 week'` is `'7 days'`, and
+/// `1e3` is `'1000'::numeric`. `None` when there is nothing to change.
+pub(super) fn with_constants(sql: &str, parsed: &ParseResult) -> Option<String> {
+    /// Where a constant is, its text and the new one.
+    fn visit(v: &Value, out: &mut Vec<(usize, String, String)>) {
+        let at = |c: &Value| c["location"].as_u64().map(|l| l as usize);
+        match v {
+            Value::Array(a) => a.iter().for_each(|x| visit(x, out)),
+            Value::Object(m) => {
+                m.values().for_each(|x| visit(x, out));
+                if let Some((arg, t)) = cast(v)
+                    && let Some(c) = node(arg, "AConst")
+                    && let Some(old) = c["val"]["Sval"]["sval"].as_str()
+                    && let Some(new) = canonical(old, &t)
+                {
+                    out.extend(at(c).map(|l| (l, literal(old), literal(&new))));
+                } else if let Some(c) = node(v, "AConst")
+                    && let Some(old) = c["val"]["Fval"]["fval"].as_str().filter(|f| f.contains(['e', 'E']) || f.starts_with('.') || f.ends_with('.'))
+                    && let Some(new) = super::constants::number(old)
+                {
+                    let new = if new.contains('.') { new } else { format!("'{new}'::numeric") };
+                    out.extend(at(c).map(|l| (l, old.to_string(), new)));
+                }
+            }
+            _ => {}
+        }
+    }
+    let [stmt] = parsed.stmts.as_slice() else { return None };
+    if !matches!(stmt.stmt.as_ref()?.node.as_ref()?, NodeEnum::ViewStmt(_) | NodeEnum::CreateTableAsStmt(_)) {
+        return None;
+    }
+    let mut found = vec![];
+    visit(&serde_json::to_value(parsed).ok()?, &mut found);
+    found.sort();
+    let mut out = sql.to_string();
+    for (at, old, new) in found.into_iter().rev() {
+        // One written in another way (`E'…'`, `$$…$$`) stays.
+        if out.get(at..).is_some_and(|s| s.starts_with(&old)) {
+            out.replace_range(at..at + old.len(), &new);
+        }
+    }
+    (out != sql).then_some(out)
+}
+
 /// In the expressions of a table `t.a` can only be its column `a`.
 fn own_columns(v: &mut Value) {
     if let Some(fields) = v.get_mut("ColumnRef").and_then(|c| c["fields"].as_array_mut()) {
@@ -542,6 +598,27 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
                 if let Some(t) = type_key(&p["arg_type"]) {
                     uncast(&mut p["defexpr"], &t);
                 }
+            }
+        }
+        NodeEnum::AlterDomainStmt(d) => {
+            let names = super::pg::strings(&d.type_name);
+            let name = names.last()?.clone();
+            let q = if names.len() == 2 && names[0] != "public" { quote_qname(&QName::new(&names[0], &name)) } else { quote_ident(&name) };
+            value.extend(column_key(&q, domains).map(|key| ("value".to_string(), key)));
+            // `public` is implied.
+            v["node"]["AlterDomainStmt"]["type_name"] = q.into();
+            let check = &mut v["node"]["AlterDomainStmt"]["def"]["node"]["Constraint"];
+            if check["conname"].as_str().is_some_and(str::is_empty) {
+                check["conname"] = super::read::object_name(&name, "", "check").into();
+            }
+        }
+        // The default of a column of a view: `ALTER TABLE` can say it too.
+        NodeEnum::AlterTableStmt(a) if matches!(a.cmds.as_slice(), [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] if c.subtype == AlterTableType::AtColumnDefault as i32) => {
+            let a = &mut v["node"]["AlterTableStmt"];
+            a["objtype"] = (ObjectType::ObjectView as i32).into();
+            a["relation"]["inh"] = true.into();
+            if a["relation"]["schemaname"] == "" {
+                a["relation"]["schemaname"] = "public".into();
             }
         }
         NodeEnum::CreateRangeStmt(_) => {

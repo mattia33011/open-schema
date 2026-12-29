@@ -130,6 +130,8 @@ pub trait Language: Sync {
     fn comparable_statement(&self, sql: &str) -> String;
     /// The domains of a schema, which the comparison needs to know a cast that says nothing.
     fn domains(&self, s: &Schema) -> Domains;
+    /// Writes as one what a schema says in more statements than it needs, before it is compared.
+    fn settle(&self, _s: &mut Schema) {}
     /// A type, a function or another object as compared.
     fn comparable_object(&self, sql: &str, domains: &Domains) -> String;
     /// The columns of `from` whose change cannot run because something that stays uses them, with the reason.
@@ -147,6 +149,8 @@ pub trait Language: Sync {
     fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String>;
     /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
+    /// The role that an `OWNER TO` gives an object kept as text to.
+    fn read_role(&self, o: &Opaque) -> Option<String>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
     /// Whether the type is only a short form for an integer column with a sequence of its own.
@@ -171,9 +175,6 @@ pub trait Language: Sync {
     fn about_table(&self, sql: &str) -> Option<QName>;
     /// An index with the place of its data, as the definition without it and that place.
     fn index_place(&self, definition: &str) -> Option<(String, String)>;
-    /// The view that a statement kept as text comments.
-    fn commented_view(&self, o: &Opaque) -> Option<QName>;
-    fn is_view_comment(&self, sql: &str) -> bool;
     /// What drops the object made by these statements, and whether each loses data.
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>>;
     /// The `DROP` of a view, function or trigger, fine also where the object is not there.
