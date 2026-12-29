@@ -265,7 +265,8 @@ pub fn index_parts<'a>(tokens: &[Token<'a>]) -> Result<IndexParts<'a>, String> {
 fn unqualified<'a>(tokens: &[Token<'a>], table: &str) -> Vec<Token<'a>> {
     let dot = |i: usize| tokens.get(i).is_some_and(|t| t.text == ".");
     let own = |i: usize| dot(i + 1) && !(i > 0 && dot(i - 1)) && unquote(tokens[i].text).eq_ignore_ascii_case(table);
-    (0..tokens.len()).filter(|&i| !own(i) && !(i > 0 && dot(i) && own(i - 1))).map(|i| tokens[i]).collect()
+    let extra = |i: usize| own(i) || (i > 0 && dot(i) && own(i - 1));
+    (0..tokens.len()).filter(|&i| !extra(i)).map(|i| tokens[i]).collect()
 }
 
 /// A constraint of a table, named once they are all known.
