@@ -402,3 +402,15 @@ fn a_view_leaves_its_name_to_a_renamed_table() {
     assert!(at("IF to_regclass('s.z') IS NOT NULL THEN\n    ALTER VIEW s.z RENAME TO z_old;") < at("ALTER TABLE s.x RENAME TO z;"), "{v}");
     assert!(at("ALTER TABLE s.x RENAME TO z;") < at("DROP VIEW IF EXISTS s.z_old;"), "{v}");
 }
+
+#[test]
+fn a_function_replaced_in_place_can_run_where_it_already_is() {
+    let g = |ret: &str, n: u32| format!("create function s.g() RETURNS {ret} LANGUAGE sql AS 'SELECT {n}';");
+    let f = inc(&g("int", 2), &g("int", 1), true).unwrap();
+    assert_eq!(names(&f), ["R__00_s.g.sql"]);
+    assert!(f[0].sql.ends_with("\nCREATE OR REPLACE function s.g() RETURNS int LANGUAGE sql AS 'SELECT 2';\n"), "{}", f[0].sql);
+    // One that is dropped first is written as the Project has it.
+    let f = inc(&g("bigint", 1), &g("int", 1), true).unwrap();
+    assert!(get(&f, "V202601020304__my_change.sql").contains("DROP FUNCTION IF EXISTS s.g();"));
+    assert!(get(&f, "R__00_s.g.sql").contains("\ncreate function s.g()"));
+}

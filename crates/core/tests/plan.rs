@@ -415,10 +415,11 @@ fn functions() {
     let (steps, ex) = mig_full(a, b, &Renames::default(), &PlanOptions::default());
     assert!(ex.is_empty());
     let v = steps_sql(&steps);
-    for d in ["DROP FUNCTION s.f(integer, text, integer[]);", "DROP PROCEDURE s.pr(integer);", "DROP FUNCTION s.tf(integer);", "DROP FUNCTION s.nf();", "DROP FUNCTION s.h(integer);"] {
-        assert!(v.contains(&d.to_string()), "{d}");
+    // The same signature is replaced in place, however it is written: it keeps its privileges.
+    assert_eq!(v.iter().filter(|s| s.starts_with("DROP")).collect::<Vec<_>>(), ["DROP FUNCTION s.h(integer);"]);
+    for c in ["FUNCTION s.f(", "PROCEDURE s.pr(", "FUNCTION s.tf(", "FUNCTION s.nf("] {
+        assert!(v.iter().any(|s| s.starts_with(&format!("CREATE OR REPLACE {c}"))), "{c}: {v:#?}");
     }
-    assert!(!v.iter().any(|s| s.starts_with("DROP FUNCTION s.g")), "same signature and OR REPLACE: in place");
     assert!(v.contains(&"CREATE OR REPLACE FUNCTION s.g(a int) RETURNS int LANGUAGE sql AS 'select 2';".to_string()));
     assert!(v.iter().rposition(|s| s.starts_with("DROP")).unwrap() < pos(&v, "CREATE"));
     assert!(steps.iter().filter(|s| s.sql.starts_with("DROP")).all(|s| !s.destructive));
@@ -445,6 +446,7 @@ fn function_signature_changes_drop_and_create_again() {
         ("a int, OUT b int, OUT c int)", "a int, OUT b int, OUT d int)"),
         ("a int) RETURNS TABLE (x int, y int)", "a int) RETURNS TABLE (x int, y text)"),
         ("a int, OUT b int)", "a int, OUT b text)"),
+        ("a int DEFAULT 1) RETURNS int", "a int) RETURNS int"),
     ] {
         let (steps, ex) = mig_full(&f(a), &f(b), &Renames::default(), &PlanOptions::default());
         assert!(ex.is_empty());
@@ -463,6 +465,7 @@ fn function_signature_changes_drop_and_create_again() {
         ("a int, OUT b int, OUT c int)", "a int, OUT b int, OUT c int) RETURNS record"),
         ("a int) RETURNS TABLE (x int)", "a int) RETURNS TABLE (x int)"),
         ("a int) RETURNS s.t.c%TYPE", "a int) RETURNS int"),
+        ("a int) RETURNS int", "a int DEFAULT 1) RETURNS int"),
     ] {
         let v = mig(&f(a), &other_body(b));
         assert_eq!(v.len(), 1, "{a} -> {b}: {v:?}");
@@ -1447,7 +1450,7 @@ fn what_a_function_in_use_reads_is_left_out() {
     let (steps, left) = chosen(&f("a int, ", "a", create), &f("", "b", "CREATE OR REPLACE FUNCTION"));
     assert_eq!(left, []);
     assert!(pos(&steps, "CREATE OR REPLACE FUNCTION public.f") < pos(&steps, "ALTER TABLE public.x DROP COLUMN a"), "{steps:#?}");
-    let (_, left) = chosen(&f("a int, ", "a", create), &f("", "b", create));
+    let (_, left) = chosen(&f("a int, ", "a", create), &f("", "b", create).replace("RETURNS int", "RETURNS bigint"));
     assert_eq!(ids(left), ["column:public.x.a", "function:public.f"]);
 }
 
@@ -1475,6 +1478,13 @@ fn a_name_still_in_use_is_put_aside() {
         assert_eq!(v[0], first, "{v:#?}");
         assert!(v.last().unwrap().starts_with("DROP "), "{v:#?}");
     }
+}
+
+#[test]
+fn a_new_overload_leaves_the_others_in_place() {
+    let one = "CREATE FUNCTION s.f(a int) RETURNS int LANGUAGE sql AS 'select 1';";
+    let v = mig(one, &format!("{one} create  function s.f(a text) RETURNS int LANGUAGE sql AS 'select 2';"));
+    assert_eq!(v, ["CREATE OR REPLACE FUNCTION s.f(a int) RETURNS int LANGUAGE sql AS 'select 1';", "CREATE OR REPLACE  function s.f(a text) RETURNS int LANGUAGE sql AS 'select 2';"]);
 }
 
 /// What the model does not have comes with the table that is created, and only with it.

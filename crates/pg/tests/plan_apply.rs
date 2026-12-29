@@ -1019,6 +1019,30 @@ fn a_column_a_policy_uses_is_left_out() {
     assert!(e.iter().any(|m| m.contains("column:public.x.a") && m.contains("policy own")), "{e:?}");
 }
 
+/// A function keeps its privileges, its owner and what uses it when only its body changes.
+#[test]
+fn a_function_with_another_body_keeps_its_privileges() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = |body: &str| format!("CREATE FUNCTION public.f(a int DEFAULT 1) RETURNS int LANGUAGE sql SECURITY DEFINER AS 'SELECT {body}';");
+    let table = "CREATE TABLE public.t (a int DEFAULT public.f());";
+    pg.psql("postgres", "CREATE DATABASE privileges").unwrap();
+    pg.psql("privileges", &format!("CREATE ROLE app; {} {table} REVOKE EXECUTE ON FUNCTION public.f(int) FROM PUBLIC; ALTER FUNCTION public.f(int) OWNER TO app;", f("1"))).unwrap();
+    let kept = || pg.value("privileges", "SELECT proowner::regrole || ' ' || proacl::text || ' ' || prosrc FROM pg_proc WHERE proname = 'f' AND pronargs = 1 AND proargtypes[0] = 'int'::regtype");
+    assert_eq!(kept(), "app {app=X/app} SELECT 1");
+    let ds = pg.datasource("d1", "privileges");
+    let o = CompareOptions { ds: &ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    // Also with another function of the same name.
+    for project in [format!("{} {table}", f("2")), format!("{} {table} CREATE FUNCTION public.f(a text) RETURNS int LANGUAGE sql AS 'SELECT 3';", f("2"))] {
+        let (p, d) = (sch(&project), read(&pg, "privileges"));
+        let cmp = compare(&p, &d, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap();
+        assert_eq!(plan.excluded, []);
+        pg.psql("privileges", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+        assert_eq!(kept(), "app {app=X/app} SELECT 2");
+    }
+}
+
 /// Also in the files of `open-schema migrate`, where the views have their own.
 #[test]
 fn a_renamed_table_takes_the_name_of_a_view() {
