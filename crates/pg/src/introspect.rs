@@ -5,7 +5,7 @@
 use crate::connect::{error_text, Link, Reader};
 use open_schema_core::compare::{Attached, PlainTable};
 use open_schema_core::datasource::{included, Datasource};
-use open_schema_core::model::{FunctionRights, QName, Schema, Severity};
+use open_schema_core::model::{FunctionRights, Opaque, QName, Schema, Severity, Table};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
 use open_schema_core::sql::read::Item;
 use open_schema_core::sql::{assemble, parse_file};
@@ -866,6 +866,21 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings })
 }
 
+/// The statements of a partition as a table by itself, when it is text then too, with the name of what belongs to its parent.
+fn text_alone(r: &Relation) -> Vec<(Option<String>, Opaque)> {
+    let alone = Catalog { relations: vec![Relation { partition_of: None, ..r.clone() }], ..Default::default() };
+    let own: Vec<(Option<String>, String)> = statements(&alone).into_iter().map(|(_, sql)| (None, sql)).collect();
+    let all: Vec<(Option<String>, String)> = own.into_iter().chain(r.from_parent.iter().map(|(n, sql)| (Some(n.clone()), sql.clone()))).collect();
+    let create = all.first().map(|(_, sql)| sql.clone()).unwrap_or_default();
+    let one = |(name, sql): &(Option<String>, String)| {
+        // A part has its kind next to its table.
+        let stmts = [create.as_str(), sql].iter().filter_map(|s| parse_file(s).ok()).flat_map(|(s, _)| s).collect();
+        let found = assemble(vec![("schema/db.sql".to_string(), stmts)]).0.opaque.into_iter().nth(1)?;
+        matches!(found.kind.as_str(), "table" | "table-part").then_some((name.clone(), found))
+    };
+    all.iter().filter_map(one).collect()
+}
+
 /// The tables that only their options keep as text, without them, and the partitions as tables of their own.
 /// Unlogged tables are text anyway.
 fn plain_tables(cat: &Catalog) -> Vec<PlainTable> {
@@ -875,11 +890,17 @@ fn plain_tables(cat: &Catalog) -> Vec<PlainTable> {
             let alone = Catalog { relations: vec![Relation { partition_of: None, ..r.without_options() }], ..Default::default() };
             let own: Vec<String> = statements(&alone).into_iter().map(|(_, sql)| sql).chain(r.from_parent.iter().map(|(_, sql)| sql.clone())).collect();
             let stmts = own.iter().filter_map(|sql| parse_file(sql).ok()).flat_map(|(s, _)| s).collect();
-            let table = assemble(vec![("schema/db.sql".to_string(), stmts)]).0.tables.remove(&r.name)?;
+            let table = assemble(vec![("schema/db.sql".to_string(), stmts)]).0.tables.remove(&r.name);
+            let text = if table.is_none() && r.partition_of.is_some() { text_alone(r) } else { vec![] };
+            if table.is_none() && text.is_empty() {
+                return None;
+            }
+            let table = table.unwrap_or_else(|| Table::new(r.name.clone()));
             let attached = r.partition_of.as_ref().map(|(parent, bound)| Attached {
                 statement: format!("ALTER TABLE ONLY {} ATTACH PARTITION {} {bound}", quote_qname(parent), quote_qname(&r.name)),
                 from_parent: r.from_parent.iter().map(|(n, _)| n.clone()).collect(),
                 instants: r.columns.iter().any(|c| c.data_type == "timestamp with time zone" && cat.relations.iter().any(|p| p.name == *parent && p.partition_by == Some(format!("RANGE ({})", quote_ident(&c.name))))),
+                text,
             });
             Some(PlainTable { table, options, attached })
         })

@@ -29,6 +29,10 @@ pub struct Attached {
     /// Whether its bounds are instants (`timestamptz`), which can be written with any offset.
     #[serde(default)]
     pub instants: bool,
+    /// Of a partition that is text also when it is a table by itself, as one with partitions of its own: its
+    /// statements then, with the name of the keys that belong to those of its parent.
+    #[serde(default)]
+    pub text: Vec<(Option<String>, Opaque)>,
 }
 
 /// The statement with its instants in one form.
@@ -60,6 +64,7 @@ fn before_attach(t: &mut Table, stated: &Table, a: &Attached) {
 pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema, plain: &[PlainTable]) -> Vec<String> {
     let as_text = |q: &QName| project.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q));
     let read = |db: &Schema, q: &QName| db.tables.contains_key(q) || db.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q));
+    let of_table = |o: &Opaque, q: &QName| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(q);
     let shape = |t: &Table| t.columns.iter().map(|c| (c.name.clone(), c.data_type.clone())).collect::<Vec<_>>();
     let lang = db.dialect.language();
     let normal = |sql: &str| lang.as_ref().map(|l| l.comparable_statement(sql)).unwrap_or_default();
@@ -73,16 +78,25 @@ pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema
             project.tables.values().filter(|t| t.name.schema == q.schema && !read(db, &t.name)).any(|t| priors(&t.annotations).any(|n| n == q.name) || shape(t) == shape(&p.table))
         };
         // The Project makes a partition in two ways: only one is a table by itself.
-        let apart = |a: &Attached| if project.tables.contains_key(q) { attaches.contains(&normal(&a.statement)) || (a.instants && attaches.iter().any(|x| with_instants(x) == with_instants(&normal(&a.statement)))) } else { known };
+        let stated = |a: &Attached| attaches.contains(&normal(&a.statement)) || (a.instants && attaches.iter().any(|x| with_instants(x) == with_instants(&normal(&a.statement))));
+        let apart = |a: &Attached| if project.tables.contains_key(q) { stated(a) } else { known };
+        if let Some(a) = p.attached.as_ref().filter(|a| !a.text.is_empty()) {
+            if as_text(q) && stated(a) {
+                let source = db.opaque.iter().find(|o| of_table(o, q)).and_then(|o| o.source.clone());
+                let says = |name: &String| project.opaque.iter().any(|o| of_table(o, q) && o.sql.contains(name.as_str()));
+                db.opaque.retain(|o| !of_table(o, q));
+                db.opaque.extend(a.text.iter().filter(|(name, _)| name.as_ref().is_none_or(says)).map(|(_, o)| Opaque { source: source.clone(), ..o.clone() }));
+            }
+            continue;
+        }
         if p.attached.as_ref().is_some_and(|a| !apart(a)) {
             continue;
         }
         if as_text(q) || !(known || renamed()) {
             continue;
         }
-        let of_table = |o: &Opaque| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(q);
-        let source = db.opaque.iter().find(|o| of_table(o)).and_then(|o| o.source.clone());
-        db.opaque.retain(|o| !of_table(o));
+        let source = db.opaque.iter().find(|o| of_table(o, q)).and_then(|o| o.source.clone());
+        db.opaque.retain(|o| !of_table(o, q));
         let mut table = p.table.clone();
         if let (Some(a), Some(stated)) = (&p.attached, project.tables.get(q).or_else(|| base.and_then(|b| b.db.tables.get(q)))) {
             before_attach(&mut table, stated, a);
