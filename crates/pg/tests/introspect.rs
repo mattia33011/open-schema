@@ -94,6 +94,7 @@ impl Drop for Pg {
 fn canonical(mut s: Schema) -> Schema {
     s.table_sources.clear();
     s.function_rights.clear();
+    s.type_owners.clear();
     s.opaque.iter_mut().for_each(|o| o.source = None);
     s.opaque.sort_by_key(|o| (o.kind.clone(), o.name.clone(), o.sql.clone()));
     s

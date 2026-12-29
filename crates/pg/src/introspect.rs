@@ -28,6 +28,8 @@ pub struct Catalog {
     pub functions: Vec<(QName, String)>,
     /// Their owner and privileges, in the same order.
     pub function_rights: Vec<FunctionRights>,
+    /// The owner of each type.
+    pub type_owners: Vec<(QName, String)>,
     /// `(object, COMMENT ON)` of the functions and the types.
     pub comments: Vec<(QName, String)>,
 }
@@ -798,6 +800,9 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             _ => {}
         }
     }
+    let owners = format!("SELECT n.nspname::text, t.typname::text, pg_get_userbyid(t.typowner)::text FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {ns} ORDER BY 1, 2");
+    let mut owner_of: HashMap<QName, String> = rows(tx, &owners).await?.iter().map(|r| (qn(r, 0), r.get(2))).collect();
+    cat.type_owners = cat.types.iter().filter_map(|t| Some((t.name.clone(), owner_of.remove(&t.name)?))).collect();
     let comments = format!(
         "SELECT n.nspname::text, p.proname::text, format('COMMENT ON %s %I.%I(%s) IS %L;', CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), obj_description(p.oid, 'pg_proc')) \
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND p.prokind IN ('f', 'p') AND obj_description(p.oid, 'pg_proc') IS NOT NULL AND {} \
@@ -855,6 +860,7 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     }
     let (mut schema, issues) = assemble(vec![("schema/db.sql".to_string(), stmts)]);
     let lang = schema.dialect.language()?;
+    schema.type_owners = cat.type_owners.iter().cloned().collect();
     schema.function_rights = cat.functions.iter().zip(&cat.function_rights).filter_map(|((_, def), r)| Some((lang.function_signature(def)?, r.clone()))).collect();
     warnings.extend(issues.into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message));
     Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings })

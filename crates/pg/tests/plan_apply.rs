@@ -1173,3 +1173,21 @@ fn a_serial_over_negative_values_starts_from_one() {
         assert_eq!(pg.value(db, "INSERT INTO public.t (n) VALUES (3) RETURNING id").lines().next().unwrap(), next, "{db}");
     }
 }
+
+/// What is dropped and created again keeps the owner that the Project does not state (#272).
+#[test]
+fn what_is_created_again_keeps_its_owner() {
+    let Some(pg) = Pg::start(None) else { return };
+    pg.psql("postgres", "CREATE ROLE keeper; CREATE ROLE other; CREATE DATABASE one").unwrap();
+    let table = "CREATE TABLE public.t (a int, b int);";
+    let after = |more: &str| format!("{table} CREATE VIEW public.v AS SELECT b FROM public.t; {more} CREATE VIEW public.w AS SELECT b FROM public.v; CREATE MATERIALIZED VIEW public.m AS SELECT b FROM public.t; CREATE TYPE public.e AS (x int, y int); CREATE UNLOGGED SEQUENCE public.s;");
+    pg.psql("one", &format!("{table} CREATE VIEW public.v AS SELECT a AS b FROM public.t; CREATE VIEW public.w AS SELECT b FROM public.v; CREATE MATERIALIZED VIEW public.m AS SELECT a FROM public.t; CREATE TYPE public.e AS (x int); CREATE SEQUENCE public.s;
+        ALTER VIEW public.v OWNER TO keeper; ALTER VIEW public.w OWNER TO keeper; ALTER MATERIALIZED VIEW public.m OWNER TO keeper; ALTER TYPE public.e OWNER TO keeper; ALTER SEQUENCE public.s OWNER TO keeper; GRANT SELECT ON public.t TO keeper;")).unwrap();
+    let owners = || pg.value("one", "SELECT string_agg(relname || ' ' || pg_get_userbyid(relowner), ', ' ORDER BY relname) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname <> 't'");
+    assert!(apply_all(&pg, "one", &after("")).excluded.is_empty());
+    assert_eq!(owners(), "e keeper, m keeper, s keeper, v keeper, w keeper");
+    assert_eq!(left(&pg, "one", &after("")), Vec::<String>::new());
+    // One that the Project states wins.
+    apply_all(&pg, "one", &after("ALTER TABLE public.v OWNER TO other;").replace("SELECT b FROM public.t; ALTER", "SELECT a AS b FROM public.t; ALTER"));
+    assert_eq!(owners(), "e keeper, m keeper, s keeper, v other, w keeper");
+}
