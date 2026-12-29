@@ -6,11 +6,11 @@
 //! the Schema SQL, `ai: { from, at }` in Diagrams) on the smallest object it touched; deletions
 //! carry nothing and are found by comparing with the Accepted state.
 
+use crate::compare::group_kind;
 use crate::model::*;
 use crate::ops::{ModelOp, State, apply_model_op};
 use crate::project::Diagram;
 use crate::project::diagram::{Area, Entity, Note};
-use crate::project::layout::stmt_rank;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -208,7 +208,8 @@ enum Node {
     Constraint(Constraint),
     Fk(ForeignKey),
     Index(Index),
-    Object(Opaque),
+    /// Every statement of an object kept as text: overloads, triggers of one table, comments…
+    Object(Vec<Opaque>),
     Diagram(Diagram),
     Entity(Entity),
     Area(Area),
@@ -279,7 +280,7 @@ impl Node {
             Node::Constraint(c) => ann_mark(&c.annotations),
             Node::Fk(f) => ann_mark(&f.annotations),
             Node::Index(i) => ann_mark(&i.annotations),
-            Node::Object(o) => ann_mark(&o.annotations),
+            Node::Object(v) => v.iter().find_map(|o| ann_mark(&o.annotations)),
             Node::Diagram(d) => d.ai.clone(),
             Node::Entity(e) => e.ai.clone(),
             Node::Area(a) => a.ai.clone(),
@@ -294,7 +295,7 @@ impl Node {
             Node::Constraint(c) => set_ann(&mut c.annotations, m),
             Node::Fk(f) => set_ann(&mut f.annotations, m),
             Node::Index(i) => set_ann(&mut i.annotations, m),
-            Node::Object(o) => set_ann(&mut o.annotations, m),
+            Node::Object(v) => v.iter_mut().enumerate().for_each(|(i, o)| set_ann(&mut o.annotations, m.filter(|_| i == 0))),
             Node::Diagram(d) => d.ai = m.cloned(),
             Node::Entity(e) => e.ai = m.cloned(),
             Node::Area(a) => a.ai = m.cloned(),
@@ -311,7 +312,10 @@ impl Node {
     fn norm(&self) -> Node {
         let mut n = self.clone().unmarked();
         match &mut n {
-            Node::Object(o) => o.source = None,
+            Node::Object(v) => {
+                v.iter_mut().for_each(|o| o.source = None);
+                v.sort_by(|a, b| a.sql.cmp(&b.sql));
+            }
             Node::Area(a) => a.tables.sort(),
             _ => {}
         }
@@ -387,10 +391,9 @@ fn keys(s: &State, scope: &Scope) -> BTreeSet<Target> {
         out.extend(
             s.opaque
                 .iter()
-                .filter(|o| stmt_rank(&o.sql) == 0)
                 .filter_map(|o| {
                     o.name.clone().map(|name| Target::Object {
-                        object: o.kind.clone(),
+                        object: group_kind(&o.kind).to_string(),
                         name,
                     })
                 }),
@@ -420,8 +423,8 @@ fn keys(s: &State, scope: &Scope) -> BTreeSet<Target> {
     out
 }
 
-fn is_main(o: &Opaque, kind: &str, name: &QName) -> bool {
-    o.kind == kind && o.name.as_ref() == Some(name) && stmt_rank(&o.sql) == 0
+fn is_of(o: &Opaque, kind: &str, name: &QName) -> bool {
+    group_kind(&o.kind) == kind && o.name.as_ref() == Some(name)
 }
 
 fn get(s: &State, t: &Target) -> Option<Node> {
@@ -453,12 +456,10 @@ fn get(s: &State, t: &Target) -> Option<Node> {
             .find(|c| c.name == *name)
             .cloned()
             .map(Node::Index),
-        Target::Object { object, name } => s
-            .opaque
-            .iter()
-            .find(|o| is_main(o, object, name))
-            .cloned()
-            .map(Node::Object),
+        Target::Object { object, name } => {
+            let v: Vec<Opaque> = s.opaque.iter().filter(|o| is_of(o, object, name)).cloned().collect();
+            (!v.is_empty()).then_some(Node::Object(v))
+        }
         Target::Diagram { path } => dia(path).map(|d| Node::Diagram(diagram_shell(d))),
         Target::Entity { path, table } => dia(path)?
             .entities
@@ -577,10 +578,11 @@ fn put(s: &mut State, t: &Target, value: Option<Node>, pos: Option<usize>) -> Re
         }
         (Target::Object { object, name }, None) => s
             .opaque
-            .retain(|o| !(o.kind == *object && o.name.as_ref() == Some(name))),
+            .retain(|o| !is_of(o, object, name)),
         (Target::Object { object, name }, Some(Node::Object(v))) => {
-            let found = s.opaque.iter().position(|o| is_main(o, object, name));
-            upsert(&mut s.opaque, found, v, None);
+            let at = s.opaque.iter().position(|o| is_of(o, object, name)).unwrap_or(s.opaque.len());
+            s.opaque.retain(|o| !is_of(o, object, name));
+            s.opaque.splice(at..at, v);
         }
         (Target::Diagram { path }, None) => {
             s.diagrams.remove(path);
@@ -864,7 +866,7 @@ fn render(s: &State, t: &Target) -> Option<String> {
         Node::Constraint(c) => lang()?.write_constraint(&c),
         Node::Fk(f) => lang()?.write_foreign_key(t.table()?, &f),
         Node::Index(i) => i.definition,
-        Node::Object(o) => o.sql,
+        Node::Object(v) => v.into_iter().map(|o| o.sql).collect::<Vec<_>>().join(";\n\n"),
         Node::Diagram(d) => d.to_yaml(),
         Node::Entity(e) => yaml(&e),
         Node::Area(a) => yaml(&a),

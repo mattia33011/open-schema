@@ -45,7 +45,7 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut config: Self = serde_norway::from_str(text).map_err(|e| e.to_string())?;
+        let mut config: Self = serde_norway::from_str(super::without_mark(text)).map_err(|e| e.to_string())?;
         // The old list was never used: ignored, and gone the next time the file is rewritten.
         config.other.remove("dialects");
         Ok(config)

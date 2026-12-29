@@ -91,7 +91,6 @@
  "FK duplicated in the model, kept once": "FK duplicada en el modelo, conservada una vez",
  "FK to {target} without referenced columns: not converted": "FK hacia {target} sin columnas referenciadas: no convertida",
  "FK with options that are not modelled": "FK con opciones no modeladas",
- "FK without a name in ALTER TABLE": "FK sin nombre en ALTER TABLE",
  "FK without a referenced table": "FK sin tabla referenciada",
  "FK {name} does not exist": "La FK {name} no existe",
  "FK {}: no index on ({}): slow joins and deletes": "FK {}: ningún índice en ({}): join y eliminaciones lentos",
@@ -112,6 +111,7 @@
  "Imported {} changes from {}": "Importados {} cambios de {}",
  "In Cursor open Settings → MCP and enable open-schema.": "En Cursor abre Configuración → MCP y activa open-schema.",
  "In VS Code open .mcp.json, press Start on the open-schema server and confirm that you trust it.": "En VS Code abre .mcp.json, pulsa Iniciar en el servidor open-schema y confirma que confías en él.",
+ "In the database, neither read nor compared: {others}": "En la base de datos, ni leídos ni comparados: {others}",
  "Index {name} does not exist": "El índice {name} no existe",
  "Invalid JSON ({e}): not changed": "JSON no válido ({e}): no modificado",
  "Invalid SQL file: {e}": "Archivo SQL no válido: {e}",
@@ -276,7 +276,6 @@
  "constraint not modelled": "restricción no modelada",
  "constraint not modelled (EXCLUDE, NO INHERIT, index options…)": "restricción no modelada (EXCLUDE, NO INHERIT, opciones de índice…)",
  "constraint of {q}": "restricción de {q}",
- "constraint without a name in ALTER TABLE": "restricción sin nombre en ALTER TABLE",
  "constraint {other} not imported": "restricción {other} no importada",
  "context is not an object: not changed": "context no es un objeto: no modificado",
  "created by the extension {ext}, not imported": "creado por la extensión {ext}, no importado",
@@ -304,7 +303,6 @@
  "index name already used in the schema, index not imported": "nombre de índice ya usado en el esquema, índice no importado",
  "index of {q}": "índice de {q}",
  "index options ignored": "opciones del índice ignoradas",
- "index with a tablespace": "índice con tablespace",
  "index without a table": "índice sin tabla",
  "index {other} cannot be converted to Postgres": "el índice {other} no se puede convertir a Postgres",
  "inheritance, partitions or OF type": "herencia, particiones u OF tipo",
@@ -437,5 +435,6 @@
  "{}: {CONFIG_FILE} not found": "{}: {CONFIG_FILE} no encontrado",
  "{}: {} tables, {} KB": "{}: {} tablas, {} KB",
  "{}:{}: no answer within 15 s": "{}:{}: sin respuesta en 15 s",
- "If the current value is outside the new bounds, the sequence restarts at {start}": "Si el valor actual queda fuera de los nuevos límites, la secuencia se reinicia en {start}"
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Si el valor actual queda fuera de los nuevos límites, la secuencia se reinicia en {start}",
+ "Invalid SQL files, to correct first: {}": "Archivos SQL no válidos, hay que corregirlos antes: {}"
 }

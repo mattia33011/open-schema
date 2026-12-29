@@ -91,7 +91,6 @@
  "FK duplicated in the model, kept once": "FK im Modell doppelt, einmal behalten",
  "FK to {target} without referenced columns: not converted": "FK auf {target} ohne referenzierte Spalten: nicht konvertiert",
  "FK with options that are not modelled": "FK mit nicht modellierten Optionen",
- "FK without a name in ALTER TABLE": "FK ohne Namen in ALTER TABLE",
  "FK without a referenced table": "FK ohne referenzierte Tabelle",
  "FK {name} does not exist": "FK {name} existiert nicht",
  "FK {}: no index on ({}): slow joins and deletes": "FK {}: kein Index auf ({}): langsame Joins und Löschvorgänge",
@@ -112,6 +111,7 @@
  "Imported {} changes from {}": "{} Änderungen aus {} importiert",
  "In Cursor open Settings → MCP and enable open-schema.": "Öffne in Cursor Einstellungen → MCP und aktiviere open-schema.",
  "In VS Code open .mcp.json, press Start on the open-schema server and confirm that you trust it.": "Öffne in VS Code .mcp.json, drücke beim Server open-schema auf Starten und bestätige, dass du ihm vertraust.",
+ "In the database, neither read nor compared: {others}": "In der Datenbank, weder gelesen noch verglichen: {others}",
  "Index {name} does not exist": "Index {name} existiert nicht",
  "Invalid JSON ({e}): not changed": "Ungültiges JSON ({e}): nicht geändert",
  "Invalid SQL file: {e}": "Ungültige SQL-Datei: {e}",
@@ -276,7 +276,6 @@
  "constraint not modelled": "Constraint nicht modelliert",
  "constraint not modelled (EXCLUDE, NO INHERIT, index options…)": "Constraint nicht modelliert (EXCLUDE, NO INHERIT, Indexoptionen…)",
  "constraint of {q}": "Constraint von {q}",
- "constraint without a name in ALTER TABLE": "Constraint ohne Namen in ALTER TABLE",
  "constraint {other} not imported": "Constraint {other} nicht importiert",
  "context is not an object: not changed": "context ist kein Objekt: nicht geändert",
  "created by the extension {ext}, not imported": "von der Erweiterung {ext} erstellt, nicht importiert",
@@ -304,7 +303,6 @@
  "index name already used in the schema, index not imported": "Indexname im Schema bereits vergeben, Index nicht importiert",
  "index of {q}": "Index von {q}",
  "index options ignored": "Indexoptionen ignoriert",
- "index with a tablespace": "Index mit Tablespace",
  "index without a table": "Index ohne Tabelle",
  "index {other} cannot be converted to Postgres": "Index {other} kann nicht nach Postgres konvertiert werden",
  "inheritance, partitions or OF type": "Vererbung, Partitionen oder OF Typ",
@@ -437,5 +435,6 @@
  "{}: {CONFIG_FILE} not found": "{}: {CONFIG_FILE} nicht gefunden",
  "{}: {} tables, {} KB": "{}: {} Tabellen, {} KB",
  "{}:{}: no answer within 15 s": "{}:{}: keine Antwort innerhalb von 15 s",
- "If the current value is outside the new bounds, the sequence restarts at {start}": "Liegt der aktuelle Wert außerhalb der neuen Grenzen, beginnt die Sequenz neu bei {start}"
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Liegt der aktuelle Wert außerhalb der neuen Grenzen, beginnt die Sequenz neu bei {start}",
+ "Invalid SQL files, to correct first: {}": "Ungültige SQL-Dateien, zuerst zu korrigieren: {}"
 }
