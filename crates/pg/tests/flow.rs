@@ -396,3 +396,165 @@ async fn what_compares_a_column_follows_its_new_type() {
     }
     assert_eq!(pg.value("dev", "SELECT n FROM public.v_kind"), "7");
 }
+
+/// A file that cannot be read hides its tables: neither a compare nor a plan may take them as removed.
+#[tokio::test]
+async fn an_unreadable_file_stops_the_compare_and_the_plan() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let (mut conn, c) = compare(&s, "dev").await;
+    std::fs::write(s.root().join("schema/store/product.sql"), "<<<<<<< HEAD").unwrap();
+    let e = compare_with(&s, "dev", &|_| None, None).await.err().unwrap();
+    assert!(e.contains("schema/store/product.sql"), "{e}");
+    let e = build_plan(&mut conn, &Project::open(s.root()).unwrap(), &c, &[], &PlanOptions::default()).await.unwrap_err();
+    assert!(e.contains("schema/store/product.sql"), "{e}");
+}
+
+/// Imports everything the database has and the Project does not.
+async fn sync_all(s: &Setup, env: &str) {
+    let (_, c) = compare(s, env).await;
+    let import = c.cmp.changes.iter().filter(|x| x.side != Side::Project && x.db.is_some()).map(|x| x.id.clone()).collect();
+    let choice = SyncChoice { import, ..SyncChoice::default() };
+    let project = Project::open(s.root()).unwrap();
+    let prepared = prepare_db(&c.db, &options(&project, &c.target).unwrap());
+    let ops = sync_ops(&project.schema, &prepared, &c.cmp, &choice).unwrap();
+    let mut session = Session::new(project);
+    session.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+    assert!(session.save().unwrap().conflicts.is_empty());
+    finish_sync(&session.project, &c, &choice).unwrap();
+}
+
+/// PostgreSQL renames a column in the keys, checks, indexes and foreign keys too.
+#[tokio::test]
+async fn sync_of_renames_made_in_the_database_leaves_nothing() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    pg.psql(
+        "dev",
+        "CREATE SCHEMA \"a.b\"; CREATE TABLE public.a (id int PRIMARY KEY, x int CHECK (x > 0), g int GENERATED ALWAYS AS (x * 2) STORED);
+        CREATE INDEX a_x ON public.a (x) WHERE x > 1; CREATE TABLE \"a.b\".b (id int PRIMARY KEY, z text, a_id int REFERENCES public.a)",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    for sql in [
+        "ALTER TABLE public.a RENAME id TO id2",
+        "ALTER TABLE public.a RENAME x TO x2",
+        "ALTER TABLE \"a.b\".b RENAME a_id TO a_id2",
+        "ALTER TABLE \"a.b\".b RENAME TO c",
+        "ALTER TABLE public.a RENAME TO a2; ALTER TABLE \"a.b\".c ADD COLUMN n int",
+    ] {
+        pg.psql("dev", sql).unwrap();
+        sync_all(&s, "dev").await;
+        let (_, c) = compare(&s, "dev").await;
+        // The fixture's own objects are not in this database: the Project's.
+        assert!(c.cmp.changes.iter().all(|x| x.side == Side::Project && x.db.is_none()), "{sql}: {:#?}", c.cmp.changes);
+    }
+}
+
+/// Functions written on Windows, or with spaces at the end of a line, have them in their body.
+#[tokio::test]
+async fn sync_keeps_the_exact_text_of_bodies_and_strings() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql(
+        "dev",
+        "CREATE FUNCTION public.f() RETURNS int LANGUAGE plpgsql AS $$\r\nBEGIN\r\n  RETURN 1;  \r\nEND\r\n$$;
+        CREATE FUNCTION public.g() RETURNS text LANGUAGE sql AS $$  \nSELECT 'a  \nb';\t\n$$;
+        CREATE TYPE public.odd AS ENUM ('a \nb', 'c'); CREATE VIEW public.w AS SELECT 'a \nb'::text AS x",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    // Back in a new database, they are the same.
+    pg.psql("postgres", "CREATE DATABASE again").unwrap();
+    pg.psql("again", &full_script(&Project::open(s.root()).unwrap().schema).unwrap().join("\n\n")).unwrap();
+    let body = "SELECT string_agg(md5(prosrc), ',' ORDER BY proname) FROM pg_proc WHERE proname IN ('f', 'g')";
+    assert_eq!(pg.value("again", body), pg.value("dev", body));
+}
+
+/// A view with triggers, a function with the name of a view or of a table: each keeps its own comments.
+#[tokio::test]
+async fn sync_of_objects_with_the_same_name_leaves_nothing() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql(
+        "dev",
+        "CREATE VIEW store.w AS SELECT 1 AS a; COMMENT ON VIEW store.w IS 'v'; COMMENT ON COLUMN store.w.a IS 'c'; CREATE FUNCTION store.w() RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE VIEW store.u AS SELECT 1 AS a; COMMENT ON COLUMN store.u.a IS 'c';
+        CREATE FUNCTION store.trg() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER t INSTEAD OF INSERT ON store.u FOR EACH ROW EXECUTE FUNCTION store.trg();
+        CREATE TABLE store.p (id int) PARTITION BY RANGE (id); CREATE INDEX p_i ON store.p (id); COMMENT ON TABLE store.p IS 'p'; CREATE FUNCTION store.p() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    assert!(Project::open(s.root()).unwrap().save().unwrap().written.is_empty());
+}
+
+/// A table with lint errors is left out of Apply, whatever its name: `"a.b".t` and `public."x.y"` too.
+#[tokio::test]
+async fn lint_errors_block_tables_with_dots_in_their_names() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let sql = "CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d datetime);\nCREATE TABLE public.\"x.y\" (id int PRIMARY KEY, d datetime);\n";
+    std::fs::write(s.root().join("schema/dots.sql"), sql).unwrap();
+    let (_, c) = compare(&s, "dev").await;
+    let blocked: Vec<String> = c.cmp.changes.iter().filter(|x| x.blocked.is_some()).map(|x| x.key.name.to_string()).collect();
+    assert_eq!(blocked, ["a.b.t", "public.x.y"]);
+}
+
+/// A file with a byte order mark says the same things as one without.
+#[tokio::test]
+async fn a_byte_order_mark_is_no_difference() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let mut files = vec![s.root().join("open-schema.yaml")];
+    let mut dirs = vec![s.root().join("schema")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() { dirs.push(p) } else { files.push(p) }
+        }
+    }
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        std::fs::write(f, format!("\u{feff}{text}")).unwrap();
+    }
+    assert_clean(&s, "dev").await;
+}
+
+/// Apply creates the schema of a table by itself: the next compare does not take it as removed.
+#[tokio::test]
+async fn a_schema_the_project_does_not_create_stays() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    std::fs::write(s.root().join("schema/x.sql"), "CREATE TABLE ab.t (id int PRIMARY KEY, d text);\n").unwrap();
+    align(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    edit(&s, vec![ModelOp::RenameTable { table: QName::new("ab", "t"), new_name: QName::new("ab", "u") }]);
+    align(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+}
+
+/// Renames in a schema with a dot in its name keep the rows, the index and the foreign key.
+#[tokio::test]
+async fn renames_in_a_schema_with_a_dot() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let sql = "CREATE SCHEMA \"a.b\";\nCREATE TABLE \"a.b\".t (id int PRIMARY KEY, d text);\nCREATE INDEX t_d ON \"a.b\".t (d);\nCREATE TABLE \"a.b\".c (id int PRIMARY KEY, t_id int REFERENCES \"a.b\".t (id));\n";
+    std::fs::write(s.root().join("schema/dots.sql"), sql).unwrap();
+    align(&s, "dev").await;
+    pg.psql("dev", "INSERT INTO \"a.b\".t VALUES (1, 'x'); INSERT INTO \"a.b\".c VALUES (1, 1)").unwrap();
+    let u = QName::new("a.b", "u");
+    let column = |column: &str, new_name: &str| ModelOp::RenameColumn { table: u.clone(), column: column.into(), new_name: new_name.into() };
+    edit(&s, vec![ModelOp::RenameTable { table: QName::new("a.b", "t"), new_name: u.clone() }, column("id", "key"), column("d", "e")]);
+    let (p, _) = align(&s, "dev").await;
+    let sql: Vec<&str> = p.steps.iter().map(|s| s.sql.as_str()).collect();
+    assert!(sql.contains(&"ALTER TABLE \"a.b\".t RENAME TO u;"), "{sql:?}");
+    assert!(!sql.iter().any(|s| s.contains("DROP") || s.contains("CREATE TABLE")), "{sql:?}");
+    assert_clean(&s, "dev").await;
+    assert_eq!(pg.value("dev", "SELECT u.key || u.e || c.t_id FROM \"a.b\".u JOIN \"a.b\".c ON c.t_id = u.key"), "1x1");
+}

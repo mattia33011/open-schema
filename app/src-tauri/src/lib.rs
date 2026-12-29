@@ -485,7 +485,10 @@ fn term_close(state: State<'_, AppState>, id: u32) {
 /// The whole schema as a dependency-ordered script.
 #[tauri::command(async)]
 fn ddl_full(state: State<'_, AppState>) -> Res<String> {
-    with_session(&state, |s| Ok(full_script(&s.project.schema)?.join("\n\n") + "\n"))
+    with_session(&state, |s| {
+        s.project.check_sql_files()?;
+        Ok(full_script(&s.project.schema)?.join("\n\n") + "\n")
+    })
 }
 
 /// Canonical file text of one table.
