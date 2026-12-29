@@ -493,7 +493,9 @@ const ISSUES = [
 test('the inspector shows problems with fixes, usages, and asks before a rename that leaves views behind', async ({ page }) => {
   await boot(page, { view: { ...VIEW, issues: ISSUES }, usages: [{ kind: 'view', object: 'store.v_totals', detail: '', exact: true }, { kind: 'fk-in', object: 'store.orders', detail: 'orders_customer_id_fkey', exact: true }] });
   await openProject(page);
-  await page.getByRole('button', { name: 'customer', exact: true }).click();
+  // The table with an error has its sign in the list, the others do not.
+  await expect(page.getByRole('button', { name: 'orders', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'customer Errori', exact: true }).click();
   const problems = page.getByRole('region', { name: 'Problemi' });
   await expect(problems).toContainText('datetime non è un tipo PostgreSQL');
   await problems.getByRole('button', { name: 'Usa timestamptz' }).click();
