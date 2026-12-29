@@ -9,7 +9,7 @@ use open_schema_core::datasource::{check_apply, datasources_path, Datasources};
 use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
-use open_schema_db::apply::log;
+use open_schema_db::apply::{log, Outcome};
 use open_schema_db::flow::{build_plan, by_env, finish_sync, run_apply, run_compare, uncommitted, Compared};
 use open_schema_db::secret::{pgpass_path, OsKeyring, Secrets};
 use std::io::{BufRead, IsTerminal, Write};
@@ -117,6 +117,17 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
                 for (id, why) in left_out(&c.cmp).iter().filter(|_| !a.json) {
                     writeln!(out, "{}", open_schema_core::tr!("-- escluso {id}: {why}", "-- left out {id}: {why}")).map_err(io)?;
                 }
+                // The outcome, with what a person reads around it.
+                let json = |o: &Outcome| {
+                    let mut v = serde_json::to_value(o).map_err(|e| (3, e.to_string()))?;
+                    v["warnings"] = serde_json::json!(c.warnings);
+                    v["excluded"] = serde_json::json!(left_out(&c.cmp));
+                    Ok::<_, (i32, String)>(v)
+                };
+                if p.steps.is_empty() && a.json {
+                    writeln!(out, "{}", json(&Outcome { steps: vec![], ok: true, ms: 0, warning: None })?).map_err(io)?;
+                    return Ok(0);
+                }
                 if p.steps.is_empty() {
                     writeln!(out, "{}", open_schema_core::tr!("Niente da applicare", "Nothing to apply")).map_err(io)?;
                     return Ok(0);
@@ -137,12 +148,12 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
                     (None, true) => return Err((2, open_schema_core::tr!("Ambiente protetto: serve --confirm {}", "Protected environment: --confirm {} is needed", c.database))),
                 };
                 check_apply(&c.target.ds, c.target.protected, &c.database, confirm.as_deref()).map_err(|e| (2, e))?;
-                for w in &c.warnings {
+                for w in c.warnings.iter().filter(|_| !a.json) {
                     writeln!(out, "{}", open_schema_core::tr!("avviso: {w}", "warning: {w}")).map_err(io)?;
                 }
                 let o = run_apply(&conn, &project, &c, &p, &a.options, confirm.as_deref()).await.map_err(|e| (3, e))?;
                 if a.json {
-                    writeln!(out, "{}", serde_json::to_string(&o).map_err(|e| (3, e.to_string()))?).map_err(io)?;
+                    writeln!(out, "{}", json(&o)?).map_err(io)?;
                 } else {
                     write!(out, "{}", log(&o, &format!("{} → {}", project.config.name, c.database))).map_err(io)?;
                 }

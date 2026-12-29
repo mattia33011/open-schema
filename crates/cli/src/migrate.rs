@@ -145,6 +145,7 @@ pub fn write_all(dir: &Path, files: &[File], stale: &[String]) -> R<()> {
 
 pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> + Sync), out: &mut dyn Write) -> R<i32> {
     let project = Project::open(root).map_err(|e| (3, e))?;
+    project.check_sql_files().map_err(|e| (3, e))?;
     let dir = flyway_dir(&project)?;
     let names = listing(&dir);
     let vs = versioned(&names);
@@ -167,16 +168,15 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
         None
     } else if let Some(r) = a.from {
         old_rev = r.to_string();
-        let s = git::state_at(root, Some(r)).map_err(|e| (2, e))?;
-        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(git::schema_at(root, r).map_err(|e| (2, e))?)
     } else if let Some(e) = a.from_env {
         Some(env_schema(&project, e, env)?)
     } else {
         let last = vs.iter().filter_map(|n| version_ts(n).map(|t| (t, *n))).max().and_then(|(_, n)| std::fs::read_to_string(dir.join(n)).ok()).and_then(|t| flyway::parse_from(&t));
         let rev = last.ok_or((2, open_schema_core::lang::pick("Nessuna migrazione di partenza: usa --baseline, --from <rif> o --from-env <ambiente>", "No migration to start from: use --baseline, --from <ref> or --from-env <environment>").to_string()))?;
-        let s = git::state_at(root, Some(&rev)).map_err(|e| (2, e))?;
+        let s = git::schema_at(root, &rev).map_err(|e| (2, e))?;
         old_rev = rev;
-        Some(Schema { dialect: s.dialect, tables: s.tables, opaque: s.opaque, ..Schema::default() })
+        Some(s)
     };
     let max_ts = vs.iter().filter_map(|n| version_ts(n)).max().unwrap_or("");
     let now: String = open_schema_core::review::iso_utc(std::time::SystemTime::now()).chars().filter(char::is_ascii_digit).take(12).collect();
@@ -190,8 +190,10 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
             Err(list) => return Err((1, open_schema_core::tr!("Migrazione non generabile:\n{}", "The migration cannot be generated:\n{}", list.join("\n")))),
         },
     };
+    let json = |written: &[String], deleted: &[String]| serde_json::json!({ "written": written, "deleted": deleted, "from": old_rev, "to": to_rev });
     if files.is_empty() {
-        writeln!(out, "{}", open_schema_core::tr!("Nessuna modifica.", "No changes.")).map_err(io)?;
+        let text = if a.json { json(&[], &[]).to_string() } else { open_schema_core::tr!("Nessuna modifica.", "No changes.") };
+        writeln!(out, "{text}").map_err(io)?;
         return Ok(0);
     }
     let wanted = flyway::repeatable_files(current).map_err(|e| (3, e))?;
@@ -202,7 +204,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     let written: Vec<String> = files.iter().map(|f| rel(&f.name)).collect();
     let deleted: Vec<String> = stale.iter().map(|n| rel(n)).collect();
     if a.json {
-        writeln!(out, "{}", serde_json::json!({ "written": written, "deleted": deleted, "from": old_rev, "to": to_rev })).map_err(io)?;
+        writeln!(out, "{}", json(&written, &deleted)).map_err(io)?;
     } else {
         if !old_rev.is_empty() {
             writeln!(out, "Base: {old_rev}").map_err(io)?;

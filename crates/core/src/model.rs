@@ -253,3 +253,15 @@ pub struct Schema {
     #[serde(skip)]
     pub table_sources: BTreeMap<QName, String>,
 }
+
+impl Schema {
+    /// The tables and objects a text like `schema.name` or `schema.name.column` may be about. Schemas
+    /// and names can have dots, so it cannot be split; it may even fit more than one.
+    pub fn named<'a>(&'a self, text: &'a str) -> impl Iterator<Item = &'a QName> {
+        let fits = move |q: &&QName| {
+            let rest = text.strip_prefix(q.schema.as_str()).and_then(|t| t.strip_prefix('.')).and_then(|t| t.strip_prefix(q.name.as_str()));
+            rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
+        };
+        self.tables.keys().chain(self.opaque.iter().filter_map(|o| o.name.as_ref())).filter(fits)
+    }
+}
