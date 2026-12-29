@@ -1668,13 +1668,13 @@ fn a_function_created_again_gets_back_its_owner_and_privileges() {
     assert_eq!(end, [&format!("ALTER {on} OWNER TO \"Boss\";"), &format!("REVOKE ALL ON {on} FROM other;"), &format!("GRANT EXECUTE ON {on} TO PUBLIC;"), &format!("GRANT EXECUTE ON {on} TO app WITH GRANT OPTION;")], "{v:#?}");
     let drop = find(&steps, "DROP FUNCTION public.f(");
     assert!(!drop.destructive && drop.note.as_ref().unwrap().contains("same privileges"), "{drop:?}");
-    // Another parameter: the old one is lost, and so is an overload that goes.
-    assert!(find(&steps, "DROP FUNCTION public.g(").destructive);
+    // Another parameter is another function, and an overload can go: the plan does not say that all is kept.
+    assert_eq!(find(&steps, "DROP FUNCTION public.g(").note, None);
     let two = |more: &str| sch(&format!("{} {more}", f("f", "a int, b varchar", if more.is_empty() { "bigint" } else { "int" })));
     let mut both = two(&f("f", "a date", "int"));
     both.function_rights = ["f(int4, varchar)", "f(date)"].map(|n| (n.to_string(), rights.clone())).into();
     let (steps, _) = migrate(&both, &two(""), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
-    assert!(find(&steps, "DROP FUNCTION public.f(date)").destructive && steps_sql(&steps).iter().any(|s| s.starts_with("GRANT")), "{steps:#?}");
+    assert!(find(&steps, "DROP FUNCTION public.f(date)").note.is_none() && steps_sql(&steps).iter().any(|s| s.starts_with("GRANT")), "{steps:#?}");
     // Nothing is given to a function that stays, and it is never a difference.
     assert_eq!(migrate(&from, &from, &Renames::default(), &PlanOptions::default(), &|r| r.to_string()).0, []);
 }
