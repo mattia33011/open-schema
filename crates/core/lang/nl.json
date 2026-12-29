@@ -435,5 +435,6 @@
  "{}: {CONFIG_FILE} not found": "{}: {CONFIG_FILE} niet gevonden",
  "{}: {} tables, {} KB": "{}: {} tabellen, {} KB",
  "{}:{}: no answer within 15 s": "{}:{}: geen antwoord binnen 15 s",
- "If the current value is outside the new bounds, the sequence restarts at {start}": "Als de huidige waarde buiten de nieuwe grenzen valt, start de reeks opnieuw bij {start}"
+ "If the current value is outside the new bounds, the sequence restarts at {start}": "Als de huidige waarde buiten de nieuwe grenzen valt, start de reeks opnieuw bij {start}",
+ "Invalid SQL files, to correct first: {}": "Ongeldige SQL-bestanden, eerst te corrigeren: {}"
 }
