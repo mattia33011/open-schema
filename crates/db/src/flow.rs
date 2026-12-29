@@ -8,6 +8,7 @@ use open_schema_core::compare::baseline::{self, Meta, Source};
 use open_schema_core::compare::sync::{base_after_apply, base_after_sync, follow_created_again, SyncChoice};
 use open_schema_core::compare::{follow_serials, compare, prepare_db, prepare_project, Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{load_ignore, protected, Datasource, Datasources, SslMode, Targets};
+use open_schema_core::git::parse_status;
 use open_schema_core::model::{QName, Schema, Severity};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::project::Project;
@@ -96,9 +97,10 @@ pub fn uncommitted(root: &Path) -> Vec<String> {
     for v in crate::secret::secret_vars() {
         cmd.env_remove(v);
     }
-    let out = cmd.arg("-C").arg(root).args(["status", "--porcelain", "--", "schema", "diagrams", "open-schema.yaml"]).output();
+    let out = cmd.arg("-C").arg(root).args(["status", "--porcelain=v2", "-z", "--", "schema", "diagrams", "open-schema.yaml"]).output();
     match out {
-        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).lines().map(|l| l.get(3..).unwrap_or(l).to_string()).collect(),
+        // A name that is not UTF-8 is still listed.
+        Ok(o) if o.status.success() => parse_status(String::from_utf8_lossy(&o.stdout).as_bytes()).map(|s| s.entries.into_iter().map(|e| e.path).collect()).unwrap_or_default(),
         _ => vec![],
     }
 }
