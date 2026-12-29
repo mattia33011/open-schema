@@ -666,6 +666,17 @@ fn objects_that_need_each_other_come_and_go() {
     }
 }
 
+/// A check that is not valid comes after its domain, also when the domain waits for a function.
+#[test]
+fn a_domain_is_there_before_its_check_that_is_not_valid() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = sch("CREATE FUNCTION public.f(a text) RETURNS boolean LANGUAGE sql AS 'SELECT true'; CREATE DOMAIN public.d AS text CHECK (public.f(VALUE)); ALTER DOMAIN public.d ADD CONSTRAINT z CHECK (lower(VALUE) <> 'a') NOT VALID;");
+    let db = read(&pg, "one", &open_schema_core::ddl::full_script(&project).unwrap().join("\n")).schema;
+    assert_eq!(changes(&pg, &project, &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &project);
+}
+
 /// What is not valid is read so, also on a normal table and on a domain, and applied both ways (#238).
 #[test]
 fn what_is_not_valid_stays_so() {
