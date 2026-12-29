@@ -13,21 +13,23 @@ pub fn full_script(schema: &Schema) -> Result<Vec<String>, String> {
 /// `n` must come after; unknown deps are ignored. When only cycles remain, the smallest remaining
 /// node is released and reported in the second value.
 pub(crate) fn topo<K: Ord + Clone>(deps: &BTreeMap<K, BTreeSet<K>>) -> (Vec<K>, BTreeSet<K>) {
-    let mut done: BTreeSet<K> = BTreeSet::new();
+    let mut waits: BTreeMap<&K, usize> = deps.iter().map(|(k, d)| (k, d.iter().filter(|x| deps.contains_key(x)).count())).collect();
+    let mut users: BTreeMap<&K, Vec<&K>> = BTreeMap::new();
+    deps.iter().for_each(|(k, d)| d.iter().for_each(|x| users.entry(x).or_default().push(k)));
+    let mut ready: BTreeSet<&K> = waits.iter().filter(|(_, n)| **n == 0).map(|(k, _)| *k).collect();
     let mut order = vec![];
     let mut forced = BTreeSet::new();
-    while order.len() < deps.len() {
-        let ready = deps.iter().find(|(k, d)| !done.contains(*k) && d.iter().all(|x| done.contains(x) || !deps.contains_key(x)));
-        let next = match ready {
-            Some((k, _)) => k.clone(),
-            None => {
-                let k = deps.keys().find(|k| !done.contains(*k)).expect("remaining node").clone();
-                forced.insert(k.clone());
-                k
+    while let Some(next) = ready.pop_first().or_else(|| waits.keys().next().copied().inspect(|k| _ = forced.insert((*k).clone()))) {
+        waits.remove(next);
+        order.push(next.clone());
+        for k in users.get(next).into_iter().flatten() {
+            if let Some(n) = waits.get_mut(k) {
+                *n -= 1;
+                if *n == 0 {
+                    ready.insert(k);
+                }
             }
-        };
-        done.insert(next.clone());
-        order.push(next);
+        }
     }
     (order, forced)
 }
