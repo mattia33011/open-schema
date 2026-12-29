@@ -59,6 +59,7 @@ pub struct Implicit {
 
 /// Parses a whole file. `Err` means the file is not valid SQL (`invalid-file`).
 pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
+    let text = crate::project::without_mark(text);
     // pg_query's scanner aborts the process on empty input (null slice): never call it with one.
     if text.trim().is_empty() {
         return Ok((vec![], vec![]));

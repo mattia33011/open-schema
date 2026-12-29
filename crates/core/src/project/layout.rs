@@ -71,8 +71,8 @@ impl Paths {
                 let mut n = 2;
                 loop {
                     let candidate = format!("{stem}~{n}.sql");
-                    if let std::collections::hash_map::Entry::Vacant(e) = self.taken.entry(candidate.to_lowercase()) {
-                        e.insert(owner.to_string());
+                    // Every statement of an object goes to the same file.
+                    if self.taken.entry(candidate.to_lowercase()).or_insert_with(|| owner.to_string()) == owner {
                         return candidate;
                     }
                     n += 1;
@@ -113,7 +113,7 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
     for (q, t) in &schema.tables {
         let canonical = table_path(q);
         let path = match schema.table_sources.get(q) {
-            Some(src) if blocked.contains(&canonical) => src.clone(),
+            Some(src) if blocked.contains(&canonical) && !blocked.contains(src) => src.clone(),
             _ => paths.claim(canonical, &format!("table:{q}")),
         };
         files.entry(path.clone()).or_default().push(lang.write_table(t));
@@ -131,10 +131,11 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
             ("table" | "table-part", Some(q)) => Some((table_path(q), format!("table:{q}"))),
             _ => None,
         };
-        let path = match (canonical, &o.source) {
+        let path = match (canonical, o.source.as_ref().filter(|src| !blocked.contains(*src))) {
             (Some((p, _)), Some(src)) if blocked.contains(&p) => src.clone(),
             (Some((p, owner)), _) => paths.claim(p, &owner),
-            (None, src) => src.clone().unwrap_or_else(|| "schema/_other.sql".to_string()),
+            (None, Some(src)) => src.clone(),
+            (None, None) => paths.claim("schema/_other.sql".to_string(), "other"),
         };
         files.entry(path).or_default().push(lang.write_opaque(o));
     }

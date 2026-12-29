@@ -334,6 +334,7 @@ fn a_project_in_a_subfolder_works_from_there() {
     assert!(!git::diff(&root, &state, "HEAD").unwrap().is_empty());
     let committed = git::state_at(&root, Some("HEAD")).unwrap();
     assert!(committed.tables.values().next().unwrap().columns[1].data_type == "text");
+    assert_eq!(git::schema_at(&root, "HEAD").unwrap().tables, committed.tables);
 }
 
 #[test]
