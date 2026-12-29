@@ -52,6 +52,16 @@ pub struct Rename {
     pub proposed: bool,
 }
 
+impl Rename {
+    /// The old name of a table that is now `now`.
+    pub(crate) fn old_table(&self, now: &QName) -> QName {
+        // Almost always the same schema, whose name may have a dot.
+        let same = self.from.strip_prefix(now.schema.as_str()).and_then(|t| t.strip_prefix('.')).map(|name| (now.schema.as_str(), name));
+        let (schema, name) = same.or_else(|| self.from.split_once('.')).unwrap_or((&now.schema, &self.from));
+        QName::new(schema, name)
+    }
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,7 +127,7 @@ fn strip_table(t: &mut Table) {
 }
 
 /// Opaque statements of a table that the model did not take are grouped with the table.
-fn group_kind(kind: &str) -> &str {
+pub(crate) fn group_kind(kind: &str) -> &str {
     if kind == "table-part" { "table" } else { kind }
 }
 
@@ -338,7 +348,7 @@ pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
 
 /// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
 /// Triggers, kept as text, stay: a rename only guessed leaves their difference to Sync.
-fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
+pub(crate) fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
     let Ok(lang) = s.dialect.language() else { return };
     if let Some(mut t) = s.tables.remove(from) {
         t.name = to.clone();
@@ -535,9 +545,14 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     });
     cmp.unnamed = [&s.p, &s.d].iter().map(|x| x.opaque.iter().filter(|o| o.name.is_none()).count() as u32).sum();
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
+    let in_use: BTreeSet<&str> = s.p.tables.keys().chain(s.p.opaque.iter().filter_map(|o| o.name.as_ref())).map(|q| q.schema.as_str()).collect();
     for k in okeys {
         // GRANTs are compared only for objects whose GRANTs the Project manages.
         if k.part == Part::Grants && !objs[0].contains_key(k) {
+            continue;
+        }
+        // A schema the Project uses without creating it is not a removed one: the plan creates it when needed.
+        if matches!(&k.part, Part::Object { object } if object == "schema") && !objs[0].contains_key(k) && in_use.contains(k.name.schema.as_str()) {
             continue;
         }
         items.insert(k.clone(), [0, 1, 2, 3].map(|i| objs[i].get(k).cloned()));

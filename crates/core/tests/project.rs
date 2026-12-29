@@ -103,6 +103,7 @@ fn invalid_files_are_reported_and_never_touched() {
     write(root, "schema/other.sql", "create table public.a (x int);");
     let mut p = Project::open(root).unwrap();
     assert!(p.issues.iter().any(|i| i.code == "invalid-file" && i.file.as_deref() == Some("schema/public/a.sql")));
+    assert_eq!(p.check_sql_files().unwrap_err(), "Invalid SQL files, to correct first: schema/public/a.sql");
     let r = p.save().unwrap();
     assert!(!r.written.contains(&"schema/public/a.sql".to_string()) && !r.deleted.contains(&"schema/other.sql".to_string()), "{r:?}");
     assert_eq!(read(root, "schema/public/a.sql"), broken);
@@ -390,4 +391,69 @@ fn a_conflict_on_one_table_does_not_hold_back_edits_to_another() {
     let r = p.save().unwrap();
     assert_eq!(r.conflicts, ["schema/public/b.sql"], "{r:?}");
     assert!(read(root, "schema/public/c.sql").contains("mine"));
+}
+
+/// Spaces and `\r` inside a string or the body of a function are part of the object.
+#[test]
+fn text_kept_as_it_is_does_not_change_when_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    let body = "$$  \nSELECT 'a  \né';\t\r\n$$";
+    let sql = format!("CREATE FUNCTION public.f(a text DEFAULT 'x \ny')  \n  RETURNS text LANGUAGE sql \n AS {body};\nCREATE VIEW public.v AS -- c  \n SELECT 1 AS a,  \n  'b  \nc' AS b, 'd \ne' AS c;\n");
+    write(root, "schema/all.sql", &sql);
+    let mut p = Project::open(root).unwrap();
+    p.save().unwrap();
+    assert_eq!(read(root, "schema/public/functions/f.sql"), format!("CREATE FUNCTION public.f(a text DEFAULT 'x \ny')\n  RETURNS text LANGUAGE sql\n AS {body};\n"));
+    assert_eq!(read(root, "schema/public/views/v.sql"), "CREATE VIEW public.v AS -- c\n SELECT 1 AS a,\n  'b  \nc' AS b, 'd \ne' AS c;\n");
+    let mut again = Project::open(root).unwrap();
+    assert!(again.save().unwrap().written.is_empty());
+    assert!(again.schema.opaque.iter().any(|o| o.sql.contains(body)));
+}
+
+/// Git on Windows may write every line end as `\r\n`: the objects are the same.
+#[test]
+fn a_file_with_windows_line_ends_is_read_as_committed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    Project::create(root, "shop").unwrap();
+    let files = [("schema/public/functions/f.sql", "CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$\nSELECT 1\n$$;\n"), ("schema/public/a.sql", "CREATE TABLE public.a (\n  id integer\n);\n\nCOMMENT ON TABLE public.a IS 'x\ny';\n")];
+    files.iter().for_each(|(p, t)| write(root, p, t));
+    let committed = Project::open(root).unwrap().schema;
+    files.iter().for_each(|(p, t)| write(root, p, &t.replace('\n', "\r\n")));
+    let read = Project::open(root).unwrap().schema;
+    assert_eq!((read.tables, read.opaque), (committed.tables, committed.opaque));
+}
+
+/// Some Windows editors put a byte order mark at the start of a file.
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |path: &str, text: &str| fs::write(dir.path().join(path), format!("\u{feff}{text}")).unwrap();
+    let get = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
+    for d in ["schema/public", "diagrams"] {
+        fs::create_dir_all(dir.path().join(d)).unwrap();
+    }
+    put("open-schema.yaml", "name: shop\n");
+    put("diagrams/main.yaml", "diagram: Main\nentities:\n- {ref: public.a, x: 0, y: 0}\n");
+    put("schema/public/a.sql", "-- @note first\nCREATE TABLE public.a (id int);\nCREATE VIEW public.v AS SELECT '\u{feff}' AS x;\n");
+    put("schema/public/empty.sql", "");
+    let mut p = Project::open(dir.path()).unwrap();
+    assert!(p.issues.is_empty(), "{:?}", p.issues);
+    let q = QName::new("public", "a");
+    assert_eq!((p.config.name.as_str(), p.schema.tables[&q].annotations.len(), p.diagrams["diagrams/main.yaml"].entities.len()), ("shop", 1, 1));
+    assert!(p.changed_on_disk().is_empty());
+
+    // The files that are written lose the mark, one that does not change keeps it.
+    p.save().unwrap();
+    assert!(get("schema/public/a.sql").starts_with("-- @note first\nCREATE TABLE") && get("diagrams/main.yaml").starts_with("diagram"));
+    assert_eq!(get("open-schema.yaml"), "\u{feff}name: shop\n");
+    let mut again = Project::open(dir.path()).unwrap();
+    assert_eq!((&again.schema.tables, &again.diagrams), (&p.schema.tables, &p.diagrams));
+    assert!(again.schema.opaque[0].sql.contains("'\u{feff}'"), "in a value it stays");
+    assert!(again.save().unwrap().written.is_empty());
+    again.config.name = "other".into();
+    again.save().unwrap();
+    assert_eq!(get("open-schema.yaml").matches('\u{feff}').count(), 0);
+    assert!(Project::open(dir.path()).unwrap().issues.is_empty());
 }
