@@ -5,7 +5,7 @@
 //! Every identifier goes through `quote_ident`/`quote_qname` and every string through `literal`;
 //! expressions and index definitions come from the model, i.e. already deparsed by pg_query.
 
-use super::facts::relations;
+use super::facts::{self, relations};
 use super::language::Sequence;
 use super::pg::{deparse_type, literal, quote_ident, quote_qname};
 use super::postgres::Postgres;
@@ -1584,8 +1584,21 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     }
 
     for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        if let Some(q) = commented_view(o).filter(|q| again.contains(q)) {
+        let new = |q: &QName| {
+            let k = ("view".to_string(), q.clone());
+            gb.contains_key(&k) && !ga.contains_key(&k)
+        };
+        if let Some(q) = commented_view(o).filter(|q| again.contains(q) || new(q)) {
             ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
+        }
+    }
+
+    // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.
+    for o in to.opaque.iter().filter(|o| o.name.is_none()) {
+        let Some(q) = facts::about_table(&o.sql).filter(|q| !cur.tables.contains_key(q) && !ga.contains_key(&("table".to_string(), q.clone()))) else { continue };
+        let part = if to.tables.contains_key(&q) { Part::Table } else { Part::Object { object: "table".into() } };
+        if to.tables.contains_key(&q) || gb.contains_key(&("table".to_string(), q.clone())) {
+            ph.late_objects.push(st(o.sql.clone(), &key(&q, part)));
         }
     }
 

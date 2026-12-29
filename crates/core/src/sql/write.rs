@@ -3,6 +3,8 @@
 
 use super::pg::{literal, quote_ident, quote_list, quote_qname};
 use crate::model::*;
+use pg_query::protobuf::{Node, Token};
+use pg_query::NodeEnum;
 use std::fmt::Write;
 
 fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
@@ -16,6 +18,18 @@ fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
 /// Native options, after what the model covers.
 fn native_options(options: &[String]) -> String {
     options.iter().map(|o| format!(" {o}")).collect()
+}
+
+/// The default as a column takes it: `now() AT TIME ZONE 'utc'` is an error there without parentheses, and
+/// `'a' COLLATE "C"` is the collation of the column.
+fn default_clause(d: &str) -> String {
+    let plain = |d: &str| {
+        let Some(NodeEnum::CreateStmt(c)) = pg_query::parse(&format!("CREATE TABLE t (c int DEFAULT {d})"), 0).ok()?.protobuf.stmts.first()?.stmt.as_ref()?.node.clone() else { return None };
+        let [Node { node: Some(NodeEnum::ColumnDef(c)) }] = c.table_elts.as_slice() else { return None };
+        (c.constraints.len() == 1 && c.coll_clause.is_none()).then_some(())
+    };
+    // One word or one call without spaces is always fine.
+    if !d.contains(' ') || plain(d).is_some() { d.to_string() } else { format!("({d})") }
 }
 
 pub(crate) fn column_line(c: &Column) -> String {
@@ -32,7 +46,7 @@ pub(crate) fn column_line(c: &Column) -> String {
         let _ = write!(s, " GENERATED ALWAYS AS ({}) {}", g.expr, if g.stored { "STORED" } else { "VIRTUAL" });
     }
     if let Some(d) = &c.default {
-        let _ = write!(s, " DEFAULT {d}");
+        let _ = write!(s, " DEFAULT {}", default_clause(d));
     }
     if c.not_null {
         s.push_str(" NOT NULL");
@@ -169,7 +183,34 @@ pub fn terminate(sql: &str) -> String {
 pub fn write_opaque(o: &Opaque) -> String {
     let mut s = String::new();
     annotations(&mut s, &o.annotations, "");
-    let body: Vec<&str> = o.sql.lines().map(str::trim_end).collect();
-    let _ = writeln!(s, "{}", terminate(&body.join("\n")));
+    let _ = writeln!(s, "{}", terminate(&trim_lines(&o.sql)));
     s
+}
+
+/// `sql` without the spaces at the end of its lines, except inside a string or the body of a function:
+/// there they are part of the value.
+fn trim_lines(sql: &str) -> String {
+    let lines = |s: &str| s.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n");
+    if sql.lines().all(|l| l.trim_end() == l) && !sql.contains('\r') {
+        return sql.to_string();
+    }
+    let Ok(tokens) = pg_query::scan_tokens(sql) else { return sql.to_string() };
+    let (mut out, mut at) = (String::new(), 0);
+    let comment = |t: i32| t == Token::SqlComment as i32 || t == Token::CComment as i32;
+    for t in tokens.iter().filter(|t| !comment(t.token)) {
+        let (start, end) = (t.start as usize, t.end as usize);
+        if sql[start..end].contains('\n') {
+            // What comes before is on the same line as the token: its last piece keeps its spaces.
+            let (before, last) = sql[at..start].rsplit_once('\n').map_or(("", &sql[at..start]), |(b, l)| (b, l));
+            if before.len() + last.len() < start - at {
+                out.push_str(&lines(before));
+                out.push('\n');
+            }
+            out.push_str(last);
+            out.push_str(&sql[start..end]);
+            at = end;
+        }
+    }
+    out.push_str(&lines(&sql[at..]));
+    out
 }
