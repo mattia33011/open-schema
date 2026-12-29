@@ -1018,3 +1018,11 @@ fn a_column_a_policy_uses_is_left_out() {
     let e = incremental(&sch(&format!("{project} {policies}")), &sch(&db), "202601010000", "change", "x", true).unwrap_err();
     assert!(e.iter().any(|m| m.contains("column:public.x.a") && m.contains("policy own")), "{e:?}");
 }
+
+/// Also in the files of `open-schema migrate`, where the views have their own.
+#[test]
+fn a_renamed_table_takes_the_name_of_a_view() {
+    let Some(pg) = Pg::start(None) else { return };
+    let left = apply_twice(&pg, "taken", "CREATE TABLE public.x (a int); CREATE VIEW public.z AS SELECT a FROM public.x;", "", "-- @prior x\nCREATE TABLE public.z (a int);");
+    assert!(left.is_empty(), "{left:?}");
+}

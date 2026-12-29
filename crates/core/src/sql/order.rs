@@ -219,3 +219,13 @@ pub(super) fn foreign_key(sql: &str) -> Option<(QName, String, QName)> {
     let Some(NodeEnum::Constraint(k)) = c.def.as_ref()?.node.as_ref() else { return None };
     Some((relation(a.relation.as_ref()?), k.conname.clone(), relation(k.pktable.as_ref()?)))
 }
+
+/// The tables, views, sequences, indexes and types that a statement makes: they share their names.
+pub(super) fn relations_made(sql: &str) -> BTreeSet<QName> {
+    read(sql).makes.into_iter().filter(|(space, _)| matches!(space, Space::Relation | Space::Type)).map(|(_, q)| q).collect()
+}
+
+/// Whether a statement names the relation, also as `nextval('public.s'::regclass)` does.
+pub(super) fn names_relation(sql: &str, q: &QName) -> bool {
+    read(sql).uses.contains(&(Space::Relation, q.clone()))
+}

@@ -701,9 +701,69 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
     enums
 }
 
-/// Whether an object kept as text has this name, among those that share their names with tables.
-fn named(s: &Schema, q: &QName) -> bool {
-    s.opaque.iter().any(|o| matches!(o.kind.as_str(), "view" | "sequence" | "type") && o.name.as_ref() == Some(q))
+/// The names of the tables, with their indexes and keys, and of the objects kept as text that share theirs.
+fn relation_names(s: &Schema) -> BTreeSet<QName> {
+    let keys = |t: &Table| t.constraints.iter().filter(|c| !matches!(c.kind, ConstraintKind::Check { .. })).map(|c| c.name.clone()).collect::<Vec<_>>();
+    let of_table = |t: &Table| t.indexes.iter().map(|i| i.name.clone()).chain(keys(t)).map(|n| QName::new(&t.name.schema, n)).chain([t.name.clone()]).collect::<Vec<_>>();
+    let objects = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "view" | "sequence" | "type" | "table" | "table-part"));
+    s.tables.values().flat_map(of_table).chain(objects.flat_map(|o| super::order::relations_made(&o.sql))).collect()
+}
+
+/// What goes away and cannot leave its name in time to the one that takes it, with the name it gets until then,
+/// and the statements that give it.
+fn put_aside(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, taken: &BTreeSet<QName>) -> (BTreeMap<QName, QName>, Vec<Step>) {
+    let (ga, gb) = (groups(cur), groups(to));
+    let renamed: BTreeSet<&QName> = renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).map(|(_, new)| new).collect();
+    let mut used: BTreeSet<QName> = relation_names(cur).union(taken).cloned().collect();
+    let (mut out, mut steps) = (BTreeMap::new(), vec![]);
+    let mut aside = |what: &str, q: &QName, item: ItemKey| {
+        let base: String = q.name.char_indices().take_while(|(i, c)| i + c.len_utf8() <= 55).map(|(_, c)| c).collect();
+        let Some(free) = (1..).map(|i| QName::new(&q.schema, format!("{base}_old{}", if i == 1 { String::new() } else { i.to_string() }))).find(|n| !used.contains(n)) else { return };
+        steps.push(st(format!("ALTER {what} {} RENAME TO {}", quote_qname(q), quote_ident(&free.name)), &item));
+        used.insert(free.clone());
+        out.insert(q.clone(), free);
+    };
+    for (kq, stmts) in ga.iter().filter(|(kq, _)| taken.contains(&kq.1) && !gb.contains_key(*kq)) {
+        let (kind, q) = kq;
+        let names = |sql: &str| super::order::names_relation(sql, q);
+        let in_defaults = || cur.tables.values().flat_map(|t| &t.columns).any(|c| c.default.as_ref().is_some_and(|d| names(&format!("SELECT {d}"))));
+        let in_bodies = || cur.opaque.iter().any(|o| o.kind == "function" && names(&o.sql));
+        let in_use = match kind.as_str() {
+            "type" => type_in_use(cur, q, &ga.keys().filter(|kq| !gb.contains_key(*kq)).cloned().collect()),
+            "sequence" => in_defaults() || in_bodies(),
+            _ => false,
+        };
+        let what = match kind.as_str() {
+            "type" => "TYPE",
+            "sequence" => "SEQUENCE",
+            "table" => "TABLE",
+            "view" if stmts.iter().any(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE MATERIALIZED VIEW")) => "MATERIALIZED VIEW",
+            "view" => "VIEW",
+            _ => continue,
+        };
+        if in_use || renamed.contains(q) {
+            aside(what, q, key(q, Part::Object { object: kind.clone() }));
+        }
+    }
+    // An index, or the one of a key, that has the new name of a table.
+    for (old, t) in &from.tables {
+        let now = renames.tables.iter().find(|(o, _)| o == old).map_or(old, |(_, new)| new);
+        let keys = t.constraints.iter().filter(|c| !matches!(c.kind, ConstraintKind::Check { .. })).map(|c| (&c.name, Part::Constraint { name: c.name.clone() }));
+        for (name, part) in keys.chain(t.indexes.iter().map(|i| (&i.name, Part::Index { name: i.name.clone() }))) {
+            let q = QName::new(&t.name.schema, name);
+            if renamed.contains(&q) {
+                let part = if to.tables.contains_key(now) { part } else { Part::Table };
+                aside("INDEX", &q, key(now, part));
+            }
+        }
+    }
+    // A table whose rows are the type of a column that changes.
+    for q in cur.tables.keys().filter(|q| taken.contains(*q) && !to.tables.contains_key(*q) && !becomes_text(cur, to, q)) {
+        if cur.tables.values().any(|t| t.name != *q && t.columns.iter().any(|c| is_of_type(&c.data_type, q))) {
+            aside("TABLE", q, key(q, Part::Table));
+        }
+    }
+    (out, steps)
 }
 
 /// Whether the table is in the model in `from` and only text in `to`.
@@ -1073,6 +1133,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
 
+    // The names that something of the target has: what goes away leaves them first.
+    let taken = relation_names(to);
+    let (aside, first) = put_aside(from, &cur, to, renames, &taken);
+    ph.renames.splice(0..0, first);
+    let now = |q: &QName| aside.get(q).unwrap_or(q).clone();
+
     // Foreign keys that must be dropped and added again because the key they point at changes, or a
     // column they use is created again; in that case with the item of the column.
     let mut rebuild: BTreeMap<(QName, String), Option<String>> = BTreeMap::new();
@@ -1189,10 +1255,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         // Constraints (PK, UNIQUE, CHECK).
         for c in &a.constraints {
             let k = key(q, Part::Constraint { name: c.name.clone() });
+            let s = st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&now(&QName::new(&q.schema, &c.name)).name)), &k);
             match b.constraints.iter().find(|x| x.name == c.name) {
                 Some(x) if x == c => {}
-                Some(_) => ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k)),
-                None => ph.drop_parts.push(destructive(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k), crate::lang::pick("Rimuove il vincolo", "Drops the constraint"), None)),
+                Some(_) => ph.drop_parts.push(s),
+                None => ph.drop_parts.push(destructive(s, crate::lang::pick("Rimuove il vincolo", "Drops the constraint"), None)),
             }
         }
         for c in &b.constraints {
@@ -1210,7 +1277,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
         // Indexes.
         for i in &a.indexes {
-            let s = st(format!("DROP INDEX {}", quote_qname(&QName::new(&q.schema, &i.name))), &key(q, Part::Index { name: i.name.clone() }));
+            let s = st(format!("DROP INDEX {}", quote_qname(&now(&QName::new(&q.schema, &i.name)))), &key(q, Part::Index { name: i.name.clone() }));
             match b.indexes.iter().find(|x| x.name == i.name) {
                 Some(x) if x == i => {}
                 Some(_) => ph.drop_parts.push(s),
@@ -1275,7 +1342,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             continue;
         }
         let k = key(q, Part::Table);
-        let qq = quote_qname(q);
+        let qq = quote_qname(&now(q));
         // Foreign keys of other tables towards it go first.
         for (fq, ft) in &cur.tables {
             for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && fq != q && to.tables.contains_key(fq)) {
@@ -1290,8 +1357,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         for f in &cur.tables[q].foreign_keys {
             ph.drop_fks.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &k));
         }
-        let into = if named(to, q) { &mut early_tables } else { &mut ph.drop_tables };
-        into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
+        let early = taken.contains(q) && !aside.contains_key(q);
+        // Its indexes and keys leave their names too.
+        for name in relation_names(&Schema { tables: [(q.clone(), cur.tables[q].clone())].into(), ..Default::default() }).into_iter().filter(|n| n != q && !early && taken.contains(n) && !aside.contains_key(n)) {
+            let index = cur.tables[q].indexes.iter().any(|i| i.name == name.name);
+            ph.drop_parts.push(st(if index { format!("DROP INDEX {}", quote_qname(&name)) } else { format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&name.name)) }, &k));
+        }
+        let into = if early { &mut early_tables } else { &mut ph.drop_tables };
+        into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {}", quote_qname(q)), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
 
     let (ga, gb) = (groups(&cur), groups(to));
@@ -1333,7 +1406,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let mut values: Vec<(QName, String, bool)> = vec![];
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
-        if kq.0 == "table" && (gb.contains_key(kq) || to.tables.contains_key(&kq.1)) {
+        if kq.0 == "table" && (gb.contains_key(kq) || (to.tables.contains_key(&kq.1) && !aside.contains_key(&kq.1))) {
             manual.insert(kq.clone());
             excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(&kq.1))));
             continue;
@@ -1389,7 +1462,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 recreated.insert(kq.clone());
             }
         }
-        match drop_object(&kq.0, &kq.1, stmts) {
+        // The triggers of a view go with it, under the name it has then.
+        match drop_object(&kq.0, &now(&kq.1), stmts) {
             Some(d) => drops.push((kq.clone(), d)),
             None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("{} {}: va rimosso a mano", "{} {}: remove it by hand", kq.0, object_name(&kq.1)))),
         }
@@ -1434,7 +1508,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let removed = |kq: &(String, QName)| !gb.contains_key(kq);
     // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
     // A removed function goes last when tables or types call it: they stop only after their own changes.
-    let goes_last = |(kind, q): &(String, QName)| EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(q) || named(to, q))) && (kind != "function" || called_by_tables(&cur, q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, q)));
+    let goes_last = |(kind, q): &(String, QName)| EARLY.contains(&kind.as_str()) && !(matches!(kind.as_str(), "sequence" | "type") && taken.contains(q) && !aside.contains_key(q)) && (kind != "function" || called_by_tables(&cur, q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, q)));
     let mut last: BTreeSet<usize> = (0..drops.len()).filter(|i| removed(&drops[*i].0) && goes_last(&drops[*i].0)).collect();
     // So does what it names.
     let named_by = super::order::named_by(&texts);
