@@ -1357,23 +1357,42 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
     let vdrop = views_order(&ga);
-    // A body that PostgreSQL reads at once needs the views it names: it goes before them, and comes after.
-    let on_view = |g: &Groups, q: &QName| g.get(&("function".to_string(), q.clone())).is_some_and(|v| is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| g.contains_key(&("view".to_string(), r.clone())))));
-    let rank = |k: &str, q: &QName| if k == "function" && on_view(&ga, q) { 0 } else { ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0) };
-    drops.sort_by_key(|((k, q), _)| (rank(k, q), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    // Among those that can name one another, the ones that do go first.
-    let named_by = |k: &str, q: &QName| matches!(k, "table" | "function" | "sequence" | "type") && !(k == "function" && on_view(&ga, q));
-    let (some, mut others): (Vec<Drop>, Vec<Drop>) = drops.into_iter().partition(|((k, q), _)| named_by(k, q));
-    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|(kq, _)| (kq.0.as_str(), &kq.1, ga[kq].iter().map(|o| o.sql.as_str()).collect())).collect();
-    let sorted: Vec<Drop> = super::order::removal(&texts).into_iter().map(|i| some[i].clone()).collect();
-    let at = others.iter().position(|((k, q), _)| rank(k, q) > 1).unwrap_or(others.len());
-    others.splice(at..at, sorted);
-    for ((kind, q), d) in others {
+    let rank = |k: &str| ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0);
+    drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    // Among them, the ones that name another go first. A table takes its own sequences with it.
+    let texts: Vec<Vec<&str>> = drops.iter().map(|(kq, _)| ga[kq].iter().filter(|o| kq.0 != "sequence" || stmt_rank(&o.sql) == 0).map(|o| o.sql.as_str()).collect()).collect();
+    let order = super::order::removal(&texts);
+    let removed = |kq: &(String, QName)| !gb.contains_key(kq);
+    // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
+    // A removed function goes last when tables or types call it: they stop only after their own changes.
+    let goes_last = |(kind, q): &(String, QName)| EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(q) || named(to, q))) && (kind != "function" || called_by_tables(&cur, q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, q)));
+    let mut last: BTreeSet<usize> = (0..drops.len()).filter(|i| removed(&drops[*i].0) && goes_last(&drops[*i].0)).collect();
+    // So does what it names.
+    let named_by = super::order::named_by(&texts);
+    loop {
+        let more: Vec<usize> = last.iter().flat_map(|i| &named_by[i]).copied().filter(|j| !last.contains(j) && removed(&drops[*j].0)).collect();
+        if more.is_empty() {
+            break;
+        }
+        last.extend(more);
+    }
+    // Tables kept as text that point at each other lose the foreign key first.
+    for (n, i) in order.iter().enumerate() {
+        for (table, name, other) in texts[*i].iter().filter_map(|s| super::order::foreign_key(s)) {
+            if order[..n].iter().any(|j| drops[*j].0 == ("table".to_string(), other.clone())) {
+                ph.drop_fks.push(st(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(&table), quote_ident(&name)), &key(&table, Part::Object { object: "table".into() })));
+            }
+        }
+    }
+    // The texts of what goes last, by its item, for the order among them.
+    let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (key(&t.name, Part::Table).id(), std::iter::once(create_statement(t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
+    for i in order {
+        let ((kind, q), d) = drops[i].clone();
         let k = key(&q, Part::Object { object: kind.clone() });
-        let removed = !gb.contains_key(&(kind.clone(), q.clone()));
-        // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
-        // A removed function goes last when tables or types call it: they stop only after their own changes.
-        let last = removed && EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(&q) || named(to, &q))) && (kind != "function" || called_by_tables(&cur, &q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, &q)));
+        let (removed, last) = (removed(&drops[i].0), last.contains(&i));
+        if last {
+            last_texts.insert(k.id(), texts[i].iter().map(|s| s.to_string()).collect());
+        }
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
         let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
@@ -1394,16 +1413,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     // The triggers of a view go with it: those that do not change are created again too.
     let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && again.contains(q) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
     let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
-    let crank = |k: &str, q: &QName| if k == "function" && on_view(&gb, q) { 7 } else { ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8) };
-    creates.sort_by_key(|((k, q), _)| (crank(k, q), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    // A type may need another one, or a function: each goes after the ones it names.
-    let named_by = |k: &str, q: &QName| matches!(k, "function" | "sequence" | "type") && crank(k, q) < 7;
-    let (some, mut others): (Vec<_>, Vec<_>) = creates.into_iter().partition(|((k, q), _)| named_by(k, q));
-    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|((k, q), v)| (k.as_str(), q, v.iter().map(|o| o.sql.as_str()).collect())).collect();
-    let sorted: Vec<_> = super::order::creation(&texts).into_iter().map(|i| some[i]).collect();
-    let at = others.iter().position(|((k, q), _)| crank(k, q) > 1).unwrap_or(others.len());
-    others.splice(at..at, sorted);
-    for ((kind, q), stmts) in others {
+    let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
+    creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    for ((kind, q), stmts) in creates {
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));
@@ -1413,9 +1425,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             ph.late_objects.push(st(owner.clone(), &k));
             continue;
         }
-        // Such a body needs its tables and columns as they will be, unless they need the function first.
-        let late = kind == "function" && is_atomic(stmts) && stmts.iter().any(|o| !relations(&o.sql).is_empty()) && !called_by_tables(to, q);
-        let into = if EARLY.contains(&kind.as_str()) && !late { &mut ph.early_objects } else { &mut ph.late_objects };
+        let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
         into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
     }
 
@@ -1447,7 +1457,15 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
 
     let mut steps = vec![];
     let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;
-    for p in [renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside] {
+    // What is made or changed goes after what it names: a function after the view that its body reads.
+    let mut made: Vec<Step> = [early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects].into_iter().flatten().collect();
+    let order = super::order::creation(&made.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>());
+    made = order.into_iter().map(|i| made[i].clone()).collect();
+    // What goes away goes before what it names.
+    let mut gone: Vec<Step> = drop_tables.into_iter().chain(drop_early_objects).collect();
+    let order = super::order::removal(&gone.iter().map(|s| s.item.as_ref().and_then(|i| last_texts.get(i)).into_iter().flatten().map(String::as_str).collect()).collect::<Vec<_>>());
+    gone = order.into_iter().map(|i| gone[i].clone()).collect();
+    for p in [renames, drop_fks, drop_objects, drop_parts, made, drop_columns, gone, props, validate, outside] {
         steps.extend(p);
     }
     if !steps.is_empty() {
