@@ -280,6 +280,212 @@ fn expressions_follow_the_type_of_their_column() {
     }
 }
 
+/// Objects of different kinds that need one another, against the usual order of the kinds.
+#[test]
+fn every_kind_of_object_follows_what_it_needs() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schemas = [
+        // Functions that return a table and a view, and a view that reads them.
+        "CREATE TABLE public.x (a int, b int); CREATE VIEW public.w AS SELECT a FROM public.x;
+        CREATE FUNCTION public.f() RETURNS SETOF public.x LANGUAGE sql STABLE AS 'SELECT * FROM public.x';
+        CREATE FUNCTION public.g() RETURNS SETOF public.w LANGUAGE sql STABLE AS 'SELECT * FROM public.w';
+        CREATE VIEW public.v AS SELECT f.a, g.a AS b FROM public.f() f, public.g() g;",
+        // Bodies that read views, for a view and for a default.
+        "CREATE TABLE public.x (a int, b int); CREATE VIEW public.w AS SELECT a FROM public.x;
+        CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT w.a FROM public.w; END;
+        CREATE VIEW public.v AS SELECT public.g() AS a;
+        CREATE FUNCTION public.h() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT v.a FROM public.v; END;
+        CREATE TABLE public.a (q int DEFAULT public.h(), n int); CREATE INDEX i ON public.a (n);",
+        // Types made of the rows of a table, and a function for an index.
+        "CREATE TABLE public.x (a int, b int); CREATE TYPE public.t AS (r public.x); CREATE TABLE public.a (q public.x, r public.t);
+        CREATE FUNCTION public.f(q int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE INDEX i ON public.x (public.f(a));",
+        // Tables kept as text: partitions, inheritance, foreign keys both ways.
+        "CREATE TABLE public.z (a int, b int) PARTITION BY LIST (a); CREATE TABLE public.p PARTITION OF public.z FOR VALUES IN (1);
+        CREATE UNLOGGED TABLE public.c (a int, b int, CONSTRAINT cp PRIMARY KEY (a)); CREATE UNLOGGED TABLE public.d (a int, b int, CONSTRAINT dp PRIMARY KEY (a));
+        ALTER TABLE public.c ADD CONSTRAINT cd FOREIGN KEY (b) REFERENCES public.d (a); ALTER TABLE public.d ADD CONSTRAINT dc FOREIGN KEY (b) REFERENCES public.c (a);
+        COMMENT ON TABLE public.p IS 'one'; COMMENT ON COLUMN public.c.b IS 'two';",
+        "CREATE SCHEMA e; CREATE EXTENSION hstore SCHEMA e; CREATE TABLE public.x (a e.hstore);",
+    ];
+    let empty = read(&pg, "empty", "").schema;
+    for (i, sql) in schemas.iter().enumerate() {
+        let (one, two, three) = (format!("one{i}"), format!("two{i}"), format!("three{i}"));
+        let all = read(&pg, &one, sql).schema;
+        read(&pg, &two, "");
+        run(&pg, &two, &empty, &all);
+        run(&pg, &one, &all, &empty);
+        let script = open_schema_core::ddl::full_script(&all).unwrap().join("\n");
+        assert_eq!(changes(&pg, &all, &read(&pg, &three, &script).schema), [], "{script}");
+    }
+}
+
+/// A new column whose default calls a function that reads a new table.
+#[test]
+fn new_columns_wait_for_the_function_of_their_default() {
+    let Some(pg) = Pg::start(None) else { return };
+    let a = read(&pg, "one", "CREATE TABLE public.x (a int);").schema;
+    let b = read(&pg, "two", "CREATE TABLE public.y (q int); CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(y.q) FROM public.y; END;
+        CREATE TABLE public.x (a bigint DEFAULT public.f() NOT NULL, b int DEFAULT public.f() NOT NULL, CONSTRAINT k CHECK (b > 0)); CREATE INDEX i ON public.x (b);").schema;
+    run(&pg, "one", &a, &b);
+}
+
+/// What needs a function or a view that has to be dropped is dropped and created again with it.
+#[test]
+fn functions_and_views_are_created_again_with_what_needs_them() {
+    let Some(pg) = Pg::start(None) else { return };
+    let table = "CREATE TABLE public.x (a int, b int);";
+    let g = "CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT public.f(); END;
+        CREATE VIEW public.v AS SELECT public.g() AS z; CREATE FUNCTION public.h() RETURNS SETOF public.v LANGUAGE sql STABLE AS 'SELECT * FROM public.v';
+        CREATE FUNCTION public.t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER w INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.t();";
+    let body = "LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(x.a) FROM public.x; END;";
+    let view = |c: &str| format!("{table} CREATE VIEW public.v AS SELECT {c} FROM public.x; CREATE FUNCTION public.g() RETURNS SETOF public.v LANGUAGE sql STABLE AS 'SELECT * FROM public.v';");
+    let cases = [
+        // The type of a column that the first function reads, and the type the first function returns.
+        (format!("{table} CREATE FUNCTION public.f() RETURNS int {body} {g}"), format!("CREATE TABLE public.x (a smallint, b int); CREATE FUNCTION public.f() RETURNS int {body} {g}")),
+        (format!("{table} CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE AS 'SELECT 1'; {g}"), format!("{table} CREATE FUNCTION public.f() RETURNS smallint LANGUAGE sql STABLE AS 'SELECT 1::smallint'; {g}")),
+        (view("a"), view("b")),
+        (view("a"), table.to_string()),
+        (format!("{table} CREATE VIEW public.v AS SELECT a FROM public.x; CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(v.a) FROM public.v; END;"), format!("{table} CREATE FUNCTION public.g() RETURNS int {body}")),
+    ];
+    for (i, (from, to)) in cases.iter().enumerate() {
+        let name = format!("one{i}");
+        let (a, b) = (read(&pg, &name, from).schema, read(&pg, &format!("two{i}"), to).schema);
+        run(&pg, &name, &a, &b);
+    }
+}
+
+/// A default holds its function, which holds the column and the view it reads: they are left out, the rest applies.
+#[test]
+fn what_a_function_in_use_reads_is_left_out() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |t: &str, view: &str, more: &str| format!("CREATE TABLE public.x (a {t}, b int, c int{more}); CREATE VIEW public.v AS SELECT {view} AS z FROM public.x;
+        CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(x.a) FROM public.x; END;
+        CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT public.f() + max(v.z) FROM public.v; END;
+        CREATE TABLE public.y (q int DEFAULT public.g());");
+    let db = read(&pg, "one", &sql("int", "b", "")).schema;
+    let project = read(&pg, "two", &sql("smallint", "c", ", d int")).schema;
+    let ds = pg.datasource("t", "one");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&project, &db, None, &o).unwrap();
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
+    assert_eq!(plan.excluded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["column:public.x.a", "view:public.v"]);
+    pg.psql("one", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(changes(&pg, &project, &read_again(&pg, "one").schema).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["column:public.x.a", "view:public.v"]);
+}
+
+/// A name goes from something that is removed to something new, while the first one is still used.
+#[test]
+fn a_name_is_left_before_it_is_taken() {
+    let Some(pg) = Pg::start(None) else { return };
+    let x = |rest: &str| format!("CREATE TABLE public.x (a int, b int); {rest}");
+    let y = "CREATE TABLE public.y (a int, b int);";
+    let cases = [
+        // Indexes and keys of a removed table, and its own name.
+        (x("CREATE TABLE public.y (a int, b int); CREATE INDEX i ON public.x (a); ALTER TABLE public.x ADD CONSTRAINT k UNIQUE (b);"), format!("{y} CREATE INDEX i ON public.y (a); CREATE INDEX x ON public.y (b); ALTER TABLE public.y ADD CONSTRAINT k UNIQUE (b);")),
+        (x("CREATE INDEX i ON public.x (a);"), "CREATE SEQUENCE public.i;".to_string()),
+        // A table whose rows are the type of a column.
+        (x("CREATE TABLE public.y (a int, b int, r public.x);"), format!("{y} CREATE VIEW public.x AS SELECT a FROM public.y;")),
+        // A sequence and a type that a column uses until the end.
+        ("CREATE SEQUENCE public.i; CREATE TABLE public.y (a int DEFAULT nextval('public.i'), b int);".to_string(), format!("{y} CREATE INDEX i ON public.y (a);")),
+        ("CREATE SEQUENCE public.i; CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT nextval('public.i'); END; CREATE TABLE public.y (a int DEFAULT public.f(), b int);".to_string(), format!("{y} CREATE TABLE public.i (a int);")),
+        ("CREATE TYPE public.i AS ENUM ('a'); CREATE TABLE public.y (a int, b int, c public.i, d public.i);".to_string(), "CREATE TABLE public.y (a int, b int, c text); CREATE TABLE public.i (a int);".to_string()),
+    ];
+    for (i, (from, to)) in cases.iter().enumerate() {
+        let name = format!("one{i}");
+        let (a, b) = (read(&pg, &name, from).schema, read(&pg, &format!("two{i}"), to).schema);
+        run(&pg, &name, &a, &b);
+    }
+}
+
+/// A renamed table takes the name of something that is removed.
+#[test]
+fn a_renamed_table_takes_a_name_in_use() {
+    let Some(pg) = Pg::start(None) else { return };
+    let x = "CREATE TABLE public.x (a int);";
+    for (i, other) in [
+        "CREATE VIEW public.z AS SELECT a FROM public.x; CREATE FUNCTION public.t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER g INSTEAD OF INSERT ON public.z FOR EACH ROW EXECUTE FUNCTION public.t();",
+        "CREATE MATERIALIZED VIEW public.z AS SELECT 1 AS a;",
+        "CREATE SEQUENCE public.z;",
+        "CREATE TYPE public.z AS ENUM ('a');",
+        "CREATE UNLOGGED TABLE public.z (b text);",
+        "CREATE INDEX z ON public.x (a);",
+        "ALTER TABLE public.x ADD CONSTRAINT z PRIMARY KEY (a);",
+        "CREATE TABLE public.w (b text); CREATE INDEX z ON public.w (b);",
+    ].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let db = read(&pg, &name, &format!("{x} INSERT INTO public.x VALUES (7); {other}")).schema;
+        let project = sch("-- @prior x\nCREATE TABLE public.z (a int);");
+        let ds = pg.datasource("t", &name);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let cmp = compare(&project, &db, None, &o).unwrap();
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
+        assert_eq!(plan.excluded, []);
+        pg.psql(&name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{other}: {e}"));
+        assert_eq!(pg.value(&name, "SELECT a FROM public.z"), "7");
+        let left = changes(&pg, &project, &read_again(&pg, &name).schema);
+        assert_eq!(left, [], "{other}");
+    }
+}
+
+/// A foreign key uses an index or a key that changes: it is dropped before and added after.
+#[test]
+fn a_foreign_key_follows_the_index_it_uses() {
+    let Some(pg) = Pg::start(None) else { return };
+    let index = |name: &str| format!("CREATE UNIQUE INDEX {name} ON public.x (a, b);");
+    let key = |name: &str| format!("ALTER TABLE public.x ADD CONSTRAINT {name} UNIQUE (a, b);");
+    let y = "CREATE TABLE public.y (a int, b int, CONSTRAINT f FOREIGN KEY (b, a) REFERENCES public.x (b, a));";
+    let p = "CREATE TABLE public.p (a int, b int, CONSTRAINT g FOREIGN KEY (a, b) REFERENCES public.x (a, b)) PARTITION BY LIST (b); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1);";
+    for (i, (from, to)) in [(index("i"), index("j")), (index("i"), key("i")), (key("i"), index("i")), (key("i"), key("j"))].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let sql = |k: &str| format!("CREATE TABLE public.x (a int, b int); {k} {y} {p}");
+        let (a, b) = (read(&pg, &name, &sql(&from)).schema, read(&pg, &format!("two{i}"), &sql(&to)).schema);
+        run(&pg, &name, &a, &b);
+        assert_eq!(pg.value(&name, "SELECT count(*) FROM pg_constraint WHERE contype = 'f' AND conparentid = 0"), "2");
+    }
+}
+
+/// The rows of a table are a type, that a function may return or take.
+#[test]
+fn a_table_becomes_a_view_under_what_uses_its_rows() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |m: &str| format!("CREATE TABLE public.x (a int, b int); {m} CREATE FUNCTION public.f() RETURNS SETOF public.m LANGUAGE sql AS 'SELECT * FROM public.m'; CREATE FUNCTION public.g(q public.m) RETURNS int LANGUAGE sql AS 'SELECT 1'; CREATE VIEW public.v AS SELECT public.g(NULL::public.m) AS n;");
+    let a = read(&pg, "one", &sql("CREATE TABLE public.m (a int, b int);")).schema;
+    let b = read(&pg, "two", &sql("CREATE VIEW public.m AS SELECT a, b FROM public.x;")).schema;
+    run(&pg, "one", &a, &b);
+}
+
+/// A sequence that stays is not dropped with the column that owns it.
+#[test]
+fn a_sequence_outlives_the_column_that_owns_it() {
+    let Some(pg) = Pg::start(None) else { return };
+    let x = "CREATE SEQUENCE public.s; CREATE TABLE public.x (a int DEFAULT nextval('public.s'), b int); ALTER SEQUENCE public.s OWNED BY public.x.a;";
+    for (i, to) in [
+        "CREATE SEQUENCE public.s; CREATE TABLE public.x (b int);",
+        "CREATE SEQUENCE public.s INCREMENT BY 2; CREATE TABLE public.x (b int DEFAULT nextval('public.s')); ALTER SEQUENCE public.s OWNED BY public.x.b;",
+        "CREATE SEQUENCE public.s; CREATE TABLE public.y (a int DEFAULT nextval('public.s')); ALTER SEQUENCE public.s OWNED BY public.y.a;",
+    ].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let a = read(&pg, &name, &format!("{x} SELECT nextval('public.s') FROM generate_series(1, 5);")).schema;
+        run(&pg, &name, &a, &read(&pg, &format!("two{i}"), to).schema);
+        assert_eq!(pg.value(&name, "SELECT last_value FROM public.s"), "5");
+    }
+}
+
+/// A `serial` becomes something else: its sequence goes, and an identity goes on from the values there are.
+#[test]
+fn a_serial_becomes_an_identity_that_goes_on() {
+    let Some(pg) = Pg::start(None) else { return };
+    for (i, (from, to, next)) in [("serial", "bigint GENERATED BY DEFAULT AS IDENTITY", "8"), ("int NOT NULL", "int GENERATED ALWAYS AS IDENTITY", "8"), ("serial", "int", "")].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let t = |a: &str| sch(&format!("CREATE TABLE public.x (a {a}, b int);"));
+        read(&pg, &name, &format!("CREATE TABLE public.x (a {from}, b int); INSERT INTO public.x VALUES (7, 1);"));
+        run(&pg, &name, &t(from), &t(to));
+        assert_eq!(pg.value(&name, "SELECT nextval(pg_get_serial_sequence('public.x', 'a'))"), next);
+        assert_eq!(pg.value(&name, "SELECT count(*) FROM pg_class WHERE relkind = 'S'"), if next.is_empty() { "0" } else { "1" });
+    }
+}
+
 /// Defaults that a column takes only between parentheses, as they are read and created again.
 #[test]
 fn defaults_keep_the_parentheses_they_need() {

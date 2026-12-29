@@ -132,7 +132,7 @@ impl Language for Postgres {
     }
 
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
-        plan::used_by_policies(from, to, renames, version)
+        plan::held_columns(from, to, renames, version)
     }
 
     fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool) {
