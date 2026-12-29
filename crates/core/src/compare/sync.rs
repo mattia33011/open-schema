@@ -1,6 +1,6 @@
 //! Sync (database → Project) and baseline updates after Sync and Applica (SPEC §5.2).
 
-use super::{group_kind, rename_column_in, rename_table_in, Baseline, Change, Comparison, ItemKey, Part};
+use super::{group_kind, rename_column_in, rename_table_in, rename_table_only, Baseline, Change, Comparison, ItemKey, Part};
 use crate::model::*;
 use crate::ops::ModelOp;
 use crate::sql::write::terminate;
@@ -116,11 +116,19 @@ fn old_key(c: &Change) -> Option<ItemKey> {
     // Only tables and columns are renamed.
     let r = c.rename.as_ref()?;
     Some(if c.key.part == Part::Table {
-        let (schema, name) = r.from.split_once('.').unwrap_or((&c.key.name.schema, &r.from));
-        ItemKey::new(QName::new(schema, name), Part::Table)
+        ItemKey::new(r.old_table(&c.key.name), Part::Table)
     } else {
         ItemKey::new(c.key.name.clone(), Part::Column { name: r.from.clone() })
     })
+}
+
+/// `s` with the guessed rename of `c` done, the way the comparison saw it: keys, checks, indexes and the
+/// foreign keys of other tables follow, and are not differences of their own.
+fn rename_guessed(s: &mut Schema, c: &Change, old: &ItemKey) {
+    match (&old.part, &c.key.part) {
+        (Part::Column { name: from }, Part::Column { name }) => rename_column_in(s, &c.key.name, from, name),
+        _ => rename_table_only(s, &old.name, &c.key.name),
+    }
 }
 
 /// `s` with the renames declared in the Project (`@prior`) done, as the comparison saw it.
@@ -202,7 +210,8 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
     let comments = db.dialect.capabilities()?.comments;
     let db = &with_declared(db, cmp);
     let mut ops = vec![];
-    let mut tables: BTreeMap<QName, Option<Table>> = BTreeMap::new();
+    // Written at the end, from `work`: a rename that comes later may still change them.
+    let mut tables: BTreeSet<QName> = BTreeSet::new();
     let mut work = project.clone();
     let mut objects: BTreeMap<ItemKey, (String, String)> = BTreeMap::new();
     for ch in chosen(cmp, &c.import) {
@@ -212,11 +221,13 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
         let split = c.split.contains(&ch.id);
         if let Some(old) = old_key(ch) {
             if split {
-                // Not a rename: the old item goes, the new one is imported as it is.
-                set_part(&mut work, &old, None);
-                if old.part == Part::Table {
-                    tables.insert(old.name.clone(), None);
-                }
+                // Not a rename: the old item goes, the new one is imported as it is, and so are the
+                // foreign keys that pointed at the old one.
+                let before = work.clone();
+                rename_guessed(&mut work, ch, &old);
+                set_part(&mut work, &ch.key, None);
+                tables.extend(work.tables.iter().filter(|(q, t)| before.tables.get(*q).is_some_and(|b| b != *t)).map(|(q, _)| q.clone()));
+                tables.insert(old.name.clone());
             } else if ch.rename.as_ref().is_some_and(|r| r.proposed) {
                 ops.push(match (&ch.key.part, &old.part) {
                     (Part::Column { name }, Part::Column { name: from }) => ModelOp::RenameColumn { table: ch.key.name.clone(), column: from.clone(), new_name: name.clone() },
@@ -229,18 +240,12 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
                         anns.insert(0, a);
                     }
                 };
-                if let Some(PartValue::Table(mut t)) = get_part(&work, &old) {
-                    t.name = ch.key.name.clone();
-                    prior(&mut t.annotations, &old.name.name);
-                    set_part(&mut work, &old, None);
-                    set_part(&mut work, &ItemKey::new(ch.key.name.clone(), Part::Table), Some(PartValue::Table(t)));
-                } else if let (Part::Column { name }, Some(PartValue::Column(mut col))) = (&ch.key.part, get_part(&work, &old)) {
-                    if let Part::Column { name: from } = &old.part {
-                        prior(&mut col.annotations, from);
+                rename_guessed(&mut work, ch, &old);
+                if let Some(t) = work.tables.get_mut(&ch.key.name) {
+                    match (&ch.key.part, &old.part) {
+                        (Part::Column { name }, Part::Column { name: from }) => t.columns.iter_mut().filter(|c| c.name == *name).for_each(|c| prior(&mut c.annotations, from)),
+                        _ => prior(&mut t.annotations, &old.name.name),
                     }
-                    col.name = name.clone();
-                    set_part(&mut work, &old, None);
-                    set_part(&mut work, &ch.key, Some(PartValue::Column(col)));
                 }
             }
         }
@@ -258,8 +263,8 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
                 if let (Some(t), Some(p)) = (t.as_mut(), work.tables.get(&ch.key.name)) {
                     keep_table(t, p, comments);
                 }
-                set_part(&mut work, &ch.key, t.clone().map(PartValue::Table));
-                tables.insert(ch.key.name.clone(), t);
+                set_part(&mut work, &ch.key, t.map(PartValue::Table));
+                tables.insert(ch.key.name.clone());
             }
             _ => {
                 if !work.tables.contains_key(&ch.key.name) {
@@ -272,12 +277,12 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
                     keep_part(v, mine, comments);
                 }
                 set_part(&mut work, &ch.key, v);
-                tables.insert(ch.key.name.clone(), work.tables.get(&ch.key.name).cloned());
+                tables.insert(ch.key.name.clone());
             }
         }
     }
-    for (q, t) in tables {
-        match (t, project.tables.contains_key(&q) || ops.iter().any(|o| matches!(o, ModelOp::RenameTable { new_name, .. } if *new_name == q))) {
+    for q in tables {
+        match (work.tables.remove(&q), project.tables.contains_key(&q) || ops.iter().any(|o| matches!(o, ModelOp::RenameTable { new_name, .. } if *new_name == q))) {
             (Some(t), true) => ops.push(ModelOp::SetTableSql { table: q, sql: lang.write_table(&t) }),
             (Some(t), false) => ops.push(ModelOp::CreateTable { table: t }),
             (None, true) => ops.push(ModelOp::DropTable { table: q }),
@@ -335,8 +340,10 @@ pub fn base_after_sync(base: Option<Baseline>, db: &Schema, cmp: &Comparison, c:
     let mut b = base.map(|b| Baseline { project: with_declared(&b.project, cmp), db: with_declared(&b.db, cmp) }).unwrap_or_else(|| first_base(db, cmp));
     for ch in chosen(cmp, &c.import) {
         if let Some(old) = old_key(ch) {
-            set_part(&mut b.project, &old, None);
-            set_part(&mut b.db, &old, None);
+            for side in [&mut b.project, &mut b.db] {
+                rename_guessed(side, ch, &old);
+                set_part(side, &old, None);
+            }
         }
         copy(&mut b.project, db, &ch.key);
         copy(&mut b.db, db, &ch.key);
