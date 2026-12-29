@@ -807,9 +807,7 @@ fn partitions_are_attached_when_they_are_created() {
         let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
         let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
         pg.psql(name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{name}: {e}"));
-        // A partition that has its own is kept as text, which has only one way to say it: not covered yet.
-        let left = changes(&pg, &project, &read_again(&pg, name).following(&project, None).0);
-        assert_eq!(left.iter().map(|c| c.id.as_str()).filter(|i| !i.ends_with("public.p2")).collect::<Vec<_>>(), Vec::<&str>::new(), "{name}");
+        assert_eq!(changes(&pg, &project, &read_again(&pg, name).following(&project, None).0), [], "{name}");
         assert_eq!(pg.value(name, attached), "p1 p, p2 p, p20 p2", "{name}");
     };
     // Nothing is there, only the table, only one partition with its rows.
