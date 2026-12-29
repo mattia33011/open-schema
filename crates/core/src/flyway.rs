@@ -15,7 +15,7 @@ use crate::compare::{compare, object_name, CompareOptions, Part};
 use crate::datasource::Datasources;
 use crate::ddl::functions_used_by_tables;
 use crate::model::*;
-use crate::plan::{plan, PlanOptions};
+use crate::plan::{plan, Phase, PlanOptions};
 use crate::project::layout::stmt_rank;
 use crate::sql::write::terminate;
 use crate::sql::Language;
@@ -341,7 +341,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
         if let Some(n) = &s.note {
             sql = format!("-- {}{}\n{sql}", if s.destructive { "DESTRUCTIVE: " } else { "" }, flat(n));
         }
-        if s.transactional { tx.push(sql) } else { outside.push(sql) }
+        if s.phase == Phase::Inside { tx.push(sql) } else { outside.push(sql) }
     }
     // Dropping a view drops its triggers: their file is run again.
     for name in &dropped {

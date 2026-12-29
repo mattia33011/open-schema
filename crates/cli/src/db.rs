@@ -125,7 +125,7 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
                     Ok::<_, (i32, String)>(v)
                 };
                 if p.steps.is_empty() && a.json {
-                    writeln!(out, "{}", json(&Outcome { steps: vec![], ok: true, ms: 0, warning: None })?).map_err(io)?;
+                    writeln!(out, "{}", json(&Outcome { ok: true, ..Outcome::default() })?).map_err(io)?;
                     return Ok(0);
                 }
                 if p.steps.is_empty() {
@@ -257,7 +257,7 @@ mod tests {
         for want in ["d (shop, PostgreSQL 18.1): 5 differences", "warning: SSL", "-db  Project", "+db  database", "renamed from s.old?", "CONFLICT", "to align", "renamed from s.e0)"] {
             assert!(text.contains(want), "{want}\n{text}");
         }
-        let p = Plan { steps: vec![], excluded: vec![("x".into(), "perché".into())] };
+        let p = Plan { excluded: vec![("x".into(), "perché".into())], ..Plan::default() };
         let mut out = vec![];
         print_plan(&mut out, &c, &p, &PlanOptions::default(), false).unwrap();
         let text = String::from_utf8(out).unwrap();

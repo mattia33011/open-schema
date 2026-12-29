@@ -336,6 +336,22 @@ single_transaction: boolean, };
 
 export type Impact = { sql: string, message: string, };
 
+export type Phase = "before" | "inside" | "after";
+
+export type Verification = { 
+/**
+ * Returns one number: how many problems there are.
+ */
+sql: string, 
+/**
+ * What is verified, for people to read.
+ */
+what: string, 
+/**
+ * What is wrong when it fails: it has `{n}` for the number.
+ */
+message: string, };
+
 export type Step = { 
 /**
  * One statement, ending with `;`.
@@ -348,17 +364,22 @@ item: string | null,
 /**
  * Loses data (or permissions): highlighted and confirmed.
  */
-destructive: boolean, note: string | null, 
+destructive: boolean, note: string | null, phase: Phase, 
 /**
- * False for statements the database refuses inside a transaction (`CONCURRENTLY`).
+ * Of a step after the transaction: it puts back a state that a step before it changed, so it runs on
+ * failure too.
  */
-transactional: boolean, impact: Impact | null, };
+restores: boolean, impact: Impact | null, };
 
 export type Plan = { steps: Array<Step>, 
 /**
  * Chosen items left out, with the reason.
  */
-excluded: Array<[string, string]>, };
+excluded: Array<[string, string]>, verifications: Array<Verification>, 
+/**
+ * The database is copied first: without the copy nothing runs.
+ */
+backup: boolean, };
 
 export type ExportDoc = { name: string, 
 /**

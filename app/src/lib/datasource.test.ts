@@ -3,7 +3,7 @@ import type { CompareChange, Datasource, Part, Plan, CompareSide as Side, Step }
 import type { EnvView, Outcome, StepOutcome } from '../api/core';
 import {
   bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
-  items, label, outcomeSummary, parseRoles, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, STATUS_LABEL, syncChoice,
+  items, label, outcomeSummary, parseRoles, phaseLabel, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, STATUS_LABEL, syncChoice,
 } from './datasource';
 
 const ch = (id: string, part: Part, side: Side, project: string | null, db: string | null, extra: Partial<CompareChange> = {}, name = { schema: 'shop', name: 'orders' }): CompareChange =>
@@ -133,7 +133,7 @@ describe('selection and choices', () => {
 });
 
 describe('plans', () => {
-  const step = (item: string | null, destructive: boolean, sql = 'x;'): Step => ({ sql, item, destructive, note: null, transactional: true, impact: null });
+  const step = (item: string | null, destructive: boolean, sql = 'x;'): Step => ({ sql, item, destructive, note: null, phase: 'inside', restores: false, impact: null });
   const plan: Plan = { steps: [step('a', true), step(null, true), step('a', true), step('b', false)], excluded: [] };
   it('finds destructive steps and their items', () => {
     expect(destructiveSteps(plan)).toHaveLength(3);
@@ -158,7 +158,7 @@ describe('plans', () => {
 });
 
 describe('outcome', () => {
-  const so = (status: StepOutcome['status'], notices: string[] = []): StepOutcome => ({ sql: 'x;', item: null, status, ms: 1, rows: null, error: null, notices });
+  const so = (status: StepOutcome['status'], notices: string[] = []): StepOutcome => ({ sql: 'x;', item: null, phase: 'inside', status, ms: 1, rows: null, error: null, notices });
   it('formats times', () => {
     expect(duration(412)).toBe('412 ms');
     expect(duration(1840)).toBe('1,84 s');
@@ -168,14 +168,27 @@ describe('outcome', () => {
     expect(STATUS_LABEL().RolledBack).toContain('rollback');
   });
   it('summarises a success', () => {
-    const o: Outcome = { steps: [so('Ok'), so('Ok', ['n1', 'n2'])], ok: true, ms: 1840, warning: null };
+    const o: Outcome = { steps: [so('Ok'), so('Ok', ['n1', 'n2'])], ok: true, ms: 1840, verifications: [], backup: null, warning: null };
     expect(outcomeSummary(o, true)).toBe('2 istruzioni eseguite in 1,84 s · 2 avvisi · transazione confermata');
-    expect(outcomeSummary({ steps: [so('Ok', ['n'])], ok: true, ms: 5, warning: null }, false)).toBe('1 istruzione eseguita in 5 ms · 1 avviso');
-    expect(outcomeSummary({ steps: [], ok: true, ms: 5, warning: null }, false)).toBe('0 istruzioni eseguite in 5 ms');
+    expect(outcomeSummary({ steps: [so('Ok', ['n'])], ok: true, ms: 5, verifications: [], backup: null, warning: null }, false)).toBe('1 istruzione eseguita in 5 ms · 1 avviso');
+    expect(outcomeSummary({ steps: [], ok: true, ms: 5, verifications: [], backup: null, warning: null }, false)).toBe('0 istruzioni eseguite in 5 ms');
   });
   it('summarises a failure', () => {
-    expect(outcomeSummary({ steps: [so('RolledBack'), so('Failed'), so('Skipped')], ok: false, ms: 3, warning: null }, true)).toBe('Esecuzione interrotta: 0 eseguite, 1 fallita, 1 non eseguite · modifiche annullate (rollback)');
-    expect(outcomeSummary({ steps: [so('Ok'), so('Failed')], ok: false, ms: 3, warning: null }, false)).toBe('Esecuzione interrotta: 1 eseguite, 1 fallita, 0 non eseguite');
+    expect(outcomeSummary({ steps: [so('RolledBack'), so('Failed'), so('Skipped')], ok: false, ms: 3, verifications: [], backup: null, warning: null }, true)).toBe('Esecuzione interrotta: 0 eseguite, 1 fallita, 1 non eseguite · modifiche annullate (rollback)');
+    expect(outcomeSummary({ steps: [so('Ok'), so('Failed')], ok: false, ms: 3, verifications: [], backup: null, warning: null }, false)).toBe('Esecuzione interrotta: 1 eseguite, 1 fallita, 0 non eseguite');
+  });
+});
+
+describe('outcome with phases', () => {
+  const so = (phase: StepOutcome['phase'], status: StepOutcome['status']): StepOutcome => ({ sql: 'x;', item: null, phase, status, ms: 1, rows: null, error: null, notices: [] });
+  const o: Outcome = { steps: [so('before', 'Ok'), so('inside', 'RolledBack'), so('after', 'Ok')], verifications: [{ what: 'righe', status: 'Failed', ms: 1, error: '2 righe' }], backup: '/x', ok: false, ms: 3, warning: null };
+  it('says that a verification failed', () => {
+    expect(outcomeSummary(o, true)).toBe('Esecuzione interrotta: 2 eseguite, 0 fallita, 0 non eseguite · verifica non riuscita · modifiche annullate (rollback)');
+  });
+  it('names the phase only when something runs before the transaction', () => {
+    expect(o.steps.map((s) => phaseLabel(o, s))).toEqual(['prima della transazione', '', 'dopo la transazione']);
+    const usual = { ...o, steps: o.steps.slice(1) };
+    expect(usual.steps.map((s) => phaseLabel(usual, s))).toEqual(['', '']);
   });
 });
 

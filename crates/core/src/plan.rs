@@ -50,9 +50,38 @@ pub struct Step {
     /// Loses data (or permissions): highlighted and confirmed.
     pub destructive: bool,
     pub note: Option<String>,
-    /// False for statements the database refuses inside a transaction (`CONCURRENTLY`).
-    pub transactional: bool,
+    pub phase: Phase,
+    /// Of a step after the transaction: it puts back a state that a step before it changed, so it runs on
+    /// failure too.
+    pub restores: bool,
     pub impact: Option<Impact>,
+}
+
+/// When a step runs, with respect to the transaction of the plan.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// What has no effect inside a transaction, and the steps inside need (`PRAGMA foreign_keys = OFF`).
+    Before,
+    #[default]
+    Inside,
+    /// What the database refuses inside a transaction (`CONCURRENTLY`), or puts back a state.
+    After,
+}
+
+/// A check between the last step of the transaction and the commit: if it fails, everything is rolled back.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verification {
+    /// Returns one number: how many problems there are.
+    pub sql: String,
+    /// What is verified, for people to read.
+    pub what: String,
+    /// What is wrong when it fails: it has `{n}` for the number.
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -69,6 +98,9 @@ pub struct Plan {
     pub steps: Vec<Step>,
     /// Chosen items left out, with the reason.
     pub excluded: Vec<(String, String)>,
+    pub verifications: Vec<Verification>,
+    /// The database is copied first: without the copy nothing runs.
+    pub backup: bool,
 }
 
 /// The privileges on the views of the database when the Project does not manage them.
@@ -181,28 +213,43 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
     lang.follow_types(&d, &mut target, &p, &renames, &|k| !changed.contains(&k.id()));
     let made = lang.migrate(&d, &target, &renames, o, version, &|r| role_to_db(co.ds, r));
     excluded.extend(made.excluded);
-    Ok(Plan { steps: made.steps, excluded })
+    Ok(Plan { excluded, ..made })
 }
 
 /// The plan as one SQL script for reading or export.
 pub fn script(plan: &Plan, header: &str, o: &PlanOptions) -> String {
     let mut out = format!("-- {}\n", header.replace(['\n', '\r'], " "));
-    let (tx, outside): (Vec<&Step>, Vec<&Step>) = plan.steps.iter().partition(|s| s.transactional);
-    let body = |out: &mut String, steps: Vec<&Step>| {
-        for s in steps {
+    let body = |out: &mut String, phase: Phase| {
+        for s in plan.steps.iter().filter(|s| s.phase == phase) {
+            if s.restores {
+                out.push_str(&format!("\n-- {}", crate::lang::pick("Da eseguire anche se qualcosa prima non riesce", "To run also when something before it fails")));
+            }
             if let Some(n) = &s.note {
                 out.push_str(&format!("\n-- {}{}", if s.destructive { crate::lang::pick("DISTRUTTIVA: ", "DESTRUCTIVE: ") } else { "" }, n.replace(['\n', '\r'], " ")));
             }
             out.push_str(&format!("\n{}\n", s.sql));
         }
     };
+    if plan.backup {
+        out.push_str(&format!("-- {}\n", crate::lang::pick("Prima di tutto fai una copia del database", "First of all make a copy of the database")));
+    }
+    body(&mut out, Phase::Before);
     if o.single_transaction {
         out.push_str("BEGIN;\n");
     }
-    body(&mut out, tx);
+    body(&mut out, Phase::Inside);
+    for v in &plan.verifications {
+        let what = v.what.replace(['\n', '\r'], " ");
+        let text = if o.single_transaction {
+            crate::tr!("VERIFICA: {what}. Deve dare 0, altrimenti ROLLBACK al posto di COMMIT", "VERIFICATION: {what}. It must give 0, otherwise ROLLBACK in place of COMMIT")
+        } else {
+            crate::tr!("VERIFICA: {what}. Deve dare 0", "VERIFICATION: {what}. It must give 0")
+        };
+        out.push_str(&format!("\n-- {text}\n{}\n", v.sql));
+    }
     if o.single_transaction {
         out.push_str("\nCOMMIT;\n");
     }
-    body(&mut out, outside);
+    body(&mut out, Phase::After);
     out
 }

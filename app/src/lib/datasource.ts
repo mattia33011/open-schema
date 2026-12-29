@@ -1,6 +1,6 @@
 // Pure logic of the datasource screens (Sync, Applica, Diff, configuration). No React, no IPC.
 import type { CompareChange, Datasource, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
-import type { EnvView, Outcome, Status } from '../api/core';
+import type { EnvView, Outcome, Status, StepOutcome } from '../api/core';
 import { decimal, tr } from './lang';
 
 /** Which way the arrows point: `db` = Sync (database → Project), `project` = Applica (Project → database). */
@@ -149,6 +149,12 @@ export function canRun(p: { steps: number; readOnly: boolean; protected: boolean
 
 export const STATUS_LABEL = (): Record<Status, string> => ({ Ok: tr('Eseguita', 'Done'), Failed: tr('Fallita', 'Failed'), Skipped: tr('Non eseguita', 'Not run'), RolledBack: tr('Annullata (rollback)', 'Rolled back') });
 
+/** The phase of each statement, for the plans that need work before the transaction; the others are read as always. */
+export function phaseLabel(o: Outcome, s: StepOutcome): string {
+  if (s.phase === 'inside' || !o.steps.some((x) => x.phase === 'before')) return '';
+  return s.phase === 'before' ? tr('prima della transazione', 'before the transaction') : tr('dopo la transazione', 'after the transaction');
+}
+
 /** `1,84 s` / `412 ms`. */
 export const duration = (ms: number) => (ms >= 1000 ? `${decimal(+(ms / 1000).toFixed(2))} s` : `${ms} ms`);
 /** `0,6 s` for the header of Sync: one decimal. */
@@ -163,7 +169,7 @@ export function outcomeSummary(o: Outcome, singleTransaction: boolean): string {
   if (o.ok) {
     return [`${plural(count('Ok'), tr('istruzione eseguita', 'statement run'), tr('istruzioni eseguite', 'statements run'))} in ${duration(o.ms)}`, notices ? plural(notices, tr('avviso', 'warning'), tr('avvisi', 'warnings')) : '', singleTransaction ? tr('transazione confermata', 'transaction committed') : ''].filter(Boolean).join(' · ');
   }
-  return [tr('Esecuzione interrotta: {0} eseguite, {1} fallita, {2} non eseguite', 'Run stopped: {0} done, {1} failed, {2} not run', count('Ok'), count('Failed'), count('Skipped')), count('RolledBack') ? tr('modifiche annullate (rollback)', 'changes rolled back') : ''].filter(Boolean).join(' · ');
+  return [tr('Esecuzione interrotta: {0} eseguite, {1} fallita, {2} non eseguite', 'Run stopped: {0} done, {1} failed, {2} not run', count('Ok'), count('Failed'), count('Skipped')), o.verifications.some((v) => v.status === 'Failed') ? tr('verifica non riuscita', 'verification failed') : '', count('RolledBack') ? tr('modifiche annullate (rollback)', 'changes rolled back') : ''].filter(Boolean).join(' · ');
 }
 
 export const ruleLines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);

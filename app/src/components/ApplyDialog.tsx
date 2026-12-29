@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy } from 'lucide-react';
 import type { ApplyResult, PlanOptions } from '../api/bindings';
 import { core, errorText, type ApplyView, type CompareView, type PlanView } from '../api/core';
-import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, planSelection, scriptLines, STATUS_LABEL, type Pick } from '../lib/datasource';
+import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, phaseLabel, planSelection, scriptLines, STATUS_LABEL, type Pick } from '../lib/datasource';
 import { ChangeRow } from './ChangeRow';
 import { SchemaSection } from './SchemaSection';
 import { useCompare } from './useCompare';
@@ -87,18 +87,34 @@ export function ApplyDialog({ id, schemas, onClose, onImported, onNotice }: { id
       <Dialog width={780} title={o.ok ? tr('Script applicato a {0}', 'Script applied to {0}', cv.database) : tr('Esecuzione non riuscita su {0}', 'Run failed on {0}', cv.database)} sub={outcomeSummary(o, options.single_transaction)} onClose={onClose}
         footer={<><button className="btn" onClick={() => void save(`${cv.database}.log`, result.log)}>{tr('Scarica log', 'Download log')}</button><span className="spacer" /><button className="btn primary" onClick={onClose}>{tr('Chiudi', 'Close')}</button></>}>
         {o.warning && <div className="banner" role="alert"><AlertTriangle size={14} />{o.warning}</div>}
+        {o.backup && <div className="banner" role="status">{tr('Backup: {0}', 'Backup: {0}', o.backup)}</div>}
         <div className="dlg-body" style={{ padding: 0 }}>
           {o.steps.map((s, i) => (
             <div key={i} className="out-row" data-status={s.status}>
               <div className="sync-row">
                 <span className={`tag ${s.status === 'Ok' ? 'added' : s.status === 'Failed' ? 'removed' : 'yellow'}`}>{STATUS_LABEL()[s.status]}</span>
                 <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.sql.split('\n')[0]}</span>
-                <span className="meta mono">{s.rows !== null && tr('{0} righe · ', '{0} rows · ', count(s.rows))}{duration(s.ms)}</span>
+                <span className="meta mono">{phaseLabel(o, s) && `${phaseLabel(o, s)} · `}{s.rows !== null && tr('{0} righe · ', '{0} rows · ', count(s.rows))}{duration(s.ms)}</span>
               </div>
               {s.notices.map((n) => <div key={n} className="muted mono">{n}</div>)}
               {s.error && <div className="field-err" role="alert">{s.error}</div>}
             </div>
           ))}
+          {o.verifications.length > 0 && (
+            <section aria-label={tr('Verifiche', 'Verifications')}>
+              <div className="group-h" style={{ padding: '0 20px' }}>{tr('Verifiche', 'Verifications')}</div>
+              {o.verifications.map((v) => (
+                <div key={v.what} className="out-row" data-status={v.status}>
+                  <div className="sync-row">
+                    <span className={`tag ${v.status === 'Ok' ? 'added' : v.status === 'Failed' ? 'removed' : 'yellow'}`}>{v.status === 'Ok' ? tr('Superata', 'Passed') : STATUS_LABEL()[v.status]}</span>
+                    <span>{v.what}</span>
+                    <span className="meta mono">{duration(v.ms)}</span>
+                  </div>
+                  {v.error && <div className="field-err" role="alert">{v.error}</div>}
+                </div>
+              ))}
+            </section>
+          )}
         </div>
       </Dialog>
     );

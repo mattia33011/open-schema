@@ -232,7 +232,7 @@ impl Language for Postgres {
             Some((create, later)) => std::iter::once(create).chain(later).map(|sql| Step { sql, ..s.clone() }).collect(),
             None => vec![s],
         };
-        Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded }
+        Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded, ..Plan::default() }
     }
 
     fn view_deps(&self, sql: &str) -> BTreeSet<String> {
