@@ -321,7 +321,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 if *not_null {
                     s += " NOT NULL";
                 }
-                for (n, def) in checks {
+                for (n, def) in checks.iter().filter(|(_, def)| !def.ends_with(" NOT VALID")) {
                     s += &format!(" CONSTRAINT {} {def}", quote_ident(n));
                 }
                 s + ";"
@@ -330,6 +330,11 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             TypeKind::Range { subtype, multirange } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype}{});", multirange.as_ref().map(|m| format!(", MULTIRANGE_TYPE_NAME = {}", quote_qname(&QName::new(&t.name.schema, m)))).unwrap_or_default()),
         };
         add(&t.name.to_string(), sql);
+        if let TypeKind::Domain { checks, .. } = &t.kind {
+            for (n, def) in checks.iter().filter(|(_, def)| def.ends_with(" NOT VALID")) {
+                add(&t.name.to_string(), format!("ALTER DOMAIN {q} ADD CONSTRAINT {} {def};", quote_ident(n)));
+            }
+        }
     }
     for s in &cat.sequences {
         let q = quote_qname(&s.name);
@@ -343,11 +348,11 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
     for r in &cat.relations {
         let (q, label) = (quote_qname(&r.name), r.name.to_string());
         let child = r.partition_of.is_some();
-        // In `CREATE TABLE` a `NOT VALID` constraint is valid. A table that the model has must say it there anyway.
+        // In `CREATE TABLE` a `NOT VALID` constraint is valid. With `NO INHERIT` the model does not have it: only there it keeps the table as text.
         let as_text = child || r.unlogged || r.partition_by.is_some() || !r.options().is_empty();
-        let later = |k: &ConstraintRow| as_text && k.kind == 'c' && k.def.ends_with(" NOT VALID");
+        let later = |k: &ConstraintRow| k.kind == 'c' && k.def.ends_with(" NOT VALID") && (as_text || !k.def.ends_with(" NO INHERIT NOT VALID"));
         let mut r = std::borrow::Cow::Borrowed(r);
-        if as_text && r.columns.iter().any(|c| c.not_valid.is_some()) {
+        if r.columns.iter().any(|c| c.not_valid.is_some()) {
             r.to_mut().columns.iter_mut().for_each(|c| c.not_null &= c.not_valid.is_none());
         }
         let r = r.as_ref();
@@ -401,7 +406,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 add(&label, format!("ALTER TABLE {q} {change};"));
             }
         }
-        for (c, name) in r.columns.iter().filter(|_| as_text).filter_map(|c| c.not_valid.as_ref().map(|n| (c, n))) {
+        for (c, name) in r.columns.iter().filter_map(|c| c.not_valid.as_ref().map(|n| (c, n))) {
             add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} NOT NULL {} NOT VALID;", quote_ident(name), quote_ident(&c.name)));
         }
         for k in r.constraints.iter().filter(|k| (child || later(k) || (k.kind == 'f' && !k.only_text())) && !k.inherited) {

@@ -544,6 +544,18 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
                 }
             }
         }
+        NodeEnum::AlterDomainStmt(d) => {
+            let names = super::pg::strings(&d.type_name);
+            let name = names.last()?.clone();
+            let q = if names.len() == 2 && names[0] != "public" { quote_qname(&QName::new(&names[0], &name)) } else { quote_ident(&name) };
+            value.extend(column_key(&q, domains).map(|key| ("value".to_string(), key)));
+            // `public` is implied.
+            v["node"]["AlterDomainStmt"]["type_name"] = q.into();
+            let check = &mut v["node"]["AlterDomainStmt"]["def"]["node"]["Constraint"];
+            if check["conname"].as_str().is_some_and(str::is_empty) {
+                check["conname"] = super::read::object_name(&name, "", "check").into();
+            }
+        }
         NodeEnum::CreateRangeStmt(_) => {
             if let Some(params) = v["node"]["CreateRangeStmt"]["params"].as_array_mut() {
                 params.sort_by_key(|p| p["node"]["DefElem"]["defname"].as_str().unwrap_or_default().to_string());

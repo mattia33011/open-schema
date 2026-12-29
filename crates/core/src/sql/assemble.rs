@@ -173,6 +173,11 @@ fn index_name_clash(t: &Table, c: &Constraint) -> bool {
     has_index(c) && t.indexes.iter().any(|i| i.name == c.name)
 }
 
+fn set_not_null(c: &mut Column, valid: bool, not_valid: bool) {
+    c.not_null = valid;
+    c.native_options = if not_valid { vec![super::write::NOT_NULL_NOT_VALID.into()] } else { vec![] };
+}
+
 /// Folds an `ALTER TABLE` column change into the table. False when the column does not exist (or
 /// already exists, for ADD), so the statement stays opaque and is reported.
 fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annotation]) -> bool {
@@ -196,7 +201,8 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
             None => false,
         },
         ColumnChange::SetDefault(name, expr) => col(t, &name).map(|i| t.columns[i].default = expr).is_some(),
-        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| t.columns[i].not_null = nn).is_some(),
+        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], nn, false)).is_some(),
+        ColumnChange::NotNullNotValid(name) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], false, true)).is_some(),
         ColumnChange::SetIdentity(name, i) => col(t, &name).map(|n| t.columns[n].identity = Some(i)).is_some(),
         ColumnChange::SetType(name, ty) => col(t, &name).map(|i| t.columns[i].data_type = ty).is_some(),
     }

@@ -78,7 +78,8 @@ fn unmodelled_alters_stay_text_and_bad_targets_are_reported() {
     let t = table(&s, "public", "t");
     assert_eq!(t.columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a", "b", "x", "y"]);
     assert_eq!((t.constraints[0].name.as_str(), t.foreign_keys[0].name.as_str()), ("t_a_check", "t_a_fkey"));
-    assert_eq!(s.opaque.len(), 12, "{:?}", s.opaque);
+    assert_eq!((t.constraints[1].name.as_str(), &t.constraints[1].native_options), ("c", &vec!["NOT VALID".to_string()]));
+    assert_eq!(s.opaque.len(), 11, "{:?}", s.opaque);
     assert_eq!(issues.iter().filter(|i| i.code == "missing-reference").count(), 5, "{issues:?}");
 }
 
@@ -312,6 +313,28 @@ fn an_alter_table_adds_constraints_without_a_name() {
     assert_eq!(left.len(), 4, "{left:?}");
     assert_eq!((left[0], left[3]), ("ALTER TABLE t REPLICA IDENTITY FULL", "ALTER TABLE t REPLICA IDENTITY FULL, ENABLE ROW LEVEL SECURITY"));
     assert!(s.opaque.iter().all(|o| o.name.is_none() && o.kind == "other"));
+}
+
+/// `NOT VALID` exists only in `ALTER TABLE`: in `CREATE TABLE` PostgreSQL makes the check valid.
+#[test]
+fn what_is_not_valid_is_written_after_the_table() {
+    let (s, _) = load(
+        "CREATE TABLE t (a int, b int NOT NULL, c int, CONSTRAINT v CHECK (a > 0) NOT VALID);
+         -- @note later
+         ALTER TABLE t ADD CHECK (a < 9) NOT VALID;
+         ALTER TABLE t ADD CONSTRAINT n NOT NULL a NOT VALID;
+         ALTER TABLE t ADD CONSTRAINT m NOT NULL c;",
+    );
+    let t = table(&s, "public", "t");
+    let text = "CREATE TABLE public.t (\n  a integer,\n  b integer NOT NULL,\n  c integer NOT NULL,\n  CONSTRAINT v CHECK (a > 0)\n);\n\nALTER TABLE public.t ADD NOT NULL a NOT VALID;\n\n-- @note later\nALTER TABLE public.t ADD CONSTRAINT t_a_check CHECK (a < 9) NOT VALID;\n";
+    assert_eq!(open_schema_core::sql::write_table(t), text);
+    assert_eq!(table(&load(text).0, "public", "t"), t);
+    let script = open_schema_core::ddl::full_script(&s).unwrap();
+    assert_eq!(script.iter().filter(|x| x.starts_with("ALTER TABLE") && x.ends_with("NOT VALID;")).count(), 2, "{script:?}");
+    // Said again, it is valid.
+    let (s, _) = load("CREATE TABLE t (a int); ALTER TABLE t ADD NOT NULL a NOT VALID; ALTER TABLE t ALTER a SET NOT NULL;");
+    let a = &table(&s, "public", "t").columns[0];
+    assert!(a.not_null && a.native_options.is_empty());
 }
 
 /// Comments, owners and indexes are about the relation, not about what else has its name.

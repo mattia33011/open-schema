@@ -641,3 +641,49 @@ fn the_kinds_that_are_not_read_are_named() {
     let r = rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &["s".into()], false).await.unwrap() });
     assert_eq!(r.warnings, ["In the database, neither read nor compared: COLLATION (1)"]);
 }
+
+/// A check that is not valid comes after its domain, also when the domain waits for a function.
+#[test]
+fn a_domain_is_there_before_its_check_that_is_not_valid() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = sch("CREATE FUNCTION public.f(a text) RETURNS boolean LANGUAGE sql AS 'SELECT true'; CREATE DOMAIN public.d AS text CHECK (public.f(VALUE)); ALTER DOMAIN public.d ADD CONSTRAINT z CHECK (lower(VALUE) <> 'a') NOT VALID;");
+    let db = read(&pg, "one", &open_schema_core::ddl::full_script(&project).unwrap().join("\n")).schema;
+    assert_eq!(changes(&pg, &project, &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &project);
+}
+
+/// What is not valid is read so, also on a normal table and on a domain, and applied both ways (#238).
+#[test]
+fn what_is_not_valid_stays_so() {
+    let Some(pg) = Pg::start(None) else { return };
+    let not = "CREATE TABLE public.x (a int, b int, c int, CONSTRAINT v CHECK (c > 0) NOT VALID); ALTER TABLE public.x ADD CONSTRAINT k CHECK (a > 0) NOT VALID; ALTER TABLE public.x ADD NOT NULL b NOT VALID;
+        CREATE DOMAIN public.d AS varchar CHECK (VALUE <> 'x'); ALTER DOMAIN public.d ADD CONSTRAINT z CHECK (lower(VALUE) <> 'a') NOT VALID; CREATE TABLE public.t (a public.d);";
+    let state = "SELECT string_agg(conname || ' ' || convalidated, ', ' ORDER BY conname) FROM pg_constraint WHERE connamespace = 'public'::regnamespace";
+    let db = read(&pg, "one", not);
+    assert_eq!(db.warnings, Vec::<String>::new());
+    assert_eq!(changes(&pg, &sch(not), &db.schema), []);
+    read(&pg, "two", &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n"));
+    let empty = read(&pg, "three", "").schema;
+    run(&pg, "three", &empty, &sch(not));
+    for name in ["one", "two", "three"] {
+        assert_eq!(pg.value(name, state), "d_check true, k false, v true, x_b_not_null false, z false");
+    }
+    let valid = sch(&not.replace("ADD CONSTRAINT k CHECK (a > 0) NOT VALID", "ADD CONSTRAINT k CHECK (a > 0)").replace("ADD NOT NULL b NOT VALID", "ALTER b SET NOT NULL"));
+    // In a real plan a domain that did not change is not part of it.
+    let without_domain = |mut s: Schema| {
+        s.opaque.clear();
+        s.tables.retain(|q, _| q.name == "x");
+        s
+    };
+    let alter = |to: Schema| {
+        let from = without_domain(read_again(&pg, "one").schema);
+        let plan = from.dialect.language().unwrap().migrate(&from, &without_domain(to), &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
+        pg.psql("one", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+    };
+    alter(valid.clone());
+    assert_eq!(changes(&pg, &valid, &read_again(&pg, "one").schema), []);
+    assert_eq!(pg.value("one", state), "d_check true, k true, v true, x_b_not_null true, z false");
+    alter(sch(not));
+    assert_eq!(pg.value("one", state), "d_check true, k false, v true, x_b_not_null false, z false");
+}

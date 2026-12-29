@@ -4,7 +4,7 @@ use super::facts::relations;
 use super::order;
 use super::pg::quote_ident;
 use super::same::owner_apart;
-use super::write::{comment_statements, create_statement, fk_statement, owner_statement};
+use super::write::{comment_statements, create_statement, not_valid_statements, fk_statement, owner_statement};
 use crate::ddl::{functions_used_by_tables, topo};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
@@ -97,6 +97,7 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
             continue;
         };
         out.push(create_statement(&without_annotations(t)));
+        out.extend(not_valid_statements(&without_annotations(t)).iter().map(|s| stmt(s)));
         let indexes = t.indexes.iter().map(|i| stmt(&i.definition));
         // A self-reference to columns no primary key or UNIQUE covers needs a unique index of the
         // table: then the indexes go before the foreign keys.
