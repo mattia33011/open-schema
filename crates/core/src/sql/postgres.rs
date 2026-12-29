@@ -155,6 +155,10 @@ impl Language for Postgres {
         same::sequence(stmts, owner)
     }
 
+    fn read_role(&self, o: &Opaque) -> Option<String> {
+        same::role_of(o)
+    }
+
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)> {
         same::owner_statement(o)
     }

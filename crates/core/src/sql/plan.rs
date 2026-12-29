@@ -10,7 +10,7 @@ use super::language::Sequence;
 use super::pg::{deparse_type, literal, quote_ident, quote_qname};
 use super::postgres::Postgres;
 use super::rewrite::{expr_uses_column, index_uses_column};
-use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, sequence};
+use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, role_apart, role_of, sequence};
 use super::serial;
 use super::script::view_deps;
 use super::write::{column_line, column_not_valid, constraint_line, create_statement, fk_statement, new_column_line, not_valid_statements, terminate};
@@ -1167,7 +1167,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             if !cur.opaque.iter().any(|o| of(&o)) {
                 let base = serial::base(&c.data_type).unwrap_or_default();
                 let made = |o: &Opaque| if o.name.is_some() { Opaque { sql: format!("CREATE SEQUENCE {} AS {base}", quote_qname(&s)), ..o.clone() } } else { o.clone() };
-                cur.opaque.extend(to.opaque.iter().filter(of).map(made));
+                cur.opaque.extend(to.opaque.iter().filter(of).filter(|o| o.name.is_none() || role_of(o).is_none()).map(made));
             }
         }
     }
@@ -1487,7 +1487,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         if let Some(new) = gb.get(kq).filter(|_| kq.0 == "sequence" || kq.0 == "type") {
             let k = key(&kq.1, Part::Object { object: kq.0.clone() });
             if kq.0 == "sequence" {
-                let both = sequence(stmts, owners.0.get(&kq.1)).zip(sequence(new, owners.1.get(&kq.1)));
+                let ((stmts, had), (new, role)) = (role_apart(stmts), role_apart(new));
+                let both = sequence(&stmts, owners.0.get(&kq.1)).zip(sequence(&new, owners.1.get(&kq.1)));
                 if let Some((a, b, options)) = both.and_then(|(a, b)| alter_sequence(&a, &b).map(|o| (a, b, o))) {
                     // The owning column may be a new one.
                     let owner = options.iter().any(|o| o.starts_with("OWNED BY"));
@@ -1496,6 +1497,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                         let alter = format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" "));
                         into.push(restart_outside(&kq.1, &a, &b, &alter).unwrap_or_else(|| st(alter, &k)));
                     }
+                    // After the owner of the table: a sequence that a column owns takes it from there.
+                    ph.props.extend(role.filter(|r| role_of(r) != had.and_then(role_of)).map(|r| st(r.sql.clone(), &k)));
                     manual.insert(kq.clone());
                     continue;
                 }
@@ -1610,7 +1613,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
-        let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
+        let owner = if kind == "sequence" && removed { sequence(&role_apart(&ga[&(kind.clone(), q.clone())]).0, owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
         let with_column = owner.is_some_and(|o| !columns_of(to).contains(&o));
         for (sql, destr) in d {
             let s = st(if with_column { sql.replacen("DROP SEQUENCE ", "DROP SEQUENCE IF EXISTS ", 1) } else { sql }, &k);
@@ -1634,6 +1637,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));
+        // PostgreSQL gives a sequence to a column only when both have the same owner, which a table gets last.
+        if kind == "sequence"
+            && let (rest, Some(role)) = role_apart(stmts)
+            && sequence(&rest, owners.1.get(q)).is_some_and(|s| s.owned_by.is_some())
+        {
+            v.retain(|o| role_of(o).is_none());
+            ph.props.push(st(role.sql.clone(), &k));
+        }
         // The column that owns a new sequence may be new too.
         if let [Some((create, owner))] = v.iter().map(|o| owner_apart(o)).collect::<Vec<_>>().as_slice() {
             ph.early_objects.push(st(create.clone(), &k));
@@ -1912,7 +1923,7 @@ fn identity_word(i: Identity) -> &'static str {
 /// The sequences that a column owns, with the column as `OWNED BY` names it after the renames and the item that
 /// removes it.
 fn owned_sequences(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, owners: &BTreeMap<QName, String>) -> Vec<(QName, String, ItemKey)> {
-    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(v, owners.get(q))?.owned_by?))).collect();
+    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(&role_apart(v).0, owners.get(q))?.owned_by?))).collect();
     let written = |q: &QName, c: &str| format!("{}.{}", quote_qname(q), quote_ident(c));
     let mut out = vec![];
     for (q, t) in &from.tables {

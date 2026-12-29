@@ -59,6 +59,8 @@ pub struct Implicit {
 
 /// The kind of a comment before its object is known.
 pub(super) const OBJECT_COMMENT: &str = "comment";
+/// The role that owns a sequence: of the sequence with that name, if the Project has it.
+pub(super) const SEQUENCE_PART: &str = "sequence-part";
 
 /// Parses a whole file. `Err` means the file is not valid SQL (`invalid-file`).
 pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
@@ -339,6 +341,8 @@ fn opaque_item(node: &NodeEnum) -> Item {
         // A check that is not valid cannot be in the `CREATE DOMAIN`.
         NodeEnum::AlterDomainStmt(d) if d.subtype == "C" && matches!(d.def.as_deref().and_then(constr), Some(c) if c.skip_validation) => ("type", name_list(&d.type_name)),
         NodeEnum::AlterTableStmt(a) if a.objtype == ObjectType::ObjectView as i32 && a.cmds.len() == 1 && is_default(&a.cmds[0]) => ("view", a.relation.as_ref().map(qname)),
+        // Next to its sequence; that of a `serial` has no name.
+        NodeEnum::AlterTableStmt(a) if a.objtype == ObjectType::ObjectSequence as i32 && matches!(a.cmds.as_slice(), [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] if c.subtype == AlterTableType::AtChangeOwner as i32) => (SEQUENCE_PART, a.relation.as_ref().map(qname)),
         // Of a table kept as text; next to any other table it has no name.
         NodeEnum::AlterTableStmt(a) if in_text_key(a) => ("table-part", a.relation.as_ref().map(qname)),
         _ => ("other", None),

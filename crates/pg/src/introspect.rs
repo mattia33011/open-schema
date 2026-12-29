@@ -60,6 +60,7 @@ pub struct SequenceRow {
     pub numbers: [String; 5],
     pub cycle: bool,
     pub unlogged: bool,
+    pub owner: String,
     /// `(table, column)` for a serial column.
     pub owned_by: Option<(QName, String)>,
 }
@@ -353,6 +354,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         if let Some((t, c)) = &s.owned_by {
             add(&s.name.to_string(), format!("ALTER SEQUENCE {q} OWNED BY {}.{};", quote_qname(t), quote_ident(c)));
         }
+        add(&s.name.to_string(), format!("ALTER SEQUENCE {q} OWNER TO {};", quote_ident(&s.owner)));
     }
     for r in &cat.relations {
         let (q, label) = (quote_qname(&r.name), r.name.to_string());
@@ -601,7 +603,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         "SELECT n.nspname::text, c.relname::text, format_type(s.seqtypid, NULL), s.seqstart::text, s.seqincrement::text, s.seqmin::text, s.seqmax::text, s.seqcache::text, s.seqcycle, \
          (SELECT array[tn.nspname::text, tc.relname::text, a.attname::text] FROM pg_depend d JOIN pg_class tc ON tc.oid = d.refobjid JOIN pg_namespace tn ON tn.oid = tc.relnamespace \
           JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid \
-          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'a'), c.relpersistence = 'u' \
+          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.refclassid = 'pg_class'::regclass AND d.deptype = 'a'), c.relpersistence = 'u', pg_get_userbyid(c.relowner)::text \
          FROM pg_sequence s JOIN pg_class c ON c.oid = s.seqrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
          WHERE {ns} AND {} AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i') ORDER BY 1, 2",
         not_ext("pg_class", "c.oid")
@@ -610,7 +612,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         let name = qn(&r, 0);
         if included(ds, &name) {
             let owned_by = r.get::<_, Option<Vec<String>>>(9).map(|o| (QName::new(&o[0], &o[1]), o[2].clone()));
-            cat.sequences.push(SequenceRow { name, data_type: r.get(2), numbers: [r.get(3), r.get(4), r.get(5), r.get(6), r.get(7)], cycle: r.get(8), unlogged: r.get(10), owned_by });
+            cat.sequences.push(SequenceRow { name, data_type: r.get(2), numbers: [r.get(3), r.get(4), r.get(5), r.get(6), r.get(7)], cycle: r.get(8), unlogged: r.get(10), owner: r.get(11), owned_by });
         }
     }
 
@@ -947,7 +949,7 @@ mod tests {
         view.view = Some(View { materialized: true, options: None, query: " SELECT 1 AS x;".into() });
         let cat = Catalog {
             old_storage: false,
-            sequences: vec![SequenceRow { name: QName::new("public", "s"), data_type: "integer".into(), numbers: ["1".into(), "1".into(), "1".into(), "100".into(), "1".into()], cycle: true, unlogged: false, owned_by: Some((parent.name.clone(), "d".into())) }],
+            sequences: vec![SequenceRow { name: QName::new("public", "s"), data_type: "integer".into(), numbers: ["1".into(), "1".into(), "1".into(), "100".into(), "1".into()], cycle: true, unlogged: false, owner: "postgres".into(), owned_by: Some((parent.name.clone(), "d".into())) }],
             relations: vec![parent, child, view],
             ..Default::default()
         };

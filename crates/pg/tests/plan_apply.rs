@@ -1047,6 +1047,58 @@ fn comments_of_views_functions_and_types_apply() {
     }
 }
 
+/// The role that owns a sequence is read, compared where the Project states one and applied.
+#[test]
+fn the_role_that_owns_a_sequence_is_read_and_applied() {
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", "CREATE ROLE keeper; CREATE ROLE other;").unwrap();
+        let role = |db: &str| pg.value(db, "SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = 'public.s'::regclass");
+        let s = |options: &str, to: &str| format!("CREATE SEQUENCE public.s{options}; ALTER TABLE public.s OWNER TO {to};");
+        assert!(apply_twice(&pg, "alone", &s("", "keeper"), "", &s(" INCREMENT BY 5", "other")).is_empty());
+        assert_eq!((role("alone"), role("alone_migrate")), ("other".into(), "other".into()), "{major}");
+        assert!(left(&pg, "alone", &s(" INCREMENT BY 5", "other").replace("ALTER TABLE", "ALTER SEQUENCE")).is_empty());
+        assert_eq!(left(&pg, "alone", &s(" INCREMENT BY 5", "keeper")), ["sequence:public.s"]);
+        // The Project that does not state it.
+        assert!(left(&pg, "alone", "CREATE SEQUENCE public.s INCREMENT BY 5;").is_empty());
+        apply_all(&pg, "alone", "CREATE SEQUENCE public.s INCREMENT BY 7;");
+        assert_eq!(role("alone"), "other");
+
+        // PostgreSQL wants one owner for a table and the sequence of its column.
+        let table = |to: &str| format!("CREATE TABLE public.t (id int); ALTER TABLE public.t OWNER TO {to};");
+        let inside = |to: &str| format!("{} {}", table(to), s(" OWNED BY public.t.id", to));
+        let apart = format!("{} {} ALTER SEQUENCE public.s OWNED BY public.t.id;", table("keeper"), s("", "keeper"));
+        for (name, old, new) in [("new", String::new(), inside("keeper")), ("new_apart", String::new(), apart.clone()), ("moved", apart.clone(), inside("other"))] {
+            assert!(apply_twice(&pg, name, &old, "", &new).is_empty(), "{name}");
+            assert!(left(&pg, name, &new).is_empty(), "{name}");
+        }
+        assert_eq!((role("new"), role("new_apart"), role("moved")), ("keeper".into(), "keeper".into(), "other".into()));
+        // The Project names the sequence that a `serial` made: it stays the same one.
+        let spelled = "CREATE SEQUENCE public.t_id_seq AS integer; ALTER SEQUENCE public.t_id_seq OWNER TO keeper; CREATE TABLE public.t (id int DEFAULT nextval('public.t_id_seq') NOT NULL); ALTER TABLE public.t OWNER TO keeper; ALTER SEQUENCE public.t_id_seq OWNED BY public.t.id;";
+        assert!(apply_twice_with_data(&pg, "spelled", "CREATE TABLE public.t (id serial); ALTER TABLE public.t OWNER TO keeper;", "INSERT INTO public.t DEFAULT VALUES;", "", spelled).is_empty());
+        assert_eq!((pg.value("spelled", "SELECT nextval('public.t_id_seq')"), left(&pg, "spelled", spelled)), ("2".into(), vec![]));
+        // The whole script, also of what is read from a database.
+        for (db, schema) in [("script_inside", sch(&inside("keeper"))), ("script_apart", sch(&apart)), ("script_read", read(&pg, "new"))] {
+            pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
+            pg.psql(db, &format!("BEGIN;\n{}\nCOMMIT;", full_script(&schema).unwrap().join("\n"))).unwrap_or_else(|e| panic!("{db}: {e}"));
+            assert!(left(&pg, db, &inside("keeper")).is_empty(), "{db}");
+        }
+    }
+}
+
+/// `pg_dump` states the owner of every sequence.
+#[test]
+fn the_sequences_of_pagila_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = open_schema_core::project::Project::open(format!("{}/../../fixtures/pagila", env!("CARGO_MANIFEST_DIR"))).unwrap().schema;
+    pg.psql("postgres", "CREATE DATABASE pagila").unwrap();
+    pg.psql("pagila", &full_script(&project).unwrap().join("\n")).unwrap();
+    let ds = pg.datasource("d1", "pagila");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let different: Vec<String> = compare(&project, &read(&pg, "pagila"), None, &o).changes.into_iter().map(|c| c.id).filter(|i| i.starts_with("sequence:")).collect();
+    assert_eq!(different, Vec::<String>::new());
+}
+
 /// A function keeps its privileges, its owner and what uses it when only its body changes.
 #[test]
 fn a_function_with_another_body_keeps_its_privileges() {

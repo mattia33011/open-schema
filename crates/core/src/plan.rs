@@ -129,6 +129,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
                 *owner = target.tables.get(&c.key.name).and_then(|t| t.owner.clone());
             }
             Some(PartValue::Table(t)) if co.ds.ignore_owner => t.owner = None,
+            Some(PartValue::Opaque(v)) if co.ds.ignore_owner => v.retain(|o| o.kind != "sequence" || lang.read_role(o).is_none()),
             _ => {}
         }
         // A part renamed in the plan keeps its place: only its definition changes.

@@ -105,6 +105,18 @@ pub(crate) fn owner_apart(o: &Opaque) -> Option<(String, String)> {
     Some((parsed.deparse(pg_query::DeparseOptions::default()).ok()?, format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(q))))
 }
 
+/// The role an `OWNER TO` gives an object kept as text to.
+pub(crate) fn role_of(o: &Opaque) -> Option<String> {
+    let text = normalize_stmt(&o.sql);
+    text.strip_prefix("ALTER ")?.split_once(" OWNER TO ").map(|(_, role)| role.trim_end_matches(';').to_string())
+}
+
+/// The statements of a sequence without the one that gives it to a role, and that one.
+pub(crate) fn role_apart<'a>(stmts: &[&'a Opaque]) -> (Vec<&'a Opaque>, Option<&'a Opaque>) {
+    let (role, rest): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| role_of(o).is_some());
+    (rest, role.last().copied())
+}
+
 /// `owner`: the column an `ALTER SEQUENCE … OWNED BY` gives it to, for a `CREATE` that does not say.
 pub(crate) fn sequence(stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {
     let NodeEnum::CreateSeqStmt(s) = created(stmts)? else { return None };

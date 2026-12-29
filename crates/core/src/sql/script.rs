@@ -3,8 +3,9 @@
 use super::facts::relations;
 use super::order;
 use super::pg::quote_ident;
-use super::same::owner_apart;
+use super::same::{owner_apart, role_of};
 use super::write::{comment_statements, create_statement, not_valid_statements, fk_statement, owner_statement};
+use crate::compare::sequence_owners;
 use crate::ddl::{functions_used_by_tables, topo};
 use crate::model::*;
 use crate::project::layout::stmt_rank;
@@ -60,7 +61,15 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
     let functions = |keep: &dyn Fn(&&Opaque) -> bool| of_kind("function").filter(keep).map(|o| stmt(&o.sql)).collect::<Vec<_>>();
     // Their owners are given after the tables, whose defaults may read them.
     let mut owned = vec![];
+    // The role goes after that of the tables: a column owns a sequence only when both have the same.
+    let mut roles = vec![];
+    let of_column = sequence_owners(&super::postgres::Postgres, schema);
+    let owns = |q: &Option<QName>| q.as_ref().is_some_and(|q| of_column.contains_key(q)) || of_kind("sequence").any(|o| o.name == *q && owner_apart(o).is_some());
     for o in of_kind("sequence") {
+        if role_of(o).is_some() && owns(&o.name) {
+            roles.push(stmt(&o.sql));
+            continue;
+        }
         match owner_apart(o) {
             Some((create, owner)) => {
                 out.push(stmt(&create));
@@ -145,6 +154,7 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
         out.extend(comment_statements(t));
         out.extend(owner_statement(t));
     }
+    out.extend(roles);
     // That is the order when nothing needs another: a type may need a function, a function a view.
     order::creation(&out.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().map(|i| out[i].clone()).collect()
 }
