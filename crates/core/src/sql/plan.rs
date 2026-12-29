@@ -134,15 +134,24 @@ pub(crate) fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option
     })
 }
 
-/// Only `CREATE OR REPLACE FUNCTION` statements: they replace in place, no drop needed.
+/// The `CREATE FUNCTION` as `CREATE OR REPLACE`, which keeps the privileges, the owner and what uses the function.
+fn replacing(sql: &str) -> String {
+    let mut words = sql.split_whitespace();
+    let plain = words.next().is_some_and(|w| w.eq_ignore_ascii_case("create")) && words.next().is_some_and(|w| ["function", "procedure"].iter().any(|x| w.eq_ignore_ascii_case(x)));
+    if plain { format!("CREATE OR REPLACE{}", &sql.trim_start()["create".len()..]) } else { sql.to_string() }
+}
+
+/// Only statements that create a function: they replace it in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
-    kind == "function" && stmts.iter().all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+    kind == "function" && stmts.iter().all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
 }
 
 /// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
-/// have one and the columns made by two or more `OUT`/`TABLE` parameters (any, in a procedure).
+/// have one, how many of them have a default (there may be more), and the columns made by two or more
+/// `OUT`/`TABLE` parameters (any, in a procedure).
 struct Returned {
     inputs: Vec<String>,
+    defaults: usize,
     returns: String,
     columns: Vec<(String, String)>,
 }
@@ -162,9 +171,10 @@ pub(crate) fn signature_type(t: &TypeName) -> Option<String> {
 fn returned(o: &Opaque) -> Option<Returned> {
     let node = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
     let NodeEnum::CreateFunctionStmt(f) = node else { return None };
-    let (mut inputs, mut columns) = (vec![], vec![]);
+    let (mut inputs, mut columns, mut defaults) = (vec![], vec![], 0);
     for p in &f.parameters {
         let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return None };
+        defaults += usize::from(p.defexpr.is_some());
         let mode = FunctionParameterMode::try_from(p.mode).ok()?;
         if !matches!(mode, FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamTable) {
             inputs.push(p.name.clone());
@@ -184,15 +194,15 @@ fn returned(o: &Opaque) -> Option<Returned> {
     if columns.len() < 2 && !f.is_procedure {
         columns.clear(); // the name of a single `OUT` parameter can change
     }
-    Some(Returned { inputs, returns, columns })
+    Some(Returned { inputs, defaults, returns, columns })
 }
 
-/// Whether Postgres accepts `new` in place of `old`; the two lists have the same parameter types.
-fn keeps_signature(old: &[&Opaque], new: &[&Opaque]) -> bool {
-    old.iter().zip(new).all(|(a, b)| match (returned(a), returned(b)) {
-        (Some(a), Some(b)) => a.returns == b.returns && a.columns == b.columns && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.is_empty() || x == y),
+/// Whether Postgres accepts `new` in place of `old`, which has the same parameter types.
+fn keeps_signature(old: &Opaque, new: &Opaque) -> bool {
+    match (returned(old), returned(new)) {
+        (Some(a), Some(b)) => a.returns == b.returns && a.columns == b.columns && a.defaults <= b.defaults && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.is_empty() || x == y),
         _ => true,
-    })
+    }
 }
 
 /// Whether the text of an expression or a statement calls the function `q`.
@@ -214,13 +224,13 @@ fn called_by_tables(s: &Schema, q: &QName) -> bool {
     })
 }
 
-/// The functions that change and have to be dropped and created again: `CREATE OR REPLACE` is not
-/// how they are written, or it cannot make the change.
+/// The functions that change and have to be dropped and created again: `CREATE OR REPLACE` cannot make the change.
 fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
     let remade = |(kind, q): &(String, QName), old: &[&Opaque]| {
         let Some(new) = to.get(&(kind.clone(), q.clone())).filter(|new| kind == "function" && norm_set(old) != norm_set(new)) else { return false };
-        // Same signature: the replacement happens in place (another one would add an overload).
-        !(replaces_in_place(kind, new) && drop_object(kind, q, old) == drop_object(kind, q, new) && keeps_signature(old, new))
+        // Each finds one with its parameters, that replaces it in place; the others are new.
+        let same = |a: &Opaque, b: &Opaque| drop_object(kind, q, &[a]) == drop_object(kind, q, &[b]) && keeps_signature(a, b);
+        !(replaces_in_place(kind, new) && old.iter().all(|a| new.iter().any(|b| same(a, b))))
     };
     from.iter().filter(|(kq, old)| remade(kq, old)).map(|((_, q), _)| q.clone()).collect()
 }
@@ -1569,7 +1579,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             continue;
         }
         let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
-        into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
+        let replaced = kind == "function" && ga.contains_key(&(kind.clone(), q.clone())) && !dropped.contains(&(kind.clone(), q.clone()));
+        into.extend(v.into_iter().map(|o| st(if replaced { replacing(&o.sql) } else { o.sql.clone() }, &k)));
     }
 
     for o in to.opaque.iter().filter(|o| o.name.is_none()) {
