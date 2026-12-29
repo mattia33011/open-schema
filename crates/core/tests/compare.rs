@@ -1529,6 +1529,33 @@ fn an_attached_partition_follows_the_project() {
     assert_eq!(follow(parent, Some(&base(&project, &project, &o))).tables.len(), 1);
 }
 
+/// Constants are the same when their value is, whatever the server.
+#[test]
+fn constants_compare_by_their_value() {
+    let d = ds("");
+    let o = opts(&d);
+    let table = |t: &str, v: &str| format!("CREATE TABLE s.t (a {t} DEFAULT {v}, CHECK (a <> {v}));");
+    for (t, a, b) in [
+        ("interval", "'30 min'", "'00:30:00'::interval"),
+        ("time", "'9:00'", "'09:00:00'::time without time zone"),
+        ("timestamptz", "'2020-01-05 10:00:00+01'", "'2020-01-05 14:30:00+05:30'::timestamp with time zone"),
+        ("numeric", "1e3", "'1000'::numeric"),
+        ("numeric", "'1e3'", "'1000'::numeric"),
+        ("float8", "1.5e-3", "0.0015"),
+        ("integer", "1e3", "'1000'::numeric"),
+    ] {
+        assert!(run(&table(t, a), &table(t, b), None, &o).changes.is_empty(), "{t} {a} {b}");
+    }
+    for (t, a, b) in [("interval", "'30 min'", "'00:31:00'::interval"), ("date", "'now'", "'2020-01-01'::date"), ("timestamptz", "'2020-01-05 10:00:00'", "'2020-01-05 10:00:00+00'::timestamptz"), ("text", "'1e3'", "'1000'"), ("text", "'1 week'", "'7 days'"), ("numeric", "1e3", "'1000.0'::numeric")] {
+        assert!(!run(&table(t, a), &table(t, b), None, &o).changes.is_empty(), "{t} {a} {b}");
+    }
+    // In a view 1000 is an integer, and 1e3 is not.
+    let view = |v: &str| format!("CREATE VIEW s.v AS SELECT {v} AS a;");
+    for (a, b, same) in [("1e3", "'1000'::numeric", true), ("interval '1 week'", "'7 days'::interval", true), ("1e3", "1000", false), ("'1 week'::text", "'7 days'::text", false)] {
+        assert_eq!(run(&view(a), &view(b), None, &o).changes.is_empty(), same, "{a} {b}");
+    }
+}
+
 #[test]
 fn a_schema_in_use_is_not_a_removed_one() {
     let d = ds("");
