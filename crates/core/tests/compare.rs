@@ -1506,7 +1506,7 @@ fn an_attached_partition_follows_the_project() {
     let o = opts(&d);
     let text = "CREATE TABLE s.p (a int PRIMARY KEY, b int) PARTITION BY RANGE (a);\nCREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2);";
     let full = "CREATE TABLE s.p1 (a int GENERATED ALWAYS AS IDENTITY, b int REFERENCES s.r (a), CONSTRAINT p1_pkey PRIMARY KEY (a));\nCREATE INDEX x ON s.p1 (b);";
-    let attached = Some(Attached { statement: "ALTER TABLE ONLY s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2)".into(), from_parent: vec!["p1_pkey".into(), "p1_b_fkey".into(), "x".into()], instants: false });
+    let attached = Some(Attached { statement: "ALTER TABLE ONLY s.p ATTACH PARTITION s.p1 FOR VALUES FROM (1) TO (2)".into(), from_parent: vec!["p1_pkey".into(), "p1_b_fkey".into(), "x".into()], instants: false, text: vec![] });
     let plain = [PlainTable { table: sch(full).tables.into_values().next().unwrap(), options: vec![], attached }];
     let follow = |p: &str, base: Option<&Baseline>| {
         let mut db = sch(text);
