@@ -378,6 +378,11 @@ impl Project {
     }
 }
 
+/// `text` without the byte order mark some editors put at the start of a file.
+pub(crate) fn without_mark(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// The text of a file whose lines all end the Windows way, as Git checks it out there, with the line
 /// ends it was committed with. In any other file a `\r` is part of a value, written by [`Project::save`].
 fn unix_lines(text: &str) -> Cow<'_, str> {

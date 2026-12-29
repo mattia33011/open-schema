@@ -424,3 +424,36 @@ fn a_file_with_windows_line_ends_is_read_as_committed() {
     let read = Project::open(root).unwrap().schema;
     assert_eq!((read.tables, read.opaque), (committed.tables, committed.opaque));
 }
+
+/// Some Windows editors put a byte order mark at the start of a file.
+#[test]
+fn a_byte_order_mark_is_not_part_of_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let put = |path: &str, text: &str| fs::write(dir.path().join(path), format!("\u{feff}{text}")).unwrap();
+    let get = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
+    for d in ["schema/public", "diagrams"] {
+        fs::create_dir_all(dir.path().join(d)).unwrap();
+    }
+    put("open-schema.yaml", "name: shop\n");
+    put("diagrams/main.yaml", "diagram: Main\nentities:\n- {ref: public.a, x: 0, y: 0}\n");
+    put("schema/public/a.sql", "-- @note first\nCREATE TABLE public.a (id int);\nCREATE VIEW public.v AS SELECT '\u{feff}' AS x;\n");
+    put("schema/public/empty.sql", "");
+    let mut p = Project::open(dir.path()).unwrap();
+    assert!(p.issues.is_empty(), "{:?}", p.issues);
+    let q = QName::new("public", "a");
+    assert_eq!((p.config.name.as_str(), p.schema.tables[&q].annotations.len(), p.diagrams["diagrams/main.yaml"].entities.len()), ("shop", 1, 1));
+    assert!(p.changed_on_disk().is_empty());
+
+    // The files that are written lose the mark, one that does not change keeps it.
+    p.save().unwrap();
+    assert!(get("schema/public/a.sql").starts_with("-- @note first\nCREATE TABLE") && get("diagrams/main.yaml").starts_with("diagram"));
+    assert_eq!(get("open-schema.yaml"), "\u{feff}name: shop\n");
+    let mut again = Project::open(dir.path()).unwrap();
+    assert_eq!((&again.schema.tables, &again.diagrams), (&p.schema.tables, &p.diagrams));
+    assert!(again.schema.opaque[0].sql.contains("'\u{feff}'"), "in a value it stays");
+    assert!(again.save().unwrap().written.is_empty());
+    again.config.name = "other".into();
+    again.save().unwrap();
+    assert_eq!(get("open-schema.yaml").matches('\u{feff}').count(), 0);
+    assert!(Project::open(dir.path()).unwrap().issues.is_empty());
+}
