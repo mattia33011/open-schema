@@ -1649,3 +1649,40 @@ fn renames_in_a_schema_with_a_dot() {
     let steps = plan(&p, &d, &cmp, &all, &PlanOptions::default(), &o, None).unwrap().steps;
     assert_eq!(steps_sql(&steps), ["ALTER TABLE \"a.b\".t RENAME TO u;", "ALTER TABLE \"a.b\".u RENAME COLUMN d TO e;"]);
 }
+
+#[test]
+fn objects_that_need_each_other_are_closed_at_the_end() {
+    let body = |f: &str, returns: &str, what: &str| format!("CREATE FUNCTION public.{f}() RETURNS {returns} LANGUAGE sql BEGIN ATOMIC SELECT {what} FROM public.x; END;");
+    let f = body("f", "bigint", "max(c)");
+    let g = body("g", "boolean", "max(c) > 0");
+    let to = format!("{f} {g} CREATE TABLE public.x (a int DEFAULT public.f(), c int DEFAULT 1, CONSTRAINT k CHECK (public.g()));");
+    let end = ["ALTER TABLE public.x ALTER COLUMN a SET DEFAULT public.f();", "ALTER TABLE public.x ADD CONSTRAINT k CHECK (public.g());"];
+    let (v, script) = (mig("", &to), open_schema_core::ddl::full_script(&sch(&to)).unwrap());
+    assert_eq!(v[0], "CREATE TABLE public.x (a int, c int DEFAULT 1);");
+    assert_eq!(v[3..], end);
+    assert_eq!(script[1..], v);
+    // Columns added to a table that is there: the one that the function reads goes first.
+    let v = mig("CREATE TABLE public.x (z int);", &format!("{f} CREATE TABLE public.x (z int, a int DEFAULT public.f(), c int);"));
+    assert_eq!([&v[0], &v[2]], ["ALTER TABLE public.x ADD COLUMN c integer;", "ALTER TABLE public.x ADD COLUMN a integer DEFAULT public.f();"]);
+
+    // Tables kept as text, with every way to write the key.
+    let two = |key: &str| format!("CREATE UNLOGGED TABLE public.a (a int PRIMARY KEY, b int {key}); CREATE UNLOGGED TABLE public.b (b int PRIMARY KEY, a int REFERENCES public.a (a));");
+    for (key, add) in [
+        ("NOT NULL REFERENCES public.b (b) DEFERRABLE INITIALLY DEFERRED DEFAULT 3", "ADD FOREIGN KEY (b) REFERENCES public.b (b) DEFERRABLE INITIALLY DEFERRED;"),
+        (", CONSTRAINT \"K\" FOREIGN KEY (b) REFERENCES public.b ON DELETE CASCADE", "ADD CONSTRAINT \"K\" FOREIGN KEY (b) REFERENCES public.b ON DELETE CASCADE;"),
+    ] {
+        for v in [mig("", &two(key)), open_schema_core::ddl::full_script(&sch(&two(key))).unwrap()[1..].to_vec()] {
+            assert!(v.len() == 3 && !v[0].contains("public.b") && v[2] == format!("ALTER TABLE public.a {add}"), "{v:#?}");
+            assert_eq!(key.contains("DEFAULT 3"), v[0].contains("NOT NULL DEFAULT 3"), "{v:#?}");
+        }
+    }
+    // A key to itself closes no circle.
+    let own = "CREATE UNLOGGED TABLE public.a (a int PRIMARY KEY, b int REFERENCES public.a (a));";
+    assert_eq!(mig("", own), [own]);
+}
+
+#[test]
+fn an_index_that_calls_a_function_on_the_rows_goes_before_both() {
+    let from = "CREATE TABLE public.a (i int, CONSTRAINT k CHECK (public.f(a.*) > 0), CONSTRAINT l CHECK (i > 0)); CREATE FUNCTION public.f(q public.a) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE INDEX i ON public.a (public.f(a.*)); CREATE INDEX j ON public.a (i);";
+    assert_eq!(mig(from, ""), ["DROP INDEX public.i;", "ALTER TABLE public.a DROP CONSTRAINT k;", "DROP FUNCTION public.f(public.a);", "DROP TABLE public.a;"]);
+}

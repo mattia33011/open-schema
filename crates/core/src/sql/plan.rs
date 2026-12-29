@@ -817,6 +817,16 @@ fn text_keys<'a>(s: &'a Schema, q: &QName, columns: &[String], pk: bool) -> Vec<
     parts.filter_map(|o| super::order::foreign_key(&o.sql).filter(|(_, _, other)| other == q).map(|(table, name, _)| (o, table, name))).filter(|(o, ..)| points(o)).collect()
 }
 
+/// The table without the indexes and the checks that call a function on its rows: the function needs the table.
+fn without_row_calls(s: &Schema, t: &Table) -> Table {
+    let takes = |o: &&Opaque| o.kind == "function" && o.sql.contains(&t.name.name) && super::order::names_type(&o.sql, &t.name);
+    let functions: Vec<&QName> = if t.indexes.is_empty() && t.constraints.is_empty() { vec![] } else { s.opaque.iter().filter(takes).filter_map(|o| o.name.as_ref()).collect() };
+    let mut t = t.clone();
+    t.indexes.retain(|i| !functions.iter().any(|f| calls(&i.definition, f)));
+    t.constraints.retain(|c| !matches!(&c.kind, ConstraintKind::Check { expr } if functions.iter().any(|f| calls(&format!("SELECT {expr}"), f))));
+    t
+}
+
 /// Whether the table is in the model in `from` and only text in `to`.
 fn becomes_text(from: &Schema, to: &Schema, q: &QName) -> bool {
     from.tables.contains_key(q) && !to.tables.contains_key(q) && to.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q))
@@ -1416,6 +1426,18 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let index = cur.tables[q].indexes.iter().any(|i| i.name == name.name);
             ph.drop_parts.push(st(if index { format!("DROP INDEX {}", quote_qname(&name)) } else { format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&name.name)) }, &k));
         }
+        // So do those that call a function that goes and takes the rows of the table: it needs the table.
+        let (t, plain) = (&cur.tables[q], without_row_calls(&cur, &cur.tables[q]));
+        for i in t.indexes.iter().filter(|i| !plain.indexes.contains(i)) {
+            let name = QName::new(&q.schema, &i.name);
+            // One whose name is taken is already dropped above.
+            if early || !taken.contains(&name) || aside.contains_key(&name) {
+                ph.drop_parts.push(st(format!("DROP INDEX {}", quote_qname(&now(&name))), &k));
+            }
+        }
+        for c in t.constraints.iter().filter(|c| !plain.constraints.contains(c)) {
+            ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k));
+        }
         let into = if early { &mut early_tables } else { &mut ph.drop_tables };
         into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {}", quote_qname(q)), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
@@ -1603,7 +1625,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
     // The texts of what goes last, by its item, for the order among them.
-    let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (key(&t.name, Part::Table).id(), std::iter::once(create_statement(t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
+    let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (without_row_calls(&cur, t), key(&t.name, Part::Table).id())).map(|(t, id)| (id, std::iter::once(create_statement(&t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
     for i in order {
         let ((kind, q), d) = drops[i].clone();
         let k = key(&q, Part::Object { object: kind.clone() });
@@ -1676,6 +1698,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;
     // What is made or changed goes after what it names: a function after the view that its body reads.
     let mut made: Vec<Step> = [early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects].into_iter().flatten().collect();
+    let apart = super::order::without_circles(&made.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>());
+    made = made.into_iter().enumerate().flat_map(|(i, s)| match apart.get(&i) {
+        Some(parts) => parts.iter().map(|sql| Step { sql: sql.clone(), ..s.clone() }).collect(),
+        None => vec![s],
+    }).collect();
     let order = super::order::creation(&made.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>());
     made = order.into_iter().map(|i| made[i].clone()).collect();
     // What goes away goes before what it names.
