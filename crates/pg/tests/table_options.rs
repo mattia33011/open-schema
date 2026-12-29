@@ -757,6 +757,29 @@ fn an_attached_partition_is_a_table_of_the_project() {
     }
 }
 
+/// So is one that is text by itself too: with partitions of its own, or unlogged (#285).
+#[test]
+fn an_attached_partition_kept_as_text_is_the_one_of_the_project() {
+    let project = "CREATE TABLE public.p (a int NOT NULL, b int, PRIMARY KEY (a, b)) PARTITION BY RANGE (a);
+        CREATE TABLE public.p2 (b int NOT NULL, a int DEFAULT 3 NOT NULL, CONSTRAINT k CHECK (b > 0)) PARTITION BY RANGE (b); CREATE UNLOGGED TABLE public.p3 (a int NOT NULL, b int NOT NULL);
+        CREATE TABLE public.p20 (b int NOT NULL, a int NOT NULL, CONSTRAINT k CHECK (b > 0)); ALTER TABLE ONLY public.p2 ADD CONSTRAINT p2_pkey PRIMARY KEY (a, b);
+        ALTER TABLE ONLY public.p2 ATTACH PARTITION public.p20 DEFAULT; ALTER TABLE ONLY public.p ATTACH PARTITION public.p2 DEFAULT; ALTER TABLE ONLY public.p ATTACH PARTITION public.p3 FOR VALUES FROM (1) TO (2);";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let db = read(&pg, "one", project);
+        let follow = |p: &Schema| db.clone().following(p, None).0;
+        let ids = |sql: &str| changes(&pg, &sch(sql), &follow(&sch(sql))).into_iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(project), Vec::<String>::new(), "{major}");
+        // The key that `ATTACH` makes when the Project does not have it.
+        let without = project.replace("ALTER TABLE ONLY public.p2 ADD CONSTRAINT p2_pkey PRIMARY KEY (a, b);", "");
+        assert_eq!(ids(&without), Vec::<String>::new(), "{major}");
+        for (old, new) in [("DEFAULT 3", "DEFAULT 4"), ("3 NOT NULL, CONSTRAINT k CHECK (b > 0)", "3 NOT NULL, CONSTRAINT k CHECK (b > 1)"), ("PARTITION BY RANGE (b)", "PARTITION BY LIST (b)"), ("ATTACH PARTITION public.p2 DEFAULT", "ATTACH PARTITION public.p2 FOR VALUES FROM (5) TO (6)")] {
+            assert_eq!(ids(&project.replace(old, new)), ["table-text:public.p2"], "{major} {new}");
+        }
+        assert_eq!(changes(&pg, &db.schema, &follow(&db.schema)), []);
+    }
+}
+
 /// The fixture has its partitions attached, as `pg_dump` writes them.
 #[test]
 fn the_partitions_of_pagila_are_not_differences() {
