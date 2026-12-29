@@ -521,7 +521,10 @@ impl Server {
         let s = self.open()?;
         let schema = &s.project.schema;
         let sql = match p.tables {
-            None => open_schema_core::ddl::full_script(schema)?.join("\n\n") + "\n",
+            None => {
+                s.project.check_sql_files()?;
+                open_schema_core::ddl::full_script(schema)?.join("\n\n") + "\n"
+            }
             Some(names) => {
                 let tables = names.iter().map(|n| schema.tables.get(&qname(n)).ok_or_else(|| open_schema_core::tr!("Tabella {} inesistente", "Table {} does not exist", qname(n)))).collect::<Result<Vec<_>, _>>()?;
                 self.reading(tables.iter().map(|t| &t.name));

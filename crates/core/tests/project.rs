@@ -103,6 +103,7 @@ fn invalid_files_are_reported_and_never_touched() {
     write(root, "schema/other.sql", "create table public.a (x int);");
     let mut p = Project::open(root).unwrap();
     assert!(p.issues.iter().any(|i| i.code == "invalid-file" && i.file.as_deref() == Some("schema/public/a.sql")));
+    assert_eq!(p.check_sql_files().unwrap_err(), "Invalid SQL files, to correct first: schema/public/a.sql");
     let r = p.save().unwrap();
     assert!(!r.written.contains(&"schema/public/a.sql".to_string()) && !r.deleted.contains(&"schema/other.sql".to_string()), "{r:?}");
     assert_eq!(read(root, "schema/public/a.sql"), broken);

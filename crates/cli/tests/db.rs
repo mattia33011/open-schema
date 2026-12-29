@@ -221,3 +221,24 @@ fn the_password_never_reaches_the_output() {
     assert!(!all.contains(PASSWORD) && !all.contains("wr0ng-pw-abc"), "{all}");
     assert_ne!(tables(&pg, "prod"), "0");
 }
+
+/// A file that cannot be read hides its objects: without this check they look removed from the Project.
+#[test]
+fn a_file_that_cannot_be_read_stops_everything_that_compares() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let cli = Cli::new(&s);
+    assert_eq!(cli.run(&["apply", "--env", "dev"]).code, 0);
+    let before = tables(&pg, "dev");
+    let file = s.root().join("schema/store/product.sql");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> other\n")).unwrap();
+    for args in [&["diff", "--env", "dev"][..], &["plan", "--env", "dev"], &["apply", "--env", "dev", "--allow-destructive"], &["sync", "--env", "dev"], &["ddl"]] {
+        let r = cli.run(args);
+        assert_eq!((r.code, r.out.as_str()), (3, ""), "{args:?}: {}", r.err);
+        assert!(r.err.contains("schema/store/product.sql"), "{args:?}: {}", r.err);
+    }
+    assert_eq!(tables(&pg, "dev"), before);
+    std::fs::write(&file, text).unwrap();
+    assert_eq!(cli.run(&["diff", "--env", "dev"]).code, 0);
+}

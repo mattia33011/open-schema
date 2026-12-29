@@ -396,3 +396,17 @@ async fn what_compares_a_column_follows_its_new_type() {
     }
     assert_eq!(pg.value("dev", "SELECT n FROM public.v_kind"), "7");
 }
+
+/// A file that cannot be read hides its tables: neither a compare nor a plan may take them as removed.
+#[tokio::test]
+async fn an_unreadable_file_stops_the_compare_and_the_plan() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    let (mut conn, c) = compare(&s, "dev").await;
+    std::fs::write(s.root().join("schema/store/product.sql"), "<<<<<<< HEAD").unwrap();
+    let e = compare_with(&s, "dev", &|_| None, None).await.err().unwrap();
+    assert!(e.contains("schema/store/product.sql"), "{e}");
+    let e = build_plan(&mut conn, &Project::open(s.root()).unwrap(), &c, &[], &PlanOptions::default()).await.unwrap_err();
+    assert!(e.contains("schema/store/product.sql"), "{e}");
+}
