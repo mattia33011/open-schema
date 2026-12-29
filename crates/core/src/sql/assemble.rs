@@ -24,6 +24,10 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                     issues.push(err(&file, stmt.line, "duplicate-name", crate::tr!("Tabella {} definita più volte", "Table {} defined more than once", t.name)));
                     schema.opaque.push(Opaque { kind: "table".into(), name: Some(t.name), sql: stmt.sql, annotations: stmt.annotations, source: Some(file.clone()) });
                 }
+                Item::Several { items, .. } => {
+                    let mut annotations = stmt.annotations;
+                    rest.extend(items.into_iter().map(|(item, sql)| (file.clone(), Stmt { item, sql, annotations: std::mem::take(&mut annotations), line: stmt.line })));
+                }
                 item => rest.push((file.clone(), Stmt { item, ..stmt })),
             }
         }
@@ -44,8 +48,8 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         .filter(|o| o.kind != "grant")
         .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
         .chain(rest.iter().filter_map(|(_, s)| match &s.item {
-            // A GRANT names its object but is not one.
-            Item::Opaque { kind, name: Some(n) } if kind != "grant" => Some((n.clone(), kind.clone())),
+            // A GRANT names its object but is not one, and so does a part of a table.
+            Item::Opaque { kind, name: Some(n) } if kind != "grant" && kind != "table-part" => Some((n.clone(), kind.clone())),
             _ => None,
         }))
         .collect();
@@ -62,10 +66,16 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             | Item::ColumnComment { table, .. }
             | Item::Owner { table, .. }
             | Item::Column { table, .. } => Some(table.clone()),
-            Item::Opaque { .. } | Item::Table(_) => None,
+            Item::Opaque { .. } | Item::Table(_) | Item::Several { .. } => None,
         };
         let table = target.as_ref().and_then(|q| schema.tables.get_mut(q));
         let attached = match (item, table) {
+            (Item::Constraint { mut constraint, implicit: Some(i), .. }, Some(t)) => {
+                constraint.name = free_name(t, &i);
+                constraint.annotations = annotations.clone();
+                t.constraints.push(constraint);
+                true
+            }
             (Item::Constraint { constraint, .. }, Some(t)) if index_name_clash(t, &constraint) => {
                 issues.push(err(&file, line, "duplicate-name", crate::tr!("Nome {} già usato in {}", "Name {} already used in {}", constraint.name, t.name)));
                 false
@@ -75,7 +85,10 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 t.constraints.push(constraint);
                 true
             }
-            (Item::ForeignKey { mut fk, .. }, Some(t)) => {
+            (Item::ForeignKey { mut fk, implicit, .. }, Some(t)) => {
+                if let Some(i) = implicit {
+                    fk.name = free_name(t, &i);
+                }
                 fk.annotations = annotations.clone();
                 t.foreign_keys.push(fk);
                 true
@@ -120,6 +133,12 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 true
             }
             (Item::Opaque { kind, name }, _) => {
+                // A part has the kind of what it is a part of, if that is kept as text.
+                let (kind, name) = match name.as_ref().filter(|_| kind == "table-part").map(|n| opaque_kinds.get(n).map(String::as_str)) {
+                    Some(Some("table")) | None => (kind, name),
+                    Some(Some("view")) => ("view".into(), name),
+                    Some(_) => ("other".into(), None),
+                };
                 schema.opaque.push(Opaque { kind, name, sql: sql.clone(), annotations: annotations.clone(), source: Some(file.clone()) });
                 true
             }
@@ -141,6 +160,13 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
 /// live apart from those of the indexes: Postgres lets them be equal.
 fn has_index(c: &Constraint) -> bool {
     matches!(c.kind, ConstraintKind::PrimaryKey { .. } | ConstraintKind::Unique { .. })
+}
+
+/// The name PostgreSQL gives to a constraint of `t` without one.
+fn free_name(t: &Table, i: &super::read::Implicit) -> String {
+    let taken = |n: &str| t.constraints.iter().any(|c| c.name == n) || t.foreign_keys.iter().any(|f| f.name == n) || t.indexes.iter().any(|x| x.name == n);
+    let labels = std::iter::once(i.label.to_string()).chain((1..).map(|n| format!("{}{n}", i.label)));
+    labels.map(|l| super::read::object_name(&t.name.name, &i.columns, &l)).find(|n| !taken(n)).unwrap_or_default()
 }
 
 fn index_name_clash(t: &Table, c: &Constraint) -> bool {
@@ -171,6 +197,7 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
         },
         ColumnChange::SetDefault(name, expr) => col(t, &name).map(|i| t.columns[i].default = expr).is_some(),
         ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| t.columns[i].not_null = nn).is_some(),
+        ColumnChange::SetIdentity(name, i) => col(t, &name).map(|n| t.columns[n].identity = Some(i)).is_some(),
         ColumnChange::SetType(name, ty) => col(t, &name).map(|i| t.columns[i].data_type = ty).is_some(),
     }
 }

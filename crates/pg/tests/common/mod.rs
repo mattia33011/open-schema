@@ -80,7 +80,7 @@ impl Pg {
 
 impl Drop for Pg {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.id]).output();
+        let _ = Command::new("docker").args(["rm", "-f", "-v", &self.id]).output();
     }
 }
 

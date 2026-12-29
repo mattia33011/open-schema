@@ -1296,6 +1296,10 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         ("CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (START 5 MINVALUE 1)) WITH (fillfactor='50', user_catalog_table);", "CREATE TABLE s.t (a integer GENERATED ALWAYS AS IDENTITY (START WITH 5) NOT NULL) WITH (user_catalog_table=true, fillfactor=50);"),
         ("CREATE TABLE s.p (a int PRIMARY KEY);\nCREATE UNLOGGED TABLE s.t (a int REFERENCES s.p);", "CREATE TABLE s.p (a int PRIMARY KEY);\nCREATE UNLOGGED TABLE s.t (a int);\nALTER TABLE s.t ADD CONSTRAINT t_a_fkey FOREIGN KEY (a) REFERENCES s.p (a);"),
         ("CREATE TABLE s.t OF s.ty (a WITH OPTIONS DEFAULT 1);", "CREATE TABLE s.t OF s.ty (a WITH OPTIONS DEFAULT 1);"),
+        // What an `ALTER TABLE` says apart.
+        ("CREATE UNLOGGED TABLE s.t (a int, b int);\nALTER TABLE s.t ADD PRIMARY KEY (a), ADD CHECK (b > 0);\nALTER TABLE s.t ADD UNIQUE (b);", "CREATE UNLOGGED TABLE s.t (a int NOT NULL, b int, CONSTRAINT t_b_check CHECK ((b > 0)), CONSTRAINT t_b_key UNIQUE (b), CONSTRAINT t_pkey PRIMARY KEY (a));"),
+        ("CREATE UNLOGGED TABLE s.t (a int, b text) WITH (fillfactor=40);\nALTER TABLE s.t SET (fillfactor=50);\nALTER TABLE s.t ALTER b SET STORAGE EXTERNAL;\nALTER TABLE s.t ALTER b SET COMPRESSION lz4;\nALTER TABLE s.t SET TABLESPACE x;\nALTER TABLE s.t SET ACCESS METHOD y;\nALTER TABLE s.t INHERIT s.p;\nALTER TABLE s.t ALTER a ADD GENERATED ALWAYS AS IDENTITY (START 5);\nALTER TABLE s.t SET LOGGED;", "CREATE TABLE s.t (a int GENERATED ALWAYS AS IDENTITY (START 5) NOT NULL, b text STORAGE external COMPRESSION lz4) INHERITS (s.p) USING y WITH (fillfactor='50') TABLESPACE x;"),
+        ("CREATE TABLE s.t (a int) INHERITS (s.p);\nALTER TABLE s.t SET UNLOGGED;", "CREATE UNLOGGED TABLE s.t (a int) INHERITS (s.p);"),
     ] {
         assert!(same(project, db), "{project}");
         assert!(same(db, project), "{project}");
@@ -1323,6 +1327,9 @@ fn tables_kept_as_text_compare_by_what_they_are() {
         "CREATE TABLE s.t PARTITION OF s.p FOR VALUES IN (2);",
         "CREATE TABLE s.t PARTITION OF s.p DEFAULT;",
         "CREATE TABLE s.t OF s.ty;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b SET STORAGE EXTERNAL;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b SET COMPRESSION lz4;",
+        "CREATE TABLE s.t OF s.ty;\nALTER TABLE s.t ALTER b ADD GENERATED ALWAYS AS IDENTITY;",
         "CREATE TABLE s.t OF s.ty (a WITH OPTIONS NOT NULL);",
         "CREATE TABLE s.t (a int, b text STORAGE EXTERNAL);",
         "CREATE TABLE s.t (a int, b text STORAGE MAIN);",

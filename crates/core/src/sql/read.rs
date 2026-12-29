@@ -28,21 +28,32 @@ pub enum ColumnChange {
     SetDefault(String, Option<String>),
     SetNotNull(String, bool),
     SetType(String, String),
+    SetIdentity(String, Identity),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Table(Table),
-    Constraint { table: QName, constraint: Constraint },
-    ForeignKey { table: QName, fk: ForeignKey },
-    /// `implicit`: the source gave no name, so a clash may be resolved with a suffix.
+    /// `implicit`: the source gave no name, so a clash may be resolved with a suffix; what the name is made of.
+    Constraint { table: QName, constraint: Constraint, implicit: Option<Implicit> },
+    ForeignKey { table: QName, fk: ForeignKey, implicit: Option<Implicit> },
+    /// `implicit`: as above.
     Index { table: QName, index: Index, implicit: bool },
     TableComment { table: QName, comment: Option<String> },
     ColumnComment { table: QName, column: String, comment: Option<String> },
     Owner { table: QName, owner: String },
     /// `ALTER TABLE … ALTER/ADD/DROP COLUMN`, folded into the table definition.
     Column { table: QName, change: ColumnChange },
+    /// `ALTER TABLE` with more than one command: each on its own, with its text.
+    Several { table: QName, items: Vec<(Item, String)> },
     Opaque { kind: String, name: Option<QName> },
+}
+
+/// The parts of a name PostgreSQL gives: `table_columns_label`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Implicit {
+    pub columns: String,
+    pub label: &'static str,
 }
 
 /// Parses a whole file. `Err` means the file is not valid SQL (`invalid-file`).
@@ -114,6 +125,13 @@ pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
                     item
                 }
                 Err(reason) => {
+                    let several = several(n);
+                    if let Some((item, reasons)) = several {
+                        issues.extend(reasons.into_iter().map(|reason| issue(Severity::Info, "opaque-statement", crate::tr!("Istruzione conservata come testo: {reason}", "Statement kept as text: {reason}"), line)));
+                        annotations.extend(inner[i].iter().map(|(_, a)| a.clone()));
+                        out.push(Stmt { item, sql, annotations, line });
+                        continue;
+                    }
                     // Views, functions, types… are opaque by design; only report what the model could
                     // have covered but did not.
                     let modelable = matches!(n, NodeEnum::CreateStmt(_) | NodeEnum::AlterTableStmt(_) | NodeEnum::IndexStmt(_) | NodeEnum::CommentStmt(_));
@@ -257,6 +275,26 @@ fn classify(node: &NodeEnum, inner: &[(usize, Annotation)]) -> Result<(Item, Vec
     }
 }
 
+/// The commands of an `ALTER TABLE`, one by one, and why some stay text. `None` when all of them do.
+fn several(node: &NodeEnum) -> Option<(Item, Vec<String>)> {
+    let NodeEnum::AlterTableStmt(a) = node else { return None };
+    if a.cmds.len() < 2 || a.objtype != ObjectType::ObjectTable as i32 {
+        return None;
+    }
+    let mut reasons = vec![];
+    let mut one = |cmd: &Node| {
+        let alone = NodeEnum::AlterTableStmt(protobuf::AlterTableStmt { cmds: vec![cmd.clone()], ..a.clone() });
+        let item = classify(&alone, &[]).map(|(item, _)| item).unwrap_or_else(|reason| {
+            reasons.push(reason);
+            opaque_item(&alone)
+        });
+        Some((item, alone.deparse(DeparseOptions::default()).ok()?))
+    };
+    let items = a.cmds.iter().map(&mut one).collect::<Option<Vec<_>>>()?;
+    let table = qname(a.relation.as_ref()?);
+    (reasons.len() < items.len()).then_some((Item::Several { table, items }, reasons))
+}
+
 fn grant_target(g: &protobuf::GrantStmt) -> Option<QName> {
     let simple = g.targtype == protobuf::GrantTargetType::AclTargetObject as i32 && g.objtype == ObjectType::ObjectTable as i32;
     match g.objects.as_slice() {
@@ -289,9 +327,20 @@ fn opaque_item(node: &NodeEnum) -> Item {
             _ => ("other", None),
         },
         NodeEnum::CreateStmt(c) => ("table", c.relation.as_ref().map(qname)),
+        // Of a table kept as text; next to any other table it has no name.
+        NodeEnum::AlterTableStmt(a) if in_text_key(a) => ("table-part", a.relation.as_ref().map(qname)),
         _ => ("other", None),
     };
     Item::Opaque { kind: kind.into(), name }
+}
+
+/// Whether the key of a table kept as text has what this command says ([`super::text_table`]). The others
+/// (`ENABLE ROW LEVEL SECURITY`, `SET STATISTICS`…) are not read from a database.
+fn in_text_key(a: &protobuf::AlterTableStmt) -> bool {
+    use AlterTableType::*;
+    let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice() else { return false };
+    let known = matches!(AlterTableType::try_from(c.subtype), Ok(AtAddConstraint | AtSetRelOptions | AtSetStorage | AtSetCompression | AtSetTableSpace | AtSetAccessMethod | AtSetLogged | AtSetUnLogged | AtAddInherit | AtAddIdentity));
+    known && a.objtype == ObjectType::ObjectTable as i32
 }
 
 fn is_schema_comment(node: &NodeEnum) -> bool {
@@ -558,22 +607,26 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
             }
             Ok(Item::Column { table, change: ColumnChange::SetType(cmd.name.clone(), deparse_type(tn)?) })
         }
+        Ok(AlterTableType::AtAddIdentity) => {
+            let c = cmd.def.as_deref().and_then(constr).filter(|c| super::text_table::usual_identity(&c.options, &table, &cmd.name)).ok_or(crate::lang::pick("IDENTITY con opzioni di sequenza", "IDENTITY with sequence options"))?;
+            Ok(Item::Column { table, change: ColumnChange::SetIdentity(cmd.name.clone(), if c.generated_when == "a" { Identity::Always } else { Identity::ByDefault }) })
+        }
         Ok(AlterTableType::AtAddConstraint) => {
             let c = cmd.def.as_deref().and_then(constr).ok_or(crate::lang::pick("ADD CONSTRAINT senza vincolo", "ADD CONSTRAINT without a constraint"))?;
             let mut names = Names::default();
+            let implicit = |columns: String, label| c.conname.is_empty().then_some(Implicit { columns, label });
             if c.contype == ConstrType::ConstrForeign as i32 {
-                if c.conname.is_empty() {
-                    return unsupported(crate::lang::pick("FK senza nome in ALTER TABLE", "FK without a name in ALTER TABLE"));
-                }
-                return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, table });
-            }
-            if c.conname.is_empty() {
-                return unsupported(crate::lang::pick("vincolo senza nome in ALTER TABLE", "constraint without a name in ALTER TABLE"));
+                return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, implicit: implicit(strings(&c.fk_attrs).join("_"), "fkey"), table });
             }
             let mut tmp = Table::new(table.clone());
             table_constraint(c, &table.name, &[], &mut tmp, &mut names, vec![])?;
             let constraint = tmp.constraints.pop().ok_or(crate::lang::pick("vincolo non modellato", "constraint not modelled"))?;
-            Ok(Item::Constraint { table, constraint })
+            let implicit = match &constraint.kind {
+                ConstraintKind::PrimaryKey { .. } => implicit(String::new(), "pkey"),
+                ConstraintKind::Unique { columns, .. } => implicit(columns.join("_"), "key"),
+                ConstraintKind::Check { .. } => implicit(c.raw_expr.as_deref().and_then(only_column).unwrap_or_default(), "check"),
+            };
+            Ok(Item::Constraint { table, constraint, implicit })
         }
         _ => unsupported(crate::lang::pick("comando ALTER TABLE non modellato", "ALTER TABLE command not modelled")),
     }

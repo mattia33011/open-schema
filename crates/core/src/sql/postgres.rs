@@ -217,6 +217,10 @@ impl Language for Postgres {
         script::view_deps(sql)
     }
 
+    fn about_table(&self, sql: &str) -> Option<QName> {
+        facts::about_table(sql)
+    }
+
     fn commented_view(&self, o: &Opaque) -> Option<QName> {
         plan::commented_view(o)
     }
