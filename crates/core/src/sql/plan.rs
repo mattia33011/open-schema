@@ -881,6 +881,45 @@ pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, ve
     out
 }
 
+/// [`super::Language::follow_types`]
+pub(super) fn follow_types(from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool) {
+    let mut cur = from.clone();
+    renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).for_each(|(old, new)| rename_table_in(&mut cur, old, new));
+    renames.columns.iter().for_each(|(q, old, new)| rename_column_in(&mut cur, q, old, new));
+    let mut read = vec![];
+    for (q, t) in &mut to.tables {
+        let Some((a, p)) = cur.tables.get(q).zip(project.tables.get(q)) else { continue };
+        let names: Vec<String> = a.columns.iter().filter(|c| t.columns.iter().any(|x| x.name == c.name && !joins(&c.data_type, &x.data_type))).map(|c| c.name.clone()).collect();
+        let same = |part: Part| unchanged(&key(q, part));
+        for c in t.constraints.iter_mut().filter(|c| matches!(&c.kind, ConstraintKind::Check { expr } if names.iter().any(|n| expr_uses_column(expr, n)))) {
+            if let Some(x) = p.constraints.iter().find(|x| x.name == c.name).filter(|_| same(Part::Constraint { name: c.name.clone() })) {
+                *c = x.clone();
+            }
+        }
+        for i in t.indexes.iter_mut().filter(|i| has_expression(&i.definition) && names.iter().any(|n| index_uses_column(&i.definition, n))) {
+            if let Some(x) = p.indexes.iter().find(|x| x.name == i.name).filter(|_| same(Part::Index { name: i.name.clone() })) {
+                *i = x.clone();
+            }
+        }
+        for c in t.columns.iter_mut().filter(|c| c.generated.as_ref().is_some_and(|g| names.iter().any(|n| expr_uses_column(&g.expr, n)))) {
+            if let Some(x) = p.columns.iter().find(|x| x.name == c.name).filter(|_| same(Part::Column { name: c.name.clone() })) {
+                c.generated = x.generated.clone();
+            }
+        }
+        read.extend(names.into_iter().map(|n| Thing::Column(q.clone(), n)));
+    }
+    if read.is_empty() {
+        return;
+    }
+    let objects = groups(&cur);
+    let users: Vec<(String, QName)> = views_reading(&read, &objects).into_iter().chain(others_reading(&read, &objects)).filter(|(k, q)| unchanged(&key(q, Part::Object { object: k.clone() }))).collect();
+    // The owner and the comments stay as they are.
+    let creates = |o: &Opaque| users.iter().any(|(k, q)| *k == o.kind && o.name.as_ref() == Some(q)) && (o.kind == "trigger" || stmt_rank(&o.sql) == 0);
+    let new: Vec<Opaque> = project.opaque.iter().filter(|o| creates(o)).cloned().collect();
+    to.opaque.retain(|o| !(creates(o) && new.iter().any(|n| (&n.kind, &n.name) == (&o.kind, &o.name))));
+    to.opaque.extend(new);
+}
+
 /// The views that have to be dropped and created again around those column changes: the ones that
 /// read such a column, and the ones that read them.
 fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaque>>) -> BTreeSet<(String, QName)> {
@@ -1436,6 +1475,12 @@ fn regenerates(a: &Column, b: &Column, sets: bool) -> bool {
     }
 }
 
+/// Whether the index has more than names of columns: an expression or a condition.
+fn has_expression(definition: &str) -> bool {
+    let Some(NodeEnum::IndexStmt(i)) = pg_query::parse(definition, 0).ok().and_then(|r| r.protobuf.stmts.first()?.stmt.clone()?.node) else { return false };
+    i.where_clause.is_some() || i.index_params.iter().any(|p| matches!(&p.node, Some(NodeEnum::IndexElem(e)) if e.expr.is_some()))
+}
+
 /// Postgres drops with a column the indexes and constraints that use it, and refuses to drop it
 /// while a foreign key points at it: for a column that is created again, those that stay as they are
 /// get dropped before it and added after it.
@@ -1443,9 +1488,13 @@ fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<
     let q = &a.name;
     let qq = quote_qname(q);
     let columns = created_again(a, b, sets);
-    if columns.is_empty() {
+    // An expression keeps the type it was written for: where the new one does not compare, it is read again.
+    let retyped = a.columns.iter().filter(|c| b.columns.iter().any(|x| x.name == c.name && !joins(&c.data_type, &x.data_type))).map(|c| (c.name.clone(), c.name.clone()));
+    let compared: BTreeMap<String, String> = retyped.chain(columns.clone()).collect();
+    if compared.is_empty() {
         return;
     }
+    let first_compared = |uses: &dyn Fn(&str) -> bool| compared.iter().find(|(c, _)| uses(c)).map(|(_, by)| key(q, Part::Column { name: by.clone() }));
     let first = |uses: &dyn Fn(&str) -> bool| columns.iter().find(|(c, _)| uses(c)).map(|(_, by)| key(q, Part::Column { name: by.clone() }));
     // The column lists a foreign key can point at, among what is created again.
     let mut keys: Vec<(BTreeSet<&String>, ItemKey)> = vec![];
@@ -1459,7 +1508,8 @@ fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<
             ConstraintKind::Unique { columns, .. } => (Some(columns), None),
             ConstraintKind::Check { expr } => (None, Some(expr)),
         };
-        let Some(k) = first(&|col| cols.is_some_and(|x| x.iter().any(|y| y == col)) || expr.is_some_and(|e| expr_uses_column(e, col))) else { continue };
+        let k = first(&|col| cols.is_some_and(|x| x.iter().any(|y| y == col))).or_else(|| expr.and_then(|e| first_compared(&|col| expr_uses_column(e, col))));
+        let Some(k) = k else { continue };
         if let Some(cols) = cols {
             keys.push((cols.iter().collect(), k.clone()));
         }
@@ -1470,8 +1520,10 @@ fn create_again(ph: &mut Phases, rebuild: &mut BTreeMap<(QName, String), Option<
         }
     }
     for i in &a.indexes {
-        let Some(k) = first(&|col| index_uses_column(&i.definition, col)) else { continue };
-        if i.unique {
+        let reads = |col: &str| index_uses_column(&i.definition, col);
+        let gone = first(&reads);
+        let Some(k) = gone.clone().or_else(|| first_compared(&reads).filter(|_| has_expression(&i.definition))) else { continue };
+        if i.unique && gone.is_some() {
             keys.push((i.columns.iter().collect(), k.clone()));
         }
         if b.indexes.contains(i) {

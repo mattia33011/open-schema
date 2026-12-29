@@ -261,3 +261,16 @@ fn partitions_are_dropped_before_their_table() {
     let empty = read(&pg, "two", "").schema;
     run(&pg, "one", &one, &empty);
 }
+
+/// A check and a partial index stay as they are while their column takes another type (#189).
+#[test]
+fn expressions_follow_the_type_of_their_column() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |t: &str| format!("CREATE TYPE public.e AS ENUM ('a', 'b'); CREATE TYPE public.f AS ENUM ('a', 'b', 'c');
+        CREATE TABLE public.x (k {t} DEFAULT 'a' CHECK (k <> 'b'), n int); CREATE INDEX i ON public.x (n) WHERE k = 'a'; CREATE INDEX j ON public.x (k); INSERT INTO public.x VALUES ('a', 1);");
+    for (i, (from, to)) in [("public.e", "public.f"), ("text", "public.e"), ("public.e", "text")].into_iter().enumerate() {
+        let name = format!("one{i}");
+        let (a, b) = (read(&pg, &name, &sql(from)).schema, read(&pg, &format!("two{i}"), &sql(to)).schema);
+        run(&pg, &name, &a, &b);
+    }
+}

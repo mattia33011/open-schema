@@ -1,6 +1,7 @@
 //! The language side of a dialect: everything about its SQL that needs no database.
 
 use super::read::Stmt;
+use crate::compare::ItemKey;
 use crate::dialect::Dialect;
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
@@ -127,6 +128,9 @@ pub trait Language: Sync {
     /// The columns of `from` whose change cannot run because of something the comparison does not show,
     /// with the name of what uses them.
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
+    /// Gives `to` the words of the Project for what reads a column that takes a type the old one does not compare
+    /// with: the words of the database may name the old one. `unchanged` tells what is the same on both sides.
+    fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool);
     /// The table with the texts of its parts as compared: what the database writes in its own words when
     /// it gives them back does not count. Such a text is a key, not to be shown or run.
     fn comparable_table(&self, t: &Table) -> Table;

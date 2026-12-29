@@ -3,6 +3,7 @@
 use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
 use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
+use crate::compare::ItemKey;
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,6 +121,10 @@ impl Language for Postgres {
 
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
         plan::used_by_policies(from, to, renames, version)
+    }
+
+    fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool) {
+        plan::follow_types(from, to, project, renames, unchanged)
     }
 
     fn comparable_table(&self, t: &Table) -> Table {

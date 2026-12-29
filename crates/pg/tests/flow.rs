@@ -374,3 +374,25 @@ async fn a_serial_column_is_not_a_difference() {
     let (_, c) = compare(&s, "test").await;
     assert!(c.cmp.changes.iter().all(|x| !x.id.contains("ticket")) && c.warnings.iter().any(|w| w.contains("public.ticket_id_seq")), "{:?} {:?}", c.cmp.changes, c.warnings);
 }
+
+/// The database names the type of the column in its own words: the Project's are run (#189).
+#[tokio::test]
+async fn what_compares_a_column_follows_its_new_type() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let write = |t: &str| {
+        let types = "CREATE TYPE public.old AS ENUM ('a', 'b');\nCREATE TYPE public.new AS ENUM ('a', 'b', 'c');\n";
+        std::fs::write(s.root().join("schema/public/kinds.sql"), types).unwrap();
+        std::fs::write(s.root().join("schema/public/kind.sql"), format!("CREATE TABLE public.kind (\n  k {t} DEFAULT 'a',\n  n integer,\n  g boolean GENERATED ALWAYS AS (k = 'b') STORED,\n  CONSTRAINT not_b CHECK (k <> 'b')\n);\nCREATE INDEX kind_a ON public.kind (n) WHERE k = 'a';\n")).unwrap();
+        std::fs::write(s.root().join("schema/public/v_kind.sql"), "CREATE VIEW public.v_kind AS SELECT n FROM public.kind WHERE k = 'a';\n").unwrap();
+    };
+    write("public.old");
+    align(&s, "dev").await;
+    pg.psql("dev", "INSERT INTO public.kind (n) VALUES (7)").unwrap();
+    for t in ["public.new", "text", "public.old"] {
+        write(t);
+        align(&s, "dev").await;
+        assert_clean(&s, "dev").await;
+    }
+    assert_eq!(pg.value("dev", "SELECT n FROM public.v_kind"), "7");
+}
