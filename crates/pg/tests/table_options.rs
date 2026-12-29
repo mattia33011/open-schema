@@ -415,3 +415,23 @@ fn the_tablespace_of_an_index_is_read_and_applied() {
         assert_eq!(pg.value(name, "SELECT count(*) FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.relkind = 'i' AND t.spcname = 'My ts'"), "4");
     }
 }
+
+/// What the model does not have is not read, and that is said (#231).
+#[test]
+fn the_kinds_that_are_not_read_are_named() {
+    let Some(pg) = Pg::start(None) else { return };
+    // The extensions, the types and the tables bring objects of these kinds with them.
+    let common = "CREATE EXTENSION hstore; CREATE EXTENSION postgres_fdw; CREATE TYPE public.r AS RANGE (SUBTYPE = int4); CREATE TABLE public.x (a int CONSTRAINT k CHECK (a > 0), b int); COMMENT ON TABLE public.x IS 'c'; GRANT SELECT ON public.x TO PUBLIC;";
+    assert_eq!(read(&pg, "none", common).warnings, Vec::<String>::new());
+    let all = "CREATE SCHEMA s; CREATE INDEX i ON public.x (a); COMMENT ON INDEX public.i IS 'c'; COMMENT ON CONSTRAINT k ON public.x IS 'c'; ALTER TABLE public.x ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON public.x;
+        CREATE RULE r AS ON INSERT TO public.x DO INSTEAD NOTHING; CREATE STATISTICS public.st ON a, b FROM public.x; CREATE COLLATION s.co (LOCALE = 'C'); CREATE FUNCTION public.f(a int, b int) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+        GRANT SELECT (a) ON public.x TO PUBLIC; REVOKE EXECUTE ON FUNCTION public.f FROM PUBLIC; GRANT USAGE ON SCHEMA s TO PUBLIC; CREATE PUBLICATION pu;";
+    let r = read(&pg, "every", &format!("{common} {all}"));
+    let expected = "RULE (1), ROW LEVEL SECURITY (1), POLICY (1), STATISTICS (1), COLLATION (1), COMMENT ON INDEX (1), COMMENT ON CONSTRAINT (1), GRANT ON COLUMN (1), GRANT ON FUNCTION (1), GRANT ON SCHEMA (1), PUBLICATION (1)";
+    assert_eq!(r.warnings, [format!("In the database, neither read nor compared: {expected}")]);
+    // Only what is in the schemas that are read.
+    let ds = pg.datasource("t", "every");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let r = rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &["s".into()], false).await.unwrap() });
+    assert_eq!(r.warnings, ["In the database, neither read nor compared: COLLATION (1)"]);
+}

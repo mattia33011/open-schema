@@ -464,6 +464,52 @@ fn qn(r: &Row, i: usize) -> QName {
     QName::new(r.get::<_, String>(i), r.get::<_, String>(i + 1))
 }
 
+/// What is in the database and is not in the model: how many of each kind, in the words of SQL.
+async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result<Vec<String>, String> {
+    let ns = ns_clause(ds);
+    let of_relation = |label: &str, from: &str, relation: &str, cond: &str| {
+        format!("SELECT '{label}', count(*) FROM {from} JOIN pg_class c ON c.oid = {relation} JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {ns} AND {cond} AND {}", not_ext("pg_class", "c.oid"))
+    };
+    let of_schema = |label: &str, class: &str, schema: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x JOIN pg_namespace n ON n.oid = x.{schema} WHERE {ns} AND {cond} AND {}", not_ext(class, "x.oid"));
+    let commented = |label: &str, class: &str| format!("EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = '{class}'::regclass AND d.objoid = {label}.oid AND d.objsubid = 0)");
+    let mut all = vec![
+        of_relation("RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN'"),
+        of_relation("ROW LEVEL SECURITY", "(SELECT 1) x", "c.oid", "c.relrowsecurity"),
+        of_relation("POLICY", "pg_policy x", "x.polrelid", "true"),
+        of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> 'O'"),
+        of_relation("FOREIGN TABLE", "pg_foreign_table x", "x.ftrelid", "true"),
+        of_schema("STATISTICS", "pg_statistic_ext", "stxnamespace", "true"),
+        of_schema("COLLATION", "pg_collation", "collnamespace", "true"),
+        of_schema("OPERATOR", "pg_operator", "oprnamespace", "true"),
+        of_schema("TEXT SEARCH CONFIGURATION", "pg_ts_config", "cfgnamespace", "true"),
+        of_schema("TEXT SEARCH DICTIONARY", "pg_ts_dict", "dictnamespace", "true"),
+        of_relation("COMMENT ON INDEX", "(SELECT 1) x", "c.oid", &format!("c.relkind IN ('i', 'I') AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &commented("x", "pg_constraint")),
+        of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &commented("x", "pg_trigger")),
+        of_schema("COMMENT ON FUNCTION", "pg_proc", "pronamespace", &commented("x", "pg_proc")),
+        of_schema("COMMENT ON TYPE", "pg_type", "typnamespace", &commented("x", "pg_type")),
+    ];
+    if grants {
+        all.extend([
+            of_relation("GRANT ON COLUMN", "pg_attribute x", "x.attrelid", "x.attacl IS NOT NULL AND NOT x.attisdropped"),
+            of_relation("WITH GRANT OPTION", "(SELECT 1) x", "c.oid", "c.relkind IN ('r', 'p', 'v', 'm') AND EXISTS (SELECT 1 FROM aclexplode(c.relacl) a WHERE a.is_grantable AND a.grantee <> c.relowner)"),
+            of_relation("GRANT ON SEQUENCE", "(SELECT 1) x", "c.oid", "c.relkind = 'S' AND c.relacl IS NOT NULL"),
+            of_schema("GRANT ON FUNCTION", "pg_proc", "pronamespace", "x.proacl IS NOT NULL"),
+            of_schema("GRANT ON TYPE", "pg_type", "typnamespace", "x.typacl IS NOT NULL"),
+            // `public` always has some.
+            of_schema("GRANT ON SCHEMA", "pg_namespace", "oid", "x.nspacl IS NOT NULL AND n.nspname <> 'public'"),
+        ]);
+    }
+    // Those of the whole database, when a compare is not only about some schemas.
+    if ds.scope.is_empty() {
+        let of_database = |label: &str, class: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x WHERE {cond} AND {}", not_ext(class, "x.oid"));
+        // Below 16384 are the ones of PostgreSQL.
+        all.extend([of_database("CAST", "pg_cast", "x.oid >= 16384 AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_cast'::regclass AND d.objid = x.oid AND d.deptype = 'i')"), of_database("EVENT TRIGGER", "pg_event_trigger", "true"), of_database("PUBLICATION", "pg_publication", "true"), of_database("SERVER", "pg_foreign_server", "true")]);
+    }
+    Ok(rows(tx, &all.join(" UNION ALL ")).await?.iter().map(|r| (r.get::<_, &str>(0), r.get::<_, i64>(1))).filter(|(_, n)| *n > 0).map(|(kind, n)| format!("{kind} ({n})")).collect())
+}
+
 async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warnings: &mut Vec<String>) -> Result<Catalog, String> {
     let mut cat = Catalog::default();
     let ns = ns_clause(ds);
@@ -730,6 +776,11 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     // As pg_dump: with an empty search path every name the server prints is schema-qualified, like the Project's.
     tx.batch_execute("SET LOCAL search_path = ''").await.map_err(|e| crate::connect::error_text(&e))?;
     let cat = read_catalog(&tx, ds, grants, &mut warnings).await?;
+    let others = not_read(&tx, ds, grants).await?;
+    if !others.is_empty() {
+        let others = others.join(", ");
+        warnings.push(open_schema_core::tr!("Nel database, non letti e non confrontati: {others}", "In the database, neither read nor compared: {others}"));
+    }
     // Nothing to commit. Rolled back now, not on drop: a dropped transaction only queues its ROLLBACK for the connection task, and the locks stay until it runs.
     let _ = tx.rollback().await;
     let mut stmts = vec![];

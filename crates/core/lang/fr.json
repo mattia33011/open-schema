@@ -111,6 +111,7 @@
  "Imported {} changes from {}": "{} modifications importées depuis {}",
  "In Cursor open Settings → MCP and enable open-schema.": "Dans Cursor, ouvrez Paramètres → MCP et activez open-schema.",
  "In VS Code open .mcp.json, press Start on the open-schema server and confirm that you trust it.": "Dans VS Code, ouvrez .mcp.json, appuyez sur Démarrer sur le serveur open-schema et confirmez que vous lui faites confiance.",
+ "In the database, neither read nor compared: {others}": "Dans la base de données, ni lus ni comparés : {others}",
  "Index {name} does not exist": "L’index {name} n’existe pas",
  "Invalid JSON ({e}): not changed": "JSON non valide ({e}) : non modifié",
  "Invalid SQL file: {e}": "Fichier SQL non valide : {e}",
