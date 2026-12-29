@@ -544,6 +544,11 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
                 }
             }
         }
+        NodeEnum::CreateRangeStmt(_) => {
+            if let Some(params) = v["node"]["CreateRangeStmt"]["params"].as_array_mut() {
+                params.sort_by_key(|p| p["node"]["DefElem"]["defname"].as_str().unwrap_or_default().to_string());
+            }
+        }
         NodeEnum::CreateExtensionStmt(_) => v["node"]["CreateExtensionStmt"]["if_not_exists"] = false.into(),
         NodeEnum::CreateDomainStmt(_) => {
             let d = &mut v["node"]["CreateDomainStmt"];
@@ -648,6 +653,16 @@ mod tests {
             assert_eq!(object(&format!("CREATE FUNCTION {project} AS 'x'")), object(&format!("CREATE OR REPLACE FUNCTION {db} AS 'x'")), "{project}");
         }
         assert!(object("CREATE PROCEDURE p() LANGUAGE sql AS 'x'").is_some());
+    }
+
+    #[test]
+    fn a_range_type_is_the_same_in_any_order() {
+        let of = |sql: &str| object(&format!("CREATE TYPE public.r AS RANGE ({sql})")).unwrap();
+        for (project, db) in [("subtype = int4", "SUBTYPE = integer"), ("subtype = float8", "SUBTYPE = double precision"), ("multirange_type_name = \"M\", subtype = numeric", "SUBTYPE = numeric, MULTIRANGE_TYPE_NAME = public.\"M\"")] {
+            assert_eq!(of(project), of(db), "{project}");
+        }
+        assert_ne!(of("subtype = int4"), of("subtype = int8"));
+        assert_ne!(of("subtype = int4"), of("subtype = int4, multirange_type_name = m"));
     }
 
     /// A domain is cast to the type it is made of, also through other domains.

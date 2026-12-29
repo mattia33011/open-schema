@@ -382,3 +382,17 @@ fn the_options_of_views_are_read_and_compared() {
     assert!(expected.contains("check_option=cascaded") && expected.contains(" ts d "), "{expected}");
     assert_eq!([pg.value("two", state), pg.value("three", state)], [expected.clone(), expected]);
 }
+
+/// A range type is read alone, without the functions PostgreSQL makes with it (#218).
+#[test]
+fn range_types_are_read_without_their_functions() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE TYPE public.r AS RANGE (subtype = int4); CREATE TYPE public.floatrange AS RANGE (subtype = float8); CREATE TYPE public.q AS RANGE (multirange_type_name = \"Many\", subtype = numeric); CREATE TABLE public.t (a public.r, b public.\"Many\");
+        CREATE FUNCTION public.f() RETURNS int LANGUAGE sql AS 'SELECT 1';";
+    let db = read(&pg, "one", sql);
+    assert_eq!(db.warnings, Vec::<String>::new());
+    assert_eq!(db.schema.opaque.iter().filter(|o| o.kind == "function").count(), 1);
+    assert_eq!(changes(&pg, &sch(sql), &db.schema), []);
+    let again = read(&pg, "two", &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n"));
+    assert_eq!(changes(&pg, &sch(sql), &again.schema), []);
+}
