@@ -195,7 +195,7 @@ mod tests {
         let sql = "CREATE SCHEMA a;\nCREATE TABLE a.\"T x\" (id int PRIMARY KEY, n text DEFAULT 'a\"b' NOT NULL);\nCREATE TABLE a.u (id int REFERENCES a.\"T x\" (id));\nCREATE VIEW a.v AS SELECT id FROM a.u;\nGRANT SELECT ON TABLE a.v TO r;";
         let (schema, issues) = assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]);
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
-        let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()] }];
+        let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()], attached: None }];
         same(ReadSchema { schema, plain, warnings: vec!["w".into()] });
         #[cfg(debug_assertions)] // Other dialects are read only in development builds.
         same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, plain: vec![], warnings: vec![] });

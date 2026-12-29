@@ -354,6 +354,12 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
         }
     }
     let mut create = create?;
+    // In `CREATE TABLE` a `NOT VALID` check is valid.
+    for n in &mut create.table_elts {
+        if let Some(c) = constr(n).filter(|c| c.is_enforced && is(c, &[ConstrType::ConstrCheck])) {
+            c.skip_validation = false;
+        }
+    }
     let mut of_parent = vec![];
     for (c, o) in altered {
         if !alter(&mut create, &c, &mut of_parent)? {

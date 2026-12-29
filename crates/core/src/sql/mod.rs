@@ -3,12 +3,15 @@
 mod alike;
 mod calls;
 pub mod assemble;
+mod comments;
+pub(crate) mod constants;
 pub(crate) mod facts;
 mod flyway;
 mod grant;
 pub mod language;
 pub mod pg;
 mod order;
+mod partitions;
 pub mod plan;
 pub mod postgres;
 pub mod read;

@@ -10,21 +10,21 @@ use super::language::Sequence;
 use super::pg::{deparse_type, literal, quote_ident, quote_qname};
 use super::postgres::Postgres;
 use super::rewrite::{expr_uses_column, index_uses_column};
-use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, sequence};
+use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, role_apart, role_of, sequence};
 use super::serial;
 use super::script::view_deps;
-use super::write::{column_line, constraint_line, create_statement, fk_statement, terminate};
+use super::write::{column_line, column_not_valid, constraint_line, create_statement, fk_statement, new_column_line, not_valid_statements, terminate};
 use crate::compare::{grants, object_name, rename_column_in, rename_table_in, sequence_owners, ItemKey, Part};
 use crate::ddl::topo;
 use crate::model::*;
 use crate::plan::{Impact, PlanOptions, Renames, Step};
 use crate::project::layout::stmt_rank;
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
-use pg_query::protobuf::{Node, ObjectType};
+use pg_query::protobuf::Node;
 use pg_query::NodeEnum;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn st(sql: String, item: &ItemKey) -> Step {
+pub(super) fn st(sql: String, item: &ItemKey) -> Step {
     Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, transactional: true, impact: None }
 }
 
@@ -143,7 +143,7 @@ fn replacing(sql: &str) -> String {
 
 /// Only statements that create a function: they replace it in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
-    kind == "function" && stmts.iter().all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+    kind == "function" && stmts.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
 }
 
 /// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
@@ -230,7 +230,8 @@ fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
         let Some(new) = to.get(&(kind.clone(), q.clone())).filter(|new| kind == "function" && norm_set(old) != norm_set(new)) else { return false };
         // Each finds one with its parameters, that replaces it in place; the others are new.
         let same = |a: &Opaque, b: &Opaque| drop_object(kind, q, &[a]) == drop_object(kind, q, &[b]) && keeps_signature(a, b);
-        !(replaces_in_place(kind, new) && old.iter().all(|a| new.iter().any(|b| same(a, b))))
+        // A comment replaces nothing.
+        !(replaces_in_place(kind, new) && old.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|a| new.iter().any(|b| same(a, b))))
     };
     from.iter().filter(|(kq, old)| remade(kq, old)).map(|((_, q), _)| q.clone()).collect()
 }
@@ -1132,20 +1133,6 @@ fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaqu
     }
 }
 
-/// The view of a `COMMENT ON [MATERIALIZED] VIEW`: such a statement is kept without a name.
-pub(crate) fn commented_view(o: &Opaque) -> Option<QName> {
-    let NodeEnum::CommentStmt(c) = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
-    if !matches!(ObjectType::try_from(c.objtype), Ok(ObjectType::ObjectView | ObjectType::ObjectMatview)) {
-        return None;
-    }
-    let NodeEnum::List(l) = c.object?.node? else { return None };
-    match l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?.as_slice() {
-        [name] => Some(QName::new("public", *name)),
-        [schema, name] => Some(QName::new(*schema, *name)),
-        _ => None,
-    }
-}
-
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
 /// to the database's. `renames` are done first, so data stays. `version`: see [`super::Language::migrate`].
 pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
@@ -1258,6 +1245,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let mut plain = b.clone();
             plain.foreign_keys.clear();
             ph.create_tables.push(st(create_statement(&plain).trim_end_matches(';').to_string(), &k));
+            ph.add_constraints.extend(not_valid_statements(b).into_iter().map(|s| st(s, &k)));
             ph.indexes.extend(b.indexes.iter().map(|i| st(i.definition.clone(), &k)));
             ph.fks.extend(b.foreign_keys.iter().map(|f| st(fk_statement(q, f), &k)));
             comments(&mut ph.props, None, b, &k);
@@ -1277,7 +1265,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let k = key(q, Part::Column { name: c.name.clone() });
             let qc = quote_ident(&c.name);
             let Some(old) = a.columns.iter().find(|x| x.name == c.name) else {
-                let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k);
+                let mut s = st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(c)), &k);
+                ph.add_constraints.extend(column_not_valid(q, c).map(|s| st(s, &k)));
                 if c.not_null && c.default.is_none() && c.identity.is_none() && c.generated.is_none() {
                     s.impact = count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})", "NOT NULL column without a default: it fails if the table has rows ({n})"));
                 }
@@ -1291,11 +1280,17 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             // Its values are computed again: nothing is lost.
             let k = if let Some(by) = by.filter(|by| **by != c.name) {
                 let k = key(q, Part::Column { name: by.clone() });
-                ph.alter_columns.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(c)), &k));
+                ph.alter_columns.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(c)), &k));
+                ph.add_constraints.extend(column_not_valid(q, c).map(|s| st(s, &k)));
                 k
             } else {
                 let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
                 alter_serial(&mut ph.alter_columns, &cur, to, q, old, c, enums, sets, &k);
+                match (column_not_valid(q, old), column_not_valid(q, c)) {
+                    (None, Some(s)) => ph.add_constraints.push(st(s, &k)),
+                    (Some(_), None) if !c.not_null => ph.alter_columns.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} DROP NOT NULL"), &k)),
+                    _ => {}
+                }
                 k
             };
             // A column created again has no comment yet.
@@ -1329,7 +1324,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
             let check = matches!(c.kind, ConstraintKind::Check { .. });
-            if check && o.not_valid {
+            if check && o.not_valid && c.native_options.is_empty() {
                 ph.add_constraints.push(st(format!("ALTER TABLE {qq} ADD {} NOT VALID", constraint_line(c)), &k));
                 ph.validate.push(st(format!("ALTER TABLE {qq} VALIDATE CONSTRAINT {}", quote_ident(&c.name)), &k));
             } else {
@@ -1514,7 +1509,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         if let Some(new) = gb.get(kq).filter(|_| kq.0 == "sequence" || kq.0 == "type") {
             let k = key(&kq.1, Part::Object { object: kq.0.clone() });
             if kq.0 == "sequence" {
-                let both = sequence(stmts, owners.0.get(&kq.1)).zip(sequence(new, owners.1.get(&kq.1)));
+                let ((stmts, had), (new, role)) = (role_apart(stmts), role_apart(new));
+                let both = sequence(&stmts, owners.0.get(&kq.1)).zip(sequence(&new, owners.1.get(&kq.1)));
                 if let Some((a, b, options)) = both.and_then(|(a, b)| alter_sequence(&a, &b).map(|o| (a, b, o))) {
                     // The owning column may be a new one.
                     let owner = options.iter().any(|o| o.starts_with("OWNED BY"));
@@ -1523,6 +1519,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                         let alter = format!("ALTER SEQUENCE {} {}", quote_qname(&kq.1), options.join(" "));
                         into.push(restart_outside(&kq.1, &a, &b, &alter).unwrap_or_else(|| st(alter, &k)));
                     }
+                    // After the owner of the table: a sequence that a column owns takes it from there.
+                    ph.props.extend(role.filter(|r| role_of(r) != had.and_then(role_of)).map(|r| st(r.sql.clone(), &k)));
                     manual.insert(kq.clone());
                     continue;
                 }
@@ -1637,7 +1635,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
-        let owner = if kind == "sequence" && removed { sequence(&ga[&(kind.clone(), q.clone())], owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
+        let owner = if kind == "sequence" && removed { sequence(&role_apart(&ga[&(kind.clone(), q.clone())]).0, owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
         let with_column = owner.is_some_and(|o| !columns_of(to).contains(&o));
         for (sql, destr) in d {
             let s = st(if with_column { sql.replacen("DROP SEQUENCE ", "DROP SEQUENCE IF EXISTS ", 1) } else { sql }, &k);
@@ -1661,6 +1659,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));
+        // PostgreSQL gives a sequence to a column only when both have the same owner, which a table gets last.
+        if kind == "sequence"
+            && let (rest, Some(role)) = role_apart(stmts)
+            && sequence(&rest, owners.1.get(q)).is_some_and(|s| s.owned_by.is_some())
+        {
+            v.retain(|o| role_of(o).is_none());
+            ph.props.push(st(role.sql.clone(), &k));
+        }
         // The column that owns a new sequence may be new too.
         if let [Some((create, owner))] = v.iter().map(|o| owner_apart(o)).collect::<Vec<_>>().as_slice() {
             ph.early_objects.push(st(create.clone(), &k));
@@ -1670,16 +1676,6 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
         let replaced = kind == "function" && ga.contains_key(&(kind.clone(), q.clone())) && !dropped.contains(&(kind.clone(), q.clone()));
         into.extend(v.into_iter().map(|o| st(if replaced { replacing(&o.sql) } else { o.sql.clone() }, &k)));
-    }
-
-    for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        let new = |q: &QName| {
-            let k = ("view".to_string(), q.clone());
-            gb.contains_key(&k) && !ga.contains_key(&k)
-        };
-        if let Some(q) = commented_view(o).filter(|q| again.contains(q) || new(q)) {
-            ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
-        }
     }
 
     // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.
@@ -1832,7 +1828,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
         // Values that an expression gives are computed again: nothing is lost.
         let computed = a.generated.is_some() && a.generated.as_ref().map(|g| g.stored) == b.generated.as_ref().map(|g| g.stored);
         out.push(if computed { drop } else { destructive(drop, crate::lang::pick("La colonna viene ricreata: i valori attuali si perdono", "The column is created again: its current values are lost"), None) });
-        out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", column_line(b)), k));
+        out.push(st(format!("ALTER TABLE {qq} ADD COLUMN {}", new_column_line(b)), k));
+        out.extend(column_not_valid(q, b).map(|s| st(s, k)));
         return;
     }
     // An identity column is NOT NULL whatever the text says.

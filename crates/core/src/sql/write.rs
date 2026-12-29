@@ -15,6 +15,60 @@ fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
     }
 }
 
+/// Before PostgreSQL 16 `STORAGE` cannot be in a `CREATE TABLE`: the statement without it, and those that set it.
+pub(super) fn storage_apart(sql: &str) -> Option<(String, Vec<String>)> {
+    if !sql.to_uppercase().contains("STORAGE") {
+        return None;
+    }
+    let mut stmts = pg_query::parse(sql, 0).ok()?.protobuf.stmts;
+    let Some(NodeEnum::CreateStmt(mut c)) = stmts.pop().filter(|_| stmts.is_empty())?.stmt?.node else { return None };
+    let q = quote_qname(&super::pg::qname(c.relation.as_ref()?));
+    let mut later = vec![];
+    for n in &mut c.table_elts {
+        if let Some(NodeEnum::ColumnDef(d)) = &mut n.node
+            && !d.storage_name.is_empty()
+        {
+            let storage = std::mem::take(&mut d.storage_name).to_uppercase();
+            // What it is without saying it, and not a word of those versions.
+            if storage != "DEFAULT" {
+                later.push(format!("ALTER TABLE {q} ALTER COLUMN {} SET STORAGE {storage};", quote_ident(&d.colname)));
+            }
+        }
+    }
+    if later.is_empty() { None } else { Some((terminate(&NodeEnum::CreateStmt(c).deparse(pg_query::DeparseOptions::default()).ok()?), later)) }
+}
+
+/// Native options of a check and of a column that PostgreSQL takes only in an `ALTER TABLE`: in `CREATE TABLE`
+/// everything is valid.
+pub(super) const NOT_VALID: &str = "NOT VALID";
+pub(super) const NOT_NULL_NOT_VALID: &str = "NOT NULL NOT VALID";
+
+fn has(options: &[String], option: &str) -> bool {
+    options.iter().any(|o| o == option)
+}
+
+/// What an `ALTER TABLE` adds for a `NOT NULL` that is not valid.
+pub(crate) fn column_not_valid(table: &QName, c: &Column) -> Option<String> {
+    has(&c.native_options, NOT_NULL_NOT_VALID).then(|| format!("ALTER TABLE {} ADD NOT NULL {} {NOT_VALID}", quote_qname(table), quote_ident(&c.name)))
+}
+
+/// The column as `CREATE TABLE` and `ADD COLUMN` take it: see [`column_not_valid`].
+pub(crate) fn new_column_line(c: &Column) -> String {
+    let mut c = c.clone();
+    c.native_options.retain(|o| o != NOT_NULL_NOT_VALID);
+    column_line(&c)
+}
+
+/// The statements that follow [`create_statement`], without the trailing `;`.
+pub fn not_valid_statements(t: &Table) -> Vec<String> {
+    let checks = t.constraints.iter().filter(|c| has(&c.native_options, NOT_VALID)).map(|c| {
+        let mut s = String::new();
+        annotations(&mut s, &c.annotations, "");
+        s + &format!("ALTER TABLE {} ADD {}", quote_qname(&t.name), constraint_line(c))
+    });
+    t.columns.iter().filter_map(|c| column_not_valid(&t.name, c)).chain(checks).collect()
+}
+
 /// Native options, after what the model covers.
 fn native_options(options: &[String]) -> String {
     options.iter().map(|o| format!(" {o}")).collect()
@@ -108,7 +162,8 @@ pub fn fk_statement(table: &QName, fk: &ForeignKey) -> String {
     s
 }
 
-/// `CREATE TABLE …;` with columns and PK/UNIQUE/CHECK, preceded by its annotations.
+/// `CREATE TABLE …;` with columns and PK/UNIQUE/CHECK, preceded by its annotations. What is not valid comes
+/// after it: [`not_valid_statements`].
 pub fn create_statement(t: &Table) -> String {
     let mut create = String::new();
     annotations(&mut create, &t.annotations, "");
@@ -117,10 +172,10 @@ pub fn create_statement(t: &Table) -> String {
     for c in &t.columns {
         let mut l = String::new();
         annotations(&mut l, &c.annotations, "  ");
-        let _ = write!(l, "  {}", column_line(c));
+        let _ = write!(l, "  {}", new_column_line(c));
         lines.push(l);
     }
-    for c in &t.constraints {
+    for c in t.constraints.iter().filter(|c| !has(&c.native_options, NOT_VALID)) {
         let mut l = String::new();
         annotations(&mut l, &c.annotations, "  ");
         let _ = write!(l, "  {}", constraint_line(c));
@@ -152,6 +207,7 @@ pub fn owner_statement(t: &Table) -> Option<String> {
 /// The whole canonical file content for one table.
 pub fn write_table(t: &Table) -> String {
     let mut blocks: Vec<String> = vec![create_statement(t)];
+    blocks.extend(not_valid_statements(t).into_iter().map(|s| s + ";"));
     for fk in &t.foreign_keys {
         let mut b = String::new();
         annotations(&mut b, &fk.annotations, "");
