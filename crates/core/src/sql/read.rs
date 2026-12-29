@@ -57,6 +57,9 @@ pub struct Implicit {
     pub label: &'static str,
 }
 
+/// The kind of a comment before its object is known.
+pub(super) const OBJECT_COMMENT: &str = "comment";
+
 /// Parses a whole file. `Err` means the file is not valid SQL (`invalid-file`).
 pub fn parse_file(text: &str) -> Result<(Vec<Stmt>, Vec<Issue>), String> {
     let text = crate::project::without_mark(text);
@@ -328,6 +331,11 @@ fn opaque_item(node: &NodeEnum) -> Item {
             _ => ("other", None),
         },
         NodeEnum::CreateStmt(c) => ("table", c.relation.as_ref().map(qname)),
+        // A part of its object: with none, it has no name.
+        NodeEnum::CommentStmt(c) if super::comments::of(c).is_some() => match super::comments::of(c) {
+            Some(c) => (OBJECT_COMMENT, Some(c.name)),
+            None => ("other", None),
+        },
         // A check that is not valid cannot be in the `CREATE DOMAIN`.
         NodeEnum::AlterDomainStmt(d) if d.subtype == "C" && matches!(d.def.as_deref().and_then(constr), Some(c) if c.skip_validation) => ("type", name_list(&d.type_name)),
         // Of a table kept as text; next to any other table it has no name.

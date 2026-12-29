@@ -1,7 +1,7 @@
 //! Statements from all files → one [`Schema`]. The content wins over the path (SPEC §2.2): an index
 //! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
 
-use super::read::{ColumnChange, Item, Stmt};
+use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT};
 use crate::dialect::Dialect;
 use crate::model::*;
 
@@ -33,6 +33,9 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         }
     }
 
+    // What a comment may be about: a view and a function may have the same name.
+    let objects: std::collections::BTreeSet<(String, QName)> = schema.opaque.iter().map(|o| (&o.kind, &o.name)).chain(rest.iter().filter_map(|(_, s)| if let Item::Opaque { kind, name } = &s.item { Some((kind, name)) } else { None })).filter_map(|(k, n)| Some((k.clone(), n.clone()?))).collect();
+
     // Named opaque objects (unmodeled tables, views, sequences…): statements that target them, such
     // as pg_dump's `ALTER TABLE <view or sequence> OWNER TO`, stay opaque next to them instead of
     // being reported as missing references. A function, a schema or the triggers of a view may have the
@@ -49,7 +52,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
         .chain(rest.iter().filter_map(|(_, s)| match &s.item {
             // A GRANT names its object but is not one, and so does a part of a table.
-            Item::Opaque { kind, name: Some(n) } if kind != "grant" && kind != "table-part" => Some((n.clone(), kind.clone())),
+            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
             _ => None,
         }))
         .collect();
@@ -133,6 +136,11 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 true
             }
             (Item::Opaque { kind, name }, _) => {
+                let (kind, name) = match super::comments::parse(&sql).filter(|_| kind == OBJECT_COMMENT) {
+                    Some(c) if objects.contains(&(c.kind.to_string(), c.name.clone())) => (c.kind.to_string(), name),
+                    Some(_) => ("other".into(), None),
+                    None => (kind, name),
+                };
                 // A part has the kind of what it is a part of, if that is kept as text.
                 let (kind, name) = match name.as_ref().filter(|_| kind == "table-part").map(|n| opaque_kinds.get(n).map(String::as_str)) {
                     Some(Some("table")) | None => (kind, name),

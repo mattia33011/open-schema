@@ -20,11 +20,11 @@ use crate::model::*;
 use crate::plan::{Impact, PlanOptions, Renames, Step};
 use crate::project::layout::stmt_rank;
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
-use pg_query::protobuf::{Node, ObjectType};
+use pg_query::protobuf::Node;
 use pg_query::NodeEnum;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn st(sql: String, item: &ItemKey) -> Step {
+pub(super) fn st(sql: String, item: &ItemKey) -> Step {
     Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, transactional: true, impact: None }
 }
 
@@ -143,7 +143,7 @@ fn replacing(sql: &str) -> String {
 
 /// Only statements that create a function: they replace it in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
-    kind == "function" && stmts.iter().all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+    kind == "function" && stmts.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
 }
 
 /// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
@@ -230,7 +230,8 @@ fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
         let Some(new) = to.get(&(kind.clone(), q.clone())).filter(|new| kind == "function" && norm_set(old) != norm_set(new)) else { return false };
         // Each finds one with its parameters, that replaces it in place; the others are new.
         let same = |a: &Opaque, b: &Opaque| drop_object(kind, q, &[a]) == drop_object(kind, q, &[b]) && keeps_signature(a, b);
-        !(replaces_in_place(kind, new) && old.iter().all(|a| new.iter().any(|b| same(a, b))))
+        // A comment replaces nothing.
+        !(replaces_in_place(kind, new) && old.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|a| new.iter().any(|b| same(a, b))))
     };
     from.iter().filter(|(kq, old)| remade(kq, old)).map(|((_, q), _)| q.clone()).collect()
 }
@@ -1122,20 +1123,6 @@ fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaqu
     }
 }
 
-/// The view of a `COMMENT ON [MATERIALIZED] VIEW`: such a statement is kept without a name.
-pub(crate) fn commented_view(o: &Opaque) -> Option<QName> {
-    let NodeEnum::CommentStmt(c) = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node? else { return None };
-    if !matches!(ObjectType::try_from(c.objtype), Ok(ObjectType::ObjectView | ObjectType::ObjectMatview)) {
-        return None;
-    }
-    let NodeEnum::List(l) = c.object?.node? else { return None };
-    match l.items.iter().map(text_of).collect::<Option<Vec<_>>>()?.as_slice() {
-        [name] => Some(QName::new("public", *name)),
-        [schema, name] => Some(QName::new(*schema, *name)),
-        _ => None,
-    }
-}
-
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
 /// to the database's. `renames` are done first, so data stays. `version`: see [`super::Language::migrate`].
 pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
@@ -1656,16 +1643,6 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
         let replaced = kind == "function" && ga.contains_key(&(kind.clone(), q.clone())) && !dropped.contains(&(kind.clone(), q.clone()));
         into.extend(v.into_iter().map(|o| st(if replaced { replacing(&o.sql) } else { o.sql.clone() }, &k)));
-    }
-
-    for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        let new = |q: &QName| {
-            let k = ("view".to_string(), q.clone());
-            gb.contains_key(&k) && !ga.contains_key(&k)
-        };
-        if let Some(q) = commented_view(o).filter(|q| again.contains(q) || new(q)) {
-            ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
-        }
     }
 
     // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.
