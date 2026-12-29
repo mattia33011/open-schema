@@ -1967,7 +1967,7 @@ fn alter_serial(out: &mut Vec<Step>, cur: &Schema, to: &Schema, q: &QName, a: &C
         let (s, qq, qc) = (quote_qname(&free), quote_qname(q), quote_ident(&b.name));
         out.push(st(format!("CREATE SEQUENCE {s} AS {}", new.data_type), k));
         out.push(st(format!("ALTER SEQUENCE {s} OWNED BY {qq}.{qc}"), k));
-        out.push(st(format!("SELECT setval({}::regclass, (SELECT COALESCE(max({qc}), 0) + 1 FROM {qq}), false)", literal(&s)), k));
+        out.push(st(format!("SELECT setval({}::regclass, (SELECT GREATEST(max({qc}), 0) + 1 FROM {qq}), false)", literal(&s)), k));
         out.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} SET DEFAULT {}", serial::default_of(&free)), k));
     }
 }

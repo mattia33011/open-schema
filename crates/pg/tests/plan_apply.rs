@@ -1161,3 +1161,15 @@ fn a_function_created_again_keeps_its_owner_and_privileges() {
         assert_eq!(apply_all(&pg, db, &project).steps, []);
     }
 }
+
+/// The sequence of a new serial starts after the values that are there, or from 1 (#270).
+#[test]
+fn a_serial_over_negative_values_starts_from_one() {
+    let Some(pg) = Pg::start(None) else { return };
+    let project = "CREATE TABLE public.t (id serial, n int);";
+    for (db, rows, next) in [("negative", "(-9, 1), (-5, 2)", "1"), ("mixed", "(-9, 1), (4, 2)", "5"), ("minus", "(-1, 1)", "1")] {
+        let data = format!("INSERT INTO public.t VALUES {rows};");
+        apply_with_data(&pg, db, "CREATE TABLE public.t (id int NOT NULL, n int);", &data, project);
+        assert_eq!(pg.value(db, "INSERT INTO public.t (n) VALUES (3) RETURNING id").lines().next().unwrap(), next, "{db}");
+    }
+}
