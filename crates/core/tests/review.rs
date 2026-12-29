@@ -1340,3 +1340,48 @@ fn rename_that_only_changes_the_case() {
     let items: Vec<_> = s.review().into_iter().map(|i| (i.target, i.change)).collect();
     assert!(items.is_empty(), "to review, but nobody touched the files: {items:?}");
 }
+
+/// Overloads, triggers, grants and comments: everything an agent changes is reviewed, and a Reject
+/// gives back all that was there.
+#[test]
+fn every_statement_of_an_object_is_reviewed() {
+    let f = |arg: &str, n: u8| format!("CREATE FUNCTION public.f({arg}) RETURNS int LANGUAGE sql AS 'select {n}';\n");
+    let trigger = |n: &str| format!("CREATE TRIGGER {n} BEFORE INSERT ON public.customer FOR EACH ROW EXECUTE FUNCTION public.g();\n");
+    let texts = |s: &Session| {
+        let mut v: Vec<String> = s.project.schema.opaque.iter().map(|o| o.sql.clone()).collect();
+        v.sort();
+        v
+    };
+    let cases = [
+        ("function", "f", f("int", 1) + &f("text", 3)), // the second overload
+        ("function", "f", f("text", 2)),                // the first one is dropped
+        ("trigger", "customer", trigger("a")),
+        ("view", "v", "CREATE VIEW public.v AS SELECT 1 AS x;\nCOMMENT ON COLUMN public.v.x IS 'c';".into()),
+        ("grant", "customer", "GRANT SELECT ON public.customer TO r;".into()),
+    ];
+    for (kind, name, sql) in cases {
+        let (dir, mut s) = setup();
+        s.apply(vec![m(ModelOp::AddObjects { sql: f("int", 1) + &f("text", 2) + &trigger("a") + &trigger("b") })], None).unwrap();
+        s.save().unwrap();
+        assert!(s.review().is_empty(), "what the user does is accepted");
+        let (start, state) = (texts(&s), s.state());
+        s.apply_marked(vec![m(ModelOp::ReplaceObjects { kind: kind.into(), name: q(name), sql: sql.clone() })], &agent()).unwrap();
+        s.save().unwrap();
+        // The marks are in the files: another session sees the same Changes.
+        let mut s = Session::with_review(Project::open(dir.path()).unwrap()).unwrap();
+        let review = s.review();
+        assert_eq!(review.len(), 1, "{sql}: {review:?}");
+        assert_ne!(review[0].before, review[0].after, "{sql}");
+        assert_eq!(review::diff(&s.state(), &state).unwrap().len(), 1, "{sql}: against a Git version");
+        let targets = vec![review[0].target.clone()];
+        let now = texts(&s);
+        s.apply(vec![Op::Review(ReviewOp::Reject { targets: targets.clone() })], None).unwrap();
+        assert_eq!((s.review(), texts(&s)), (vec![], start), "{sql}: rejected");
+        s.undo().unwrap();
+        s.apply(vec![Op::Review(ReviewOp::Accept { targets })], None).unwrap();
+        assert_eq!((s.review(), texts(&s)), (vec![], now), "{sql}: accepted");
+        assert!(s.project.schema.opaque.iter().all(|o| o.annotations.is_empty()), "{sql}: no marks left");
+        s.save().unwrap();
+        assert!(Session::with_review(Project::open(dir.path()).unwrap()).unwrap().review().is_empty(), "{sql}: after opening again");
+    }
+}

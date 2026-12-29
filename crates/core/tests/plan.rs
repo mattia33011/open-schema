@@ -1376,3 +1376,15 @@ fn a_new_view_has_its_comment() {
     let v = steps_sql(&plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps);
     assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
 }
+
+#[test]
+fn renames_in_a_schema_with_a_dot() {
+    let d = sch("CREATE SCHEMA \"a.b\"; CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d text); CREATE INDEX t_d ON \"a.b\".t (d); CREATE TABLE \"a.b\".c (t_id int CONSTRAINT c_fk REFERENCES \"a.b\".t (id));");
+    let p = sch("CREATE SCHEMA \"a.b\";\n-- @prior t\nCREATE TABLE \"a.b\".u (id int CONSTRAINT t_pkey PRIMARY KEY,\n  -- @prior d\n  e text);\nCREATE INDEX t_d ON \"a.b\".u (e); CREATE TABLE \"a.b\".c (t_id int CONSTRAINT c_fk REFERENCES \"a.b\".u (id));");
+    let ds = ds("");
+    let o = CompareOptions { ds: &ds, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&p, &d, None, &o);
+    let all: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let steps = plan(&p, &d, &cmp, &all, &PlanOptions::default(), &o, None).unwrap().steps;
+    assert_eq!(steps_sql(&steps), ["ALTER TABLE \"a.b\".t RENAME TO u;", "ALTER TABLE \"a.b\".u RENAME COLUMN d TO e;"]);
+}
