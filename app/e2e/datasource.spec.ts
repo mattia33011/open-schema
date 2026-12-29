@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { viaMore, viaSync } from './menus';
 import type { CompareChange, Datasource, ProjectView, Step } from '../src/api/bindings';
-import type { CompareView, DatasourcesView } from '../src/api/core';
+import type { CompareView, DatasourcesView, Outcome } from '../src/api/core';
 
 const customers = { name: { schema: 'shop', name: 'customers' }, columns: [{ name: 'id', data_type: 'bigint', not_null: true, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] }], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [] };
 const VIEW: ProjectView = { root: '/tmp/progetto', name: 'progetto', tables: [customers], objects: [], diagrams: {}, issues: [], can_undo: false, can_redo: false };
@@ -30,7 +30,7 @@ const CMP: CompareView = {
   id: 'shop-dev', name: 'Shop shop-dev', env: 'dev', protected: false, read_only: false, database: 'shop_dev', version: '16.4', ms: 600, first: true, synced_at: null,
   changes: CHANGES, ignored: 0, unnamed: 0, warnings: [], uncommitted: [],
 };
-const step = (item: string, sql: string, extra: Partial<Step> = {}): Step => ({ sql, item, destructive: false, note: null, transactional: true, impact: null, ...extra });
+const step = (item: string, sql: string, extra: Partial<Step> = {}): Step => ({ sql, item, destructive: false, note: null, phase: 'inside', restores: false, impact: null, ...extra });
 const STEPS: Step[] = [
   step('table:shop.gift_cards', 'CREATE TABLE shop.gift_cards (id bigint);'),
   step('constraint:shop.orders:chk', 'ALTER TABLE shop.orders ADD CONSTRAINT chk CHECK (total >= 0);'),
@@ -266,6 +266,28 @@ test('Apply: what fails after the database changed is a warning next to the outc
   const out = dialog(page, 'Script applicato a shop_dev');
   await expect(out.getByRole('alert')).toContainText('la baseline non è stata aggiornata: disco pieno');
   await expect(out.locator('[data-status=Ok]').first()).toBeVisible();
+});
+
+test('Apply: phases, verifications and backup are in the outcome', async ({ page }) => {
+  const row = (sql: string, phase: Outcome['steps'][number]['phase'], status: Outcome['steps'][number]['status']) => ({ sql, item: null, phase, status, ms: 2, rows: null, error: null, notices: [] });
+  const outcome: Partial<Outcome> = {
+    ok: false, backup: '/dati/shop-2026-12-29.db',
+    steps: [row('PRAGMA foreign_keys = OFF;', 'before', 'Ok'), row('CREATE TABLE a (id int);', 'inside', 'RolledBack'), row('PRAGMA foreign_keys = ON;', 'after', 'Ok')],
+    verifications: [{ what: 'Stesso numero di righe', status: 'Ok', ms: 1, error: null }, { what: 'Foreign key', status: 'Failed', ms: 1, error: '2 righe senza riferimento' }],
+  };
+  await boot(page, { outcome });
+  await openWay(page, 'Importa nel database dal Progetto');
+  const d = dialog(page, 'Applica al database');
+  await expect(d.getByLabel('Script DDL')).toContainText('CREATE TABLE shop.gift_cards');
+  await d.getByRole('button', { name: 'Esegui', exact: true }).click();
+  const out = dialog(page, 'Esecuzione non riuscita su shop_dev');
+  await expect(out).toContainText('verifica non riuscita · modifiche annullate (rollback)');
+  await expect(out.getByRole('status')).toContainText('Backup: /dati/shop-2026-12-29.db');
+  await expect(out.getByText('prima della transazione')).toHaveCount(1);
+  await expect(out.getByText('dopo la transazione')).toHaveCount(1);
+  const checks = out.getByRole('region', { name: 'Verifiche' });
+  await expect(checks.locator('[data-status=Ok]')).toContainText('Superata');
+  await expect(checks.locator('[data-status=Failed]')).toContainText('2 righe senza riferimento');
 });
 
 test('Apply: a read-only datasource cannot run', async ({ page }) => {

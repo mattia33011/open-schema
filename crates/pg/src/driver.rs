@@ -73,6 +73,10 @@ impl driver::Writer for Writer {
         Box::pin(async move { Ok(run(self, sql).await) })
     }
 
+    fn count<'a>(&'a mut self, sql: &'a str) -> Answer<'a, i64> {
+        Box::pin(count(self, sql))
+    }
+
     fn commit(&mut self) -> Answer<'_, ()> {
         Box::pin(control(self, "COMMIT"))
     }
@@ -118,6 +122,15 @@ async fn counts(c: &mut Reader, queries: &[String]) -> Result<Vec<Result<i64, St
     // A read-only transaction has nothing to keep.
     let _ = tx.rollback().await;
     Ok(results.into_iter().map(|r| r.map_err(|e| c.redact(&e))).collect())
+}
+
+async fn count(c: &mut Writer, sql: &str) -> Result<i64, String> {
+    let answer = c.link.simple_query(sql).await.map_err(|e| c.link.err(&e))?;
+    let number = answer.iter().find_map(|m| match m {
+        SimpleQueryMessage::Row(r) => r.get(0).and_then(|v| v.parse().ok()),
+        _ => None,
+    });
+    number.ok_or_else(|| open_schema_core::lang::pick("la risposta non è un numero", "the answer is not a number").into())
 }
 
 async fn control(c: &mut Writer, sql: &str) -> Result<(), String> {

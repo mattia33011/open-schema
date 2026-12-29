@@ -7,7 +7,7 @@ use super::plan::st;
 use super::same::normalize_with;
 use crate::compare::{ItemKey, Part};
 use crate::model::*;
-use crate::plan::{PlanOptions, Step};
+use crate::plan::{Phase, PlanOptions, Step};
 use pg_query::protobuf::{CommentStmt, ObjectType};
 use pg_query::{Node, NodeEnum};
 use std::collections::{BTreeMap, BTreeSet};
@@ -131,7 +131,7 @@ pub(super) fn after(from: &Schema, to: &Schema, o: &PlanOptions, migrate: impl F
     let gone = have.iter().filter(|(k, c)| !want.contains_key(*k) && there(&to, c) && !created(c)).map(|(_, c)| st(format!("{} IS NULL", c.on), &id(c)));
     let new = want.iter().filter(|(k, c)| have.get(*k).is_none_or(|h| h.text != c.text) || created(c)).filter(|(_, c)| created(c) || (there(&from, c) && !left_out(c)));
     let more: Vec<Step> = gone.chain(new.map(|(_, c)| st(format!("{} IS {}", c.on, literal(&c.text)), &id(c)))).collect();
-    let at = steps.iter().position(|s| !s.transactional).unwrap_or(steps.len());
+    let at = steps.iter().position(|s| s.phase == Phase::After).unwrap_or(steps.len());
     steps.splice(at..at, more);
     (steps, excluded)
 }

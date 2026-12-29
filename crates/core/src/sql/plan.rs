@@ -17,7 +17,7 @@ use super::write::{column_line, column_not_valid, constraint_line, create_statem
 use crate::compare::{grants, object_name, rename_column_in, rename_table_in, sequence_owners, ItemKey, Part};
 use crate::ddl::topo;
 use crate::model::*;
-use crate::plan::{Impact, PlanOptions, Renames, Step};
+use crate::plan::{Impact, Phase, PlanOptions, Renames, Step};
 use crate::project::layout::stmt_rank;
 use pg_query::protobuf::{FunctionParameterMode, TypeName};
 use pg_query::protobuf::Node;
@@ -25,7 +25,7 @@ use pg_query::NodeEnum;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn st(sql: String, item: &ItemKey) -> Step {
-    Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, transactional: true, impact: None }
+    Step { sql: terminate(&sql), item: Some(item.id()), destructive: false, note: None, phase: Phase::Inside, restores: false, impact: None }
 }
 
 fn destructive(mut s: Step, note: &str, impact: Option<Impact>) -> Step {
@@ -1364,7 +1364,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let needed_now = i.unique && !other_key() && (to.tables.iter().any(pointed) || !text_keys(to, q, &i.columns, false).is_empty());
             if o.concurrently && !needed_now {
                 let mut s = st(concurrently(&i.definition), &k);
-                s.transactional = false;
+                s.phase = Phase::After;
                 ph.outside.push(s);
             } else {
                 ph.indexes.push(st(i.definition.clone(), &k));
@@ -1753,7 +1753,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         steps.extend(p);
     }
     if !steps.is_empty() {
-        steps.insert(0, Step { sql: "SET check_function_bodies = false;".into(), item: None, destructive: false, note: None, transactional: true, impact: None });
+        steps.insert(0, Step { sql: "SET check_function_bodies = false;".into(), item: None, destructive: false, note: None, phase: Phase::Inside, restores: false, impact: None });
     }
     Built { steps, excluded, waited }
 }

@@ -3,6 +3,8 @@
 
 pub mod apply;
 pub mod driver;
+#[cfg(test)]
+mod fake;
 pub mod flow;
 pub mod secret;
 #[cfg(feature = "test-support")]

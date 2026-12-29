@@ -299,6 +299,35 @@ mod tests {
         assert_eq!(rows, [[Some(MAX_ROWS.to_string())]]);
     }
 
+    #[tokio::test]
+    async fn a_schema_that_changed_after_the_compare_stops_apply() {
+        use crate::fake::{Fake, State};
+        use open_schema_core::sql::{assemble, parse_file};
+        let schema = |sql: &str| assemble(vec![("schema/db.sql".into(), parse_file(sql).unwrap().0)]).0;
+        let fake: &'static Fake = Box::leak(Box::new(Fake::new(State::default())));
+        let dir = tempfile::tempdir().unwrap();
+        let mut project = Project::create(dir.path(), "x").unwrap();
+        project.schema = schema("CREATE TABLE public.t (a int);");
+        let secrets = Secrets { keyring: &crate::secret::OsKeyring, pgpass: None, env: &|_| None };
+        let mut ds = crate::secret::sample("x");
+        ds.keyring = false;
+        let target = Target { ds, env: None, protected: false };
+        let (mut conn, c) = run_compare(fake, &project, target, &secrets).await.unwrap();
+        let ids: Vec<String> = c.cmp.changes.iter().map(|x| x.id.clone()).collect();
+        let o = PlanOptions::default();
+        let mut p = build_plan(&mut conn, &project, &c, &ids, &o).await.unwrap();
+        assert!(!p.steps.is_empty() && p.verifications.is_empty() && !p.backup);
+        p.backup = true;
+
+        fake.state.lock().unwrap().schema = schema("CREATE TABLE public.other (a int);");
+        let e = run_apply(&conn, &project, &c, &p, &o, None).await.unwrap_err();
+        assert!(e.contains("build the plan again") && fake.log().is_empty(), "{e} {:?}", fake.log());
+        // As it was, Apply runs.
+        fake.state.lock().unwrap().schema = Schema::default();
+        assert!(run_apply(&conn, &project, &c, &p, &o, None).await.unwrap().ok);
+        assert_eq!(fake.log()[..2], ["BACKUP", "BEGIN"]);
+    }
+
     #[test]
     fn protected_environments_warn_below_require() {
         let mut d = crate::secret::sample("x");

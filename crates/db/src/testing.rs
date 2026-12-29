@@ -23,7 +23,7 @@ use open_schema_core::compare::{prepare_db, Side};
 use open_schema_core::datasource::{password_env_var, Datasource};
 use open_schema_core::model::{Column, QName, Table};
 use open_schema_core::ops::ModelOp;
-use open_schema_core::plan::{Plan, PlanOptions, Step};
+use open_schema_core::plan::{Phase, Plan, PlanOptions, Step, Verification};
 use open_schema_core::project::Project;
 use open_schema_core::session::{Op, Session};
 use std::path::Path;
@@ -77,6 +77,7 @@ macro_rules! driver_tests {
             the_reading_connection_refuses_every_write
             guards_stop_apply_before_any_statement
             an_error_half_way_leaves_what_the_database_declares
+            a_failed_verification_stops_the_commit
             hostile_names_stay_data
             credentials_never_appear_in_messages
         }
@@ -318,9 +319,9 @@ pub async fn guards_stop_apply_before_any_statement<D: Database>(db: &D) {
 
 pub async fn an_error_half_way_leaves_what_the_database_declares<D: Database>(db: &D) {
     let t = Case::new(db, "half", false);
-    let step = |sql: String| Step { sql, item: None, destructive: false, note: None, transactional: true, impact: None };
+    let step = |sql: String| Step { sql, item: None, destructive: false, note: None, phase: Phase::Inside, restores: false, impact: None };
     let create = |name: &str| step(format!("CREATE TABLE {} ({} int);", t.sql(name), db.quote("id")));
-    let plan = Plan { steps: vec![create("before"), step(format!("DROP TABLE {};", t.sql("missing"))), create("after")], excluded: vec![] };
+    let plan = Plan { steps: vec![create("before"), step(format!("DROP TABLE {};", t.sql("missing"))), create("after")], ..Plan::default() };
     let password = db.password().map(crate::secret::Password::new);
     let mut writer = db.driver().write(&t.target.ds, password.as_ref()).await.unwrap();
     let o = execute(&mut *writer, &t.target.ds, false, None, &plan, &PlanOptions::default()).await.unwrap();
@@ -335,9 +336,46 @@ pub async fn an_error_half_way_leaves_what_the_database_declares<D: Database>(db
         assert_eq!(left.keys().collect::<Vec<_>>(), [&t.table("before")]);
     }
     // The connection is not left inside the transaction.
-    let again = Plan { steps: vec![create("later")], excluded: vec![] };
+    let again = Plan { steps: vec![create("later")], ..Plan::default() };
     assert!(execute(&mut *writer, &t.target.ds, false, None, &again, &PlanOptions::default()).await.unwrap().ok);
     assert!(t.compare().await.1.db.tables.contains_key(&t.table("later")));
+}
+
+pub async fn a_failed_verification_stops_the_commit<D: Database>(db: &D) {
+    let t = Case::new(db, "verified", false);
+    let step = |sql: String, phase: Phase, restores: bool| Step { sql, item: None, destructive: false, note: None, phase, restores, impact: None };
+    let create = |name: &str, phase: Phase| step(format!("CREATE TABLE {} ({} int);", t.sql(name), db.quote("id")), phase, false);
+    let rows = |name: &str| Verification { sql: format!("SELECT count(*) FROM {};", t.sql(name)), what: format!("{name} is empty"), message: "{n} rows".into() };
+    let mut plan = Plan {
+        steps: vec![
+            create("state", Phase::Before),
+            create("made", Phase::Inside),
+            step(format!("INSERT INTO {} VALUES (1), (2);", t.sql("made")), Phase::Inside, false),
+            create("later", Phase::After),
+            step(format!("DROP TABLE {};", t.sql("state")), Phase::After, true),
+        ],
+        verifications: vec![rows("state"), rows("made"), rows("state")],
+        ..Plan::default()
+    };
+    let password = db.password().map(crate::secret::Password::new);
+    let mut writer = db.driver().write(&t.target.ds, password.as_ref()).await.unwrap();
+    let o = execute(&mut *writer, &t.target.ds, false, None, &plan, &PlanOptions::default()).await.unwrap();
+    assert!(!o.ok, "{o:?}");
+    assert_eq!(o.verifications.iter().map(|v| (v.status, v.error.as_deref())).collect::<Vec<_>>(), [(Status::Ok, None), (Status::Failed, Some("2 rows")), (Status::Skipped, None)]);
+    let undone = Status::RolledBack;
+    assert_eq!(o.steps.iter().map(|s| s.status).collect::<Vec<_>>(), [Status::Ok, undone, undone, Status::Skipped, Status::Ok]);
+    let left = t.compare().await.1.db.tables;
+    assert_eq!(left.contains_key(&t.table("made")), !db.ddl_rolls_back(), "{left:?}");
+    assert!(!left.contains_key(&t.table("state")) && !left.contains_key(&t.table("later")), "{left:?}");
+
+    // The same plan, with nothing wrong.
+    plan.steps.remove(2);
+    plan.steps.iter_mut().for_each(|s| s.sql = s.sql.replace("made", "fine"));
+    plan.verifications = vec![rows("fine")];
+    let o = execute(&mut *writer, &t.target.ds, false, None, &plan, &PlanOptions::default()).await.unwrap();
+    assert!(o.ok && o.verifications[0].status == Status::Ok, "{o:?}");
+    let left = t.compare().await.1.db.tables;
+    assert!(left.contains_key(&t.table("fine")) && left.contains_key(&t.table("later")) && !left.contains_key(&t.table("state")), "{left:?}");
 }
 
 pub async fn hostile_names_stay_data<D: Database>(db: &D) {

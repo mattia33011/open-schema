@@ -73,6 +73,8 @@ fn bindings_are_up_to_date() {
         open_schema_core::compare::baseline::Meta::decl(&cfg),
         open_schema_core::plan::PlanOptions::decl(&cfg),
         open_schema_core::plan::Impact::decl(&cfg),
+        open_schema_core::plan::Phase::decl(&cfg),
+        open_schema_core::plan::Verification::decl(&cfg),
         open_schema_core::plan::Step::decl(&cfg),
         open_schema_core::plan::Plan::decl(&cfg),
         open_schema_core::export::ExportDoc::decl(&cfg),

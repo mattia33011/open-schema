@@ -28,7 +28,7 @@ const STATE = {
   view: VIEW, calls: [],
   ds: { datasources: [{ id: 'dev', name: 'Shop dev', dialect: 'postgres', host: 'localhost', port: 5432, database: 'shop_dev', user: 'dev', ssl: 'prefer' }], environments: [{ name: 'dev', color: '#4FC48D', protected: false, datasource: 'dev' }], protected: {}, baselines: {}, path: '/home/u/datasources.yaml' },
   compare: { id: 'dev', name: 'Shop dev', env: 'dev', protected: false, read_only: false, database: 'shop_dev', version: '17.2', ms: 600, first: true, synced_at: null, ignored: 0, unnamed: 0, warnings: [], uncommitted: [], changes: [change('a', 'coupons', 'Db', null, 'CREATE TABLE shop.coupons (id bigint);'), change('b', 'gift_cards', 'Project', 'CREATE TABLE shop.gift_cards (id bigint);', null)] },
-  steps: [{ sql: 'CREATE TABLE shop.gift_cards (id bigint);', item: 'b', destructive: false, note: null, transactional: true, impact: null }],
+  steps: [{ sql: 'CREATE TABLE shop.gift_cards (id bigint);', item: 'b', destructive: false, note: null, phase: 'inside', restores: false, impact: null }],
   git: { info: { installed: true, repo: true, user_name: 'Ada', user_email: 'ada@example.com', configured: true, branch: 'main', upstream: 'origin/main', ahead: 0, behind: 0, remotes: ['origin'], changed: ['schema/shop/orders.sql'], conflicts: [], merging: false, stash: false } },
   agents: { agents: [{ id: 'claude', name: 'Claude Code', bin: 'claude', launch: 'claude', file: '.mcp.json', steps: 'Start the server.', prompt_arg: '', found: true, linked: false }], command: null },
 };

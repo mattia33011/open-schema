@@ -131,7 +131,7 @@ fn new_tables_with_cyclic_fks() {
     assert!(pos(&v, "COMMENT ON TABLE s.a IS 'x'") > pos(&v, "ALTER TABLE s.b ADD CONSTRAINT b_a_id_fkey"));
     assert!(v.contains(&"COMMENT ON COLUMN s.a.id IS 'it''s';".to_string()));
     assert!(v.contains(&"ALTER TABLE s.a OWNER TO me;".to_string()));
-    assert!(steps.iter().skip(1).all(|s| !s.destructive && s.transactional && s.item.is_some()));
+    assert!(steps.iter().skip(1).all(|s| !s.destructive && s.phase == Phase::Inside && s.item.is_some()));
 }
 
 #[test]
@@ -293,9 +293,9 @@ fn not_valid_and_concurrently_options() {
     // New tables are created whole: checks inline, indexes plain; indexes of existing tables outside.
     assert!(v.iter().any(|s| s.starts_with("CREATE TABLE s.n") && s.contains("CHECK (id > 0)")));
     assert!(v.contains(&"CREATE INDEX n_i ON s.n (id);".to_string()));
-    let outside: Vec<&Step> = steps.iter().filter(|s| !s.transactional).collect();
+    let outside: Vec<&Step> = steps.iter().filter(|s| s.phase == Phase::After).collect();
     assert_eq!(outside.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(), ["CREATE UNIQUE INDEX CONCURRENTLY j ON s.t (a);", "CREATE INDEX CONCURRENTLY k ON s.t (a) WHERE a > 0;"]);
-    assert!(steps.iter().rev().take(2).all(|s| !s.transactional), "outside steps are last");
+    assert!(steps.iter().rev().take(2).all(|s| s.phase == Phase::After), "outside steps are last");
     // Already NOT VALID foreign key: left as it is; an unchanged FK is not validated again.
     let (steps, _) = mig_full("CREATE TABLE s.t (a int);", "CREATE TABLE s.t (a int);\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (a) NOT VALID;", &Renames::default(), &o);
     assert_eq!(steps_sql(&steps).len(), 1);
@@ -764,7 +764,7 @@ fn plan_opaque_that_cannot_be_dropped_is_excluded() {
 #[test]
 fn script_with_and_without_transaction() {
     let mut steps = steps_sql_full("CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);\nCREATE TABLE s.gone (x int);", "CREATE TABLE s.t (a int, b varchar(3));\nCREATE INDEX i2 ON s.t (a);");
-    steps.steps.push(Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some("multi\nline".into()), transactional: false, impact: None });
+    steps.steps.push(Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some("multi\nline".into()), phase: Phase::After, restores: false, impact: None });
     let o = PlanOptions { concurrently: true, ..PlanOptions::default() };
     let s = script(&steps, "header text", &o);
     assert!(s.starts_with("-- header text\nBEGIN;\n"));
@@ -779,14 +779,30 @@ fn script_with_and_without_transaction() {
     assert!(!s.contains("BEGIN") && !s.contains("COMMIT"));
     assert!(s.contains("SET check_function_bodies = false;"));
     // A non-destructive note has no prefix.
-    let s = script(&Plan { steps: vec![Step { sql: "X;".into(), item: None, destructive: false, note: Some("n".into()), transactional: true, impact: None }], excluded: vec![] }, "h", &o);
+    let s = script(&Plan { steps: vec![Step { sql: "X;".into(), item: None, destructive: false, note: Some("n".into()), phase: Phase::Inside, restores: false, impact: None }], ..Plan::default() }, "h", &o);
     assert_eq!(s, "-- h\n\n-- n\nX;\n");
     assert_eq!(script(&Plan::default(), "h", &PlanOptions::default()), "-- h\nBEGIN;\n\nCOMMIT;\n");
 }
 
+#[test]
+fn script_with_every_phase() {
+    let step = |sql: &str, phase: Phase, restores: bool| Step { sql: sql.into(), item: None, destructive: false, note: None, phase, restores, impact: None };
+    let p = Plan {
+        steps: vec![step("ON;", Phase::After, true), step("A;", Phase::Inside, false), step("OFF;", Phase::Before, false)],
+        verifications: vec![Verification { sql: "SELECT 0;".into(), what: "rows\nof t".into(), message: "{n}".into() }],
+        backup: true,
+        ..Plan::default()
+    };
+    let check = "-- VERIFICATION: rows of t. It must give 0";
+    let whole = format!("-- h\n-- First of all make a copy of the database\n\nOFF;\nBEGIN;\n\nA;\n\n{check}, otherwise ROLLBACK in place of COMMIT\nSELECT 0;\n\nCOMMIT;\n\n-- To run also when something before it fails\nON;\n");
+    assert_eq!(script(&p, "h", &PlanOptions::default()), whole);
+    let apart = script(&p, "h", &PlanOptions { single_transaction: false, ..PlanOptions::default() });
+    assert!(apart.contains(&format!("A;\n\n{check}\nSELECT 0;\n\n-- To run")) && !apart.contains("COMMIT"), "{apart}");
+}
+
 fn steps_sql_full(a: &str, b: &str) -> Plan {
     let (steps, excluded) = mig_full(a, b, &Renames::default(), &PlanOptions { concurrently: true, ..PlanOptions::default() });
-    Plan { steps, excluded }
+    Plan { steps, excluded, ..Plan::default() }
 }
 
 #[test]
@@ -846,7 +862,7 @@ fn hostile_names_are_always_quoted() {
         let (steps, _) = migrate(&sch(from), &sch(to), &Renames::default(), &PlanOptions::default(), &|r| r.to_string());
         assert_safe(&steps);
         // The whole script too: the hostile text stays inside comments, quotes and literals.
-        let script = script(&Plan { steps, excluded: vec![] }, "h", &PlanOptions::default());
+        let script = script(&Plan { steps, ..Plan::default() }, "h", &PlanOptions::default());
         let r = pg_query::parse(&script, 0).unwrap();
         assert!(!serde_json::to_string(&r.protobuf).unwrap().contains("\"sval\":\"victim\""));
     }
@@ -875,8 +891,8 @@ fn hostile_names_are_always_quoted() {
 #[test]
 fn script_header_and_notes_cannot_break_out_of_their_comment() {
     let hostile = "h\nDROP TABLE victim;\rDROP TABLE victim; --";
-    let step = Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some(hostile.into()), transactional: true, impact: None };
-    let s = script(&Plan { steps: vec![step], excluded: vec![] }, hostile, &PlanOptions::default());
+    let step = Step { sql: "SELECT 1;".into(), item: None, destructive: true, note: Some(hostile.into()), phase: Phase::Inside, restores: false, impact: None };
+    let s = script(&Plan { steps: vec![step], ..Plan::default() }, hostile, &PlanOptions::default());
     let r = pg_query::parse(&s, 0).unwrap();
     assert!(!serde_json::to_string(&r.protobuf).unwrap().contains("victim"), "{s:?}");
 }

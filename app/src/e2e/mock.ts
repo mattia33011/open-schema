@@ -2,7 +2,7 @@
 // test sets `window.__OPEN_SCHEMA_E2E__`; never part of a production build path.
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import type { ApplyResult, Datasource, Plan, PlanOptions, Step, SyncChoice, Conversion, DbsImport, Diagram, DiagramOp, ImportApplied, Op, ProjectView, ReviewItem, Table, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo } from '../api/bindings';
-import type { AgentsStatus, ApplyView, CloneScan, CompareView, DatasourcesView, FileChange, SchemaView, TestReport } from '../api/core';
+import type { AgentsStatus, ApplyView, Outcome, CloneScan, CompareView, DatasourcesView, FileChange, SchemaView, TestReport } from '../api/core';
 
 export interface E2EState {
   view: ProjectView;
@@ -46,6 +46,8 @@ export interface E2EState {
   failAt?: string;
   /** Something that fails after Applica has changed the database. */
   applyWarning?: string;
+  /** What the outcome of Apply has in place of the usual one. */
+  outcome?: Partial<Outcome>;
   /** Git as the window sees it; absent = Git not installed. Outcomes are consumed in order. */
   git?: { info: GitInfo; pulls?: PullOutcome[]; pushes?: PushOutcome[]; draft?: CommitDraft; refs?: RefInfo[]; diff?: ReviewItem[] };
 }
@@ -96,7 +98,7 @@ export function installMock() {
   let tables: Table[] = structuredClone(state.view.tables);
   const diagrams: Record<string, Diagram> = structuredClone(state.view.diagrams ?? {}) as Record<string, Diagram>;
   const ds: DatasourcesView | undefined = state.ds && structuredClone(state.ds);
-  let planned: Plan = { steps: [], excluded: [] };
+  let planned: Plan = { steps: [], excluded: [], verifications: [], backup: false };
   let token = 0;
   const gitInfo = () => state.git?.info ?? { installed: false, repo: false, user_name: null, user_email: null, configured: false, branch: null, upstream: null, ahead: 0, behind: 0, remotes: [], changed: [], conflicts: [], merging: false, stash: false } satisfies GitInfo;
   mockWindows('main');
@@ -251,7 +253,7 @@ export function installMock() {
         if (state.planError) throw state.planError;
         const { selected } = args as { selected: string[]; options: PlanOptions };
         const steps = (state.steps ?? []).filter((x) => x.item && selected.includes(x.item));
-        planned = { steps, excluded: [] };
+        planned = { steps, excluded: [], verifications: [], backup: false };
         const body = steps.map((x) => `${x.note ? `\n-- ${x.destructive ? 'DISTRUTTIVA: ' : ''}${x.note}` : ''}\n${x.sql}\n`).join('');
         const c = state.compare as CompareView;
         const built = { token: ++token, plan: planned, script: `-- progetto → ${c.database}\nBEGIN;\n${body}\nCOMMIT;\n`, database: c.database, protected: c.protected, read_only: c.read_only };
@@ -263,9 +265,9 @@ export function installMock() {
         if (planned.steps.some((x) => x.destructive) && !a.destructive) throw 'Il piano contiene operazioni distruttive non confermate';
         if (c.protected && a.confirm !== c.database) throw 'Ambiente protetto: digita il nome del database per confermare';
         const failed = planned.steps.findIndex((x) => x.item === state.failAt);
-        const steps = planned.steps.map((x, i) => ({ sql: x.sql, item: x.item, ms: 3 + i, rows: i === 0 ? 12408 : null, notices: i === 0 ? ['NOTICE: tabella riscritta'] : [],
+        const steps = planned.steps.map((x, i) => ({ sql: x.sql, item: x.item, phase: x.phase, ms: 3 + i, rows: i === 0 ? 12408 : null, notices: i === 0 ? ['NOTICE: tabella riscritta'] : [],
           status: failed < 0 ? 'Ok' as const : i < failed ? 'RolledBack' as const : i === failed ? 'Failed' as const : 'Skipped' as const, error: i === failed ? 'ERRORE: valore troppo lungo' : null }));
-        return { outcome: { steps, ok: failed < 0, ms: 1840, warning: state.applyWarning ?? null }, log: 'log dell’esecuzione' } satisfies ApplyView;
+        return { outcome: { steps, verifications: [], backup: null, ok: failed < 0, ms: 1840, warning: state.applyWarning ?? null, ...state.outcome }, log: 'log dell’esecuzione' } satisfies ApplyView;
       }
       case 'save_text': return `/tmp/${(args as { name: string }).name}`;
       default: throw `comando non simulato: ${cmd}`;

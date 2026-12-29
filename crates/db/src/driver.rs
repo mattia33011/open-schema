@@ -63,9 +63,17 @@ pub trait Writer: Send + Sync {
     /// Runs one statement. What the database refuses is in [`Ran::result`].
     fn run<'a>(&'a mut self, sql: &'a str) -> Answer<'a, Ran>;
 
+    /// Runs a query that returns one number, inside the transaction if one is open.
+    fn count<'a>(&'a mut self, sql: &'a str) -> Answer<'a, i64>;
+
     fn commit(&mut self) -> Answer<'_, ()>;
 
     fn rollback(&mut self) -> Answer<'_, ()>;
+
+    /// Copies the whole database and says where the copy is. Only for the plans that ask for it.
+    fn backup(&mut self) -> Answer<'_, String> {
+        Box::pin(async { Err(open_schema_core::lang::pick("Questo database non si può copiare", "This database cannot be copied").into()) })
+    }
 }
 
 /// The database a connection reached.
