@@ -306,3 +306,23 @@ fn casts_that_say_nothing_are_not_differences() {
         CREATE FUNCTION public.g(x numeric(5,2) DEFAULT -1, y varchar(5) DEFAULT 'a') RETURNS varchar(5) LANGUAGE sql VOLATILE COST 100 SET statement_timeout = 5000 SET timezone = 'UTC' AS 'SELECT 1';";
     assert_eq!(changes(&pg, &sch(sql), &read(&pg, "casts", sql).schema), []);
 }
+
+/// Constraints without a name, more commands in one statement, and what the model does not have (#210).
+#[test]
+fn what_an_alter_table_adds_is_compared_and_applied() {
+    let Some(pg) = Pg::start(None) else { return };
+    let empty = read(&pg, "nothing", "").schema;
+    let alter = |create: &str| format!("CREATE TABLE public.o (a int PRIMARY KEY); {create} TABLE public.x (a int, b int, c int NOT NULL);
+        ALTER TABLE public.x ADD PRIMARY KEY (a), ADD CHECK (b > 0), ADD CHECK (b < 9), ALTER b SET DEFAULT 3; ALTER TABLE public.x ADD UNIQUE (b); ALTER TABLE public.x ADD FOREIGN KEY (b) REFERENCES public.o;
+        ALTER TABLE public.x ALTER c ADD GENERATED ALWAYS AS IDENTITY (SEQUENCE NAME public.x_c_seq START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1);
+        ALTER TABLE public.x ENABLE ROW LEVEL SECURITY; CREATE POLICY p ON public.x USING (a > 1); CREATE STATISTICS public.st ON a, b FROM public.x;");
+    for (i, create) in ["CREATE", "CREATE UNLOGGED"].into_iter().enumerate() {
+        let sql = alter(create);
+        let project = sch(&sql);
+        assert_eq!(changes(&pg, &project, &read(&pg, &format!("one{i}"), &sql).schema), []);
+        let two = format!("two{i}");
+        read(&pg, &two, "");
+        run(&pg, &two, &empty, &project);
+        assert_eq!(pg.value(&two, "SELECT relrowsecurity || ' ' || (SELECT count(*) FROM pg_policy) || ' ' || (SELECT count(*) FROM pg_statistic_ext) FROM pg_class WHERE relname = 'x'"), "true 1 1");
+    }
+}

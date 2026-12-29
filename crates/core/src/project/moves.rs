@@ -274,6 +274,7 @@ pub(super) fn without_dropped(schema: &Schema, moves: &Moves, path: &str, text: 
             | Item::TableComment { table, .. }
             | Item::ColumnComment { table, .. }
             | Item::Owner { table, .. }
+            | Item::Several { table, .. }
             | Item::Column { table, .. } => gone.contains(table),
             Item::Opaque { .. } => false,
         };

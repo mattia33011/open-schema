@@ -1332,3 +1332,34 @@ fn expressions_on_a_column_of_another_type_are_read_again() {
     // PostgreSQL compares these as they are.
     assert_eq!(statements(&sql("text"), &sql("varchar(9)")).len(), 1);
 }
+
+/// What the model does not have comes with the table that is created, and only with it.
+#[test]
+fn the_statements_without_a_name_come_with_their_table() {
+    let extra = [
+        "ALTER TABLE s.t ENABLE ROW LEVEL SECURITY",
+        "ALTER TABLE s.t ADD CONSTRAINT e EXCLUDE USING gist (a WITH =)",
+        "CREATE POLICY p ON s.t USING (a > 0)",
+        "CREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING",
+        "CREATE STATISTICS s.st ON a, b FROM s.t",
+        "COMMENT ON CONSTRAINT k ON s.t IS 'x'",
+    ];
+    let others = "\nALTER TABLE s.t ATTACH PARTITION u DEFAULT;\nCOMMENT ON FUNCTION f() IS 'x';\nCOMMENT ON TRIGGER g ON u IS 'x';\nALTER INDEX i SET (fillfactor=50);\nCOMMENT ON CONSTRAINT z ON DOMAIN d IS 'x';";
+    for create in ["CREATE TABLE s.t (a int, b int, CONSTRAINT k CHECK (a > 0));", "CREATE UNLOGGED TABLE s.t (a int, b int, CONSTRAINT k CHECK (a > 0));"] {
+        let project = format!("{create}\n{};{}", extra.join(";\n"), others);
+        let d = ds("");
+        let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+        let (p, db) = (sch(&project), sch(""));
+        let cmp = compare(&p, &db, None, &o);
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let made = plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap();
+        let steps: Vec<&Step> = made.steps.iter().filter(|s| extra.iter().any(|e| s.sql.trim_end_matches(';') == *e)).collect();
+        assert_eq!(steps.len(), 6, "{:#?}", made.steps);
+        assert!(steps.iter().all(|s| s.item.as_ref() == Some(&ids[0])));
+        assert_eq!(made.steps.iter().filter(|s| s.sql.contains("FUNCTION") || s.sql.contains("ATTACH") || s.sql.contains(" u ") || s.sql.contains("INDEX i")).count(), 0);
+        // The table is there: nothing of it is run again.
+        let changed = sch(&project.replace("b int,", "b int, c int,"));
+        assert!(mig(create, &project).is_empty());
+        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("POLICY")));
+    }
+}

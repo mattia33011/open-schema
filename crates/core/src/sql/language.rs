@@ -168,6 +168,8 @@ pub trait Language: Sync {
 
     /// Relations the query of a view reads, as `schema.name`.
     fn view_deps(&self, sql: &str) -> BTreeSet<String>;
+    /// The table that a statement without a name is about.
+    fn about_table(&self, sql: &str) -> Option<QName>;
     /// The view that a statement kept as text comments.
     fn commented_view(&self, o: &Opaque) -> Option<QName>;
     fn is_view_comment(&self, sql: &str) -> bool;
