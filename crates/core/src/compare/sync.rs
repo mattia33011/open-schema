@@ -116,10 +116,7 @@ fn old_key(c: &Change) -> Option<ItemKey> {
     // Only tables and columns are renamed.
     let r = c.rename.as_ref()?;
     Some(if c.key.part == Part::Table {
-        // Almost always the same schema, whose name may have a dot.
-        let same = r.from.strip_prefix(&format!("{}.", c.key.name.schema)).map(|name| (c.key.name.schema.as_str(), name));
-        let (schema, name) = same.or_else(|| r.from.split_once('.')).unwrap_or((&c.key.name.schema, &r.from));
-        ItemKey::new(QName::new(schema, name), Part::Table)
+        ItemKey::new(r.old_table(&c.key.name), Part::Table)
     } else {
         ItemKey::new(c.key.name.clone(), Part::Column { name: r.from.clone() })
     })

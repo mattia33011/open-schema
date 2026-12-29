@@ -304,3 +304,16 @@ fn tables_asked_for_are_noted_for_the_app() {
     a.call("ddl", json!({ "tables": ["orders"] })).unwrap();
     assert_eq!(seen(), ["public.orders"]);
 }
+
+#[test]
+fn names_with_dots_are_found() {
+    let dir = project();
+    fs::write(dir.path().join("schema/dots.sql"), "CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d datetime);\n").unwrap();
+    let mut a = Agent::start(dir.path(), "test");
+    let v = a.call("describe", json!({ "names": ["a.b.t", "a.c.t"] })).unwrap();
+    assert_eq!((&v["items"][0]["table"]["name"], &v["missing"]), (&json!({ "schema": "a.b", "name": "t" }), &json!(["a.c.t"])));
+    a.call("usages", json!({ "table": "a.b.t" })).unwrap();
+    assert!(a.call("ddl", json!({ "tables": ["a.b.t"] })).unwrap()["sql"].as_str().unwrap().contains("\"a.b\".t"));
+    let v = a.call("validate", json!({ "table": "a.b.t" })).unwrap();
+    assert!(v["issues"].as_array().unwrap().iter().any(|i| i["code"] == "unknown-type" && i["object"] == "a.b.t.d"), "{v}");
+}

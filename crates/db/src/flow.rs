@@ -77,12 +77,9 @@ fn lint_errors(project: &Project) -> BTreeSet<QName> {
         .issues()
         .into_iter()
         .filter(|i| i.severity == Severity::Error)
-        .filter_map(|i| {
-            let from_object = i.object.as_deref().and_then(|o| {
-                let mut it = o.splitn(3, '.');
-                Some(QName::new(it.next()?, it.next()?))
-            });
-            from_object.or_else(|| i.file.as_deref().and_then(by_file))
+        .flat_map(|i| match i.object.as_deref() {
+            Some(o) => project.schema.named(o).cloned().collect::<Vec<_>>(),
+            None => i.file.as_deref().and_then(by_file).into_iter().collect(),
         })
         .collect()
 }

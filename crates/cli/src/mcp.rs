@@ -43,7 +43,11 @@ pub struct Server {
 }
 
 /// `schema.name`, or `name` in `public`.
-fn qname(s: &str) -> QName {
+fn qname(schema: &Schema, s: &str) -> QName {
+    // Names can have dots: one that exists is not split.
+    if let Some(q) = schema.named(s).find(|q| q.to_string() == s) {
+        return q.clone();
+    }
     match s.split_once('.') {
         Some((a, b)) => QName::new(a, b),
         None => QName::new("public", s),
@@ -449,10 +453,10 @@ impl Server {
     pub async fn describe(&self, Parameters(p): Parameters<NamesParams>) -> Result<Json<Description>, String> {
         let s = self.open()?;
         let schema = &s.project.schema;
-        self.reading(p.names.iter().map(|n| qname(n)).filter(|q| schema.tables.contains_key(q)).collect::<Vec<_>>().iter());
+        self.reading(p.names.iter().map(|n| qname(schema, n)).filter(|q| schema.tables.contains_key(q)).collect::<Vec<_>>().iter());
         let (mut items, mut missing) = (vec![], vec![]);
         for n in p.names {
-            let q = qname(&n);
+            let q = qname(schema, &n);
             if let Some(t) = schema.tables.get(&q) {
                 items.push(Described { name: q.to_string(), kind: "table".into(), sql: write_table(t), table: Some(t.clone()) });
                 continue;
@@ -495,7 +499,7 @@ impl Server {
     #[tool(description = "What uses a table or one of its columns: foreign keys, indexes, checks, triggers, views, functions, diagrams. `exact: false` = found by text only.", annotations(read_only_hint = true))]
     pub async fn usages(&self, Parameters(p): Parameters<UsagesParams>) -> Result<Json<Usages>, String> {
         let s = self.open()?;
-        let q = qname(&p.table);
+        let q = qname(&s.project.schema, &p.table);
         if !s.project.schema.tables.contains_key(&q) {
             return Err(open_schema_core::tr!("Tabella {q} inesistente", "Table {q} does not exist"));
         }
@@ -508,7 +512,7 @@ impl Server {
         let s = self.open()?;
         let mut issues = s.issues();
         if let Some(t) = p.table.as_deref() {
-            let key = qname(t).to_string();
+            let key = qname(&s.project.schema, t).to_string();
             issues.retain(|i| i.object.as_ref().is_some_and(|o| *o == key || o.starts_with(&format!("{key}."))));
         }
         let (issues, total, next_cursor) = page(issues, p.cursor.as_deref(), p.limit)?;
@@ -526,7 +530,7 @@ impl Server {
                 open_schema_core::ddl::full_script(schema)?.join("\n\n") + "\n"
             }
             Some(names) => {
-                let tables = names.iter().map(|n| schema.tables.get(&qname(n)).ok_or_else(|| open_schema_core::tr!("Tabella {} inesistente", "Table {} does not exist", qname(n)))).collect::<Result<Vec<_>, _>>()?;
+                let tables = names.iter().map(|n| schema.tables.get(&qname(schema, n)).ok_or_else(|| open_schema_core::tr!("Tabella {} inesistente", "Table {} does not exist", qname(schema, n)))).collect::<Result<Vec<_>, _>>()?;
                 self.reading(tables.iter().map(|t| &t.name));
                 tables.into_iter().map(write_table).collect::<Vec<_>>().join("\n")
             }

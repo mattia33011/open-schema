@@ -277,7 +277,7 @@ export default function App() {
   useEffect(() => {
     if (!selected || !view?.tables.some((t) => tkey(t) === selected)) return;
     let live = true;
-    core.usages(parseKey(selected), null).then((list) => live && setUsages({ key: selected, list }), () => live && setUsages({ key: selected, list: [] }));
+    core.usages(parseKey(selected, view.tables), null).then((list) => live && setUsages({ key: selected, list }), () => live && setUsages({ key: selected, list: [] }));
     return () => { live = false; };
   }, [selected, view]);
   const usagesOf = (key: string) => (usages?.key === key ? usages.list : undefined);
@@ -288,7 +288,7 @@ export default function App() {
   /** Renames (or moves to another schema). When views, functions or triggers use the table, the user
    * confirms first; the promise resolves once the answer is in (an error text when cancelled). */
   const renameTable = async (key: string, to: QName): Promise<string | undefined> => {
-    const q = parseKey(key), dest = `${to.schema}.${to.name}`;
+    const q = parseKey(key, tables), dest = `${to.schema}.${to.name}`;
     const go = async () => {
       const err = await apply([{ kind: 'Model', op: 'RenameTable', table: q, new_name: to }]);
       if (!err) setSelected(dest);
@@ -313,7 +313,7 @@ export default function App() {
     setConfirm({
       title: tr('Eliminare {0}?', 'Delete {0}?', key), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
       body: <>{tr('Il file della tabella viene rimosso dal Progetto', 'The table\'s file is removed from the Project')}{refs.length ? <>{tr(', insieme alle chiavi esterne di ', ', together with the foreign keys of ')}<span className="mono">{refs.join(', ')}</span></> : ''}{tr('. Puoi annullare con Ctrl+Z.', '. You can undo it with Ctrl+Z.')}{handList(byHand(key))}</>,
-      onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key) }]))) setSelected(undefined); },
+      onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key, tables) }]))) setSelected(undefined); },
     });
   };
 
@@ -512,7 +512,7 @@ export default function App() {
       if (mod && k === 'z') { e.preventDefault(); travel(e.shiftKey ? 'redo' : 'undo'); }
       else if (mod && k === 'y') { e.preventDefault(); travel('redo'); }
       else if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); askDeleteTable(selected); }
-      else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); addTable(selected ? parseKey(selected).schema : 'public'); }
+      else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); addTable(selected ? parseKey(selected, tables).schema : 'public'); }
       else if (e.key === 'Escape') setSelected(undefined);
     };
   });
@@ -583,13 +583,13 @@ export default function App() {
               <Canvas tables={shown} layout={layout} bad={bad} review={marks} reading={agentReading} reviewAt={groups.find((g) => g.key === reviewKey)?.table}
                 reviewBar={groups.length > 0 && !pending && <ReviewBar groups={groups} at={reviewKey} onGo={(g) => showChange(g.key)} onAccept={(g) => void answer(g, 'Accept')} onReject={(g) => void answer(g, 'Reject')} />}
                 selected={selected} onSelect={setSelected}
-                onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected).schema : 'public', at)}
+                onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected, tables).schema : 'public', at)}
                 ghosts={ghosts} onDdl={pending?.mode === 'dialog' ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
                 diagram={diagram} path={diagramPath}
                 onDiagramOps={(ops, key) => apply([...(diagram ? [] : createOps(diagramPath, layout)), ...ops], key)}
                 onAskName={(title, initial, done) => setPrompt({ title, label: tr('Nome', 'Name'), initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
                 onLink={link} onCardinality={setCardinality} onDeleteTable={askDeleteTable} onReadData={readData}
-                onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table), name }])}
+                onDropFk={(table, name) => void apply([{ kind: 'Model', op: 'DropForeignKey', table: parseKey(table, tables), name }])}
                 onAnalyze={analyzer ? analyze : undefined}
                 onAutoLayout={arrange} onExport={(img) => void exportDiagram(img)} exporter={exporter} focus={focus} onFocused={() => setFocus(undefined)} />
               {((pending?.mode === 'canvas' && pending.review) || (selTable && !pending && !floating)) && (
@@ -670,7 +670,7 @@ export default function App() {
             moveDock('right');
             startAgents(list.map((a) => ({ title: a.name, launch: a.launch })));
           }} />}
-        {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading).schema} name={parseKey(reading).name} onClose={() => setReading(undefined)} />}
+        {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading, tables).schema} name={parseKey(reading, tables).name} onClose={() => setReading(undefined)} />}
         {dsDialog === 'config' && ds && <DatasourceDialog view={ds} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
         {dsDialog && dsDialog !== 'config' && view && env?.datasource && (() => {
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };

@@ -52,6 +52,16 @@ pub struct Rename {
     pub proposed: bool,
 }
 
+impl Rename {
+    /// The old name of a table that is now `now`.
+    pub(crate) fn old_table(&self, now: &QName) -> QName {
+        // Almost always the same schema, whose name may have a dot.
+        let same = self.from.strip_prefix(now.schema.as_str()).and_then(|t| t.strip_prefix('.')).map(|name| (now.schema.as_str(), name));
+        let (schema, name) = same.or_else(|| self.from.split_once('.')).unwrap_or((&now.schema, &self.from));
+        QName::new(schema, name)
+    }
+}
+
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -17,6 +17,7 @@ describe('keys', () => {
   test('qkey and parseKey round-trip, names may contain dots', () => {
     expect(qkey({ schema: 'store', name: 'a.b' })).toBe('store.a.b');
     expect(parseKey('store.a.b')).toEqual({ schema: 'store', name: 'a.b' });
+    expect(parseKey('a.b.t', [table('a.b', 't')])).toEqual({ schema: 'a.b', name: 't' });
   });
 });
 
