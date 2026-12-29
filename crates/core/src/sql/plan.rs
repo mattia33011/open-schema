@@ -1427,7 +1427,12 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     leaving.extend(of_functions(remade_functions(&ga, &gb)).chain(views_reading(&retyped, &ga)).chain(others_reading(&retyped, &ga)));
     // Also what reads a table whose name goes to a view.
     let replaced: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "view" && cur.tables.contains_key(q)).map(|(_, q)| q.clone()).collect();
-    let reads = |((k, _), v): &(&(String, QName), &Vec<&Opaque>)| !replaced.is_empty() && (k == "view" || (k == "function" && is_atomic(v))) && v.iter().any(|o| !relations(&o.sql).is_disjoint(&replaced));
+    let reads = |((k, _), v): &(&(String, QName), &Vec<&Opaque>)| {
+        let whole = |o: &Opaque| (k == "view" || (k == "function" && is_atomic(v))) && !relations(&o.sql).is_disjoint(&replaced);
+        // The rows of a table are a type too.
+        let rows = |o: &Opaque| matches!(k.as_str(), "view" | "function") && replaced.iter().any(|q| super::order::names_type(&o.sql, q));
+        !replaced.is_empty() && v.iter().any(|o| whole(o) || rows(o))
+    };
     leaving.extend(ga.iter().filter(reads).map(|(kq, _)| kq.clone()));
     // Unless something in place depends on it: then it is left as it is.
     let kept = names.kept(&cur, &stale, &|q| gb.contains_key(&("function".to_string(), q.clone())));
