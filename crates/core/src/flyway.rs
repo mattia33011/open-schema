@@ -270,6 +270,8 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
     // Views the versioned file drops.
     let mut dropped: BTreeSet<String> = BTreeSet::new();
+    // The functions replaced in place, as the plan writes them: `CREATE` alone would find them there.
+    let mut replaced: Vec<String> = vec![];
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || lang.local_setting(&s.sql).is_none()) {
         let (kind, name) = s.item.as_deref().and_then(|i| i.split_once(':')).unwrap_or_default();
@@ -294,8 +296,16 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 if kind == "view" && has("view") && !has("grant") {
                     sql = format!("-- {}\n{sql}", crate::lang::pick("La vista viene ricreata: i permessi che non sono nel Progetto si perdono", "The view is created again: privileges that are not in the Project are lost"));
                 }
+            } else if kind == "view" && sql.starts_with("ALTER ") && sql.contains(" RENAME TO ") {
+                // A view that leaves its name before it is dropped: on an empty database it is not there.
+                if let Some(view) = old.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).find(|q| object_name(q) == name) {
+                    sql = lang.if_view_exists(view, &sql);
+                }
             } else if kind != "function" || !early.contains(&name.rsplit('.').next().unwrap_or(name).to_lowercase()) {
                 changed.insert((kind.to_string(), name.to_string()));
+                if kind == "function" {
+                    replaced.push(sql);
+                }
                 continue;
             }
         }
@@ -342,6 +352,12 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     // while its text stays the same says so.
     let before = repeatables(lang, old, from, &pick).0;
     for mut f in repeatables(lang, current, from, &pick).0 {
+        for own in current.opaque.iter().filter(|o| o.kind == "function" && pick(o)).map(|o| terminate(&o.sql)) {
+            let same = |sql: &&String| **sql != own && own.get("CREATE".len()..).is_some_and(|rest| sql.strip_prefix("CREATE OR REPLACE") == Some(rest));
+            if let Some(sql) = replaced.iter().find(same) {
+                f.sql = f.sql.replace(&format!("\n{own}\n"), &format!("\n{sql}\n"));
+            }
+        }
         if before.contains(&f) {
             f.sql.push_str(&format!("\n-- open-schema: again {ts}\n"));
         }
