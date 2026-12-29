@@ -9,6 +9,7 @@ use crate::model::*;
 pub use config::Config;
 pub use diagram::Diagram;
 use moves::{Leaving, Rendered};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -101,7 +102,7 @@ impl Project {
         for p in sql_files {
             let path = rel(&root, &p);
             let Some(text) = read_text(&p, &path, &mut issues, &mut invalid_files) else { continue };
-            match lang.clone().and_then(|l| l.parse(&text)) {
+            match lang.clone().and_then(|l| l.parse(&unix_lines(&text))) {
                 Ok((stmts, iss)) => {
                     if !stmts.is_empty() {
                         owned.insert(path.clone());
@@ -375,6 +376,13 @@ impl Project {
     pub fn known_content(&self, path: &str) -> Option<&str> {
         self.on_disk.get(path).map(String::as_str)
     }
+}
+
+/// The text of a file whose lines all end the Windows way, as Git checks it out there, with the line
+/// ends it was committed with. In any other file a `\r` is part of a value, written by [`Project::save`].
+fn unix_lines(text: &str) -> Cow<'_, str> {
+    let windows = text.matches("\r\n").count();
+    if windows > 0 && windows == text.matches('\n').count() { text.replace("\r\n", "\n").into() } else { text.into() }
 }
 
 /// Reads a project file as UTF-8. Unreadable or non-UTF-8 files become `invalid-file` issues (and

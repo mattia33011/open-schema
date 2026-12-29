@@ -451,3 +451,25 @@ async fn sync_of_renames_made_in_the_database_leaves_nothing() {
         assert!(c.cmp.changes.iter().all(|x| x.side == Side::Project && x.db.is_none()), "{sql}: {:#?}", c.cmp.changes);
     }
 }
+
+/// Functions written on Windows, or with spaces at the end of a line, have them in their body.
+#[tokio::test]
+async fn sync_keeps_the_exact_text_of_bodies_and_strings() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    align(&s, "dev").await;
+    pg.psql(
+        "dev",
+        "CREATE FUNCTION public.f() RETURNS int LANGUAGE plpgsql AS $$\r\nBEGIN\r\n  RETURN 1;  \r\nEND\r\n$$;
+        CREATE FUNCTION public.g() RETURNS text LANGUAGE sql AS $$  \nSELECT 'a  \nb';\t\n$$;
+        CREATE TYPE public.odd AS ENUM ('a \nb', 'c'); CREATE VIEW public.w AS SELECT 'a \nb'::text AS x",
+    )
+    .unwrap();
+    sync_all(&s, "dev").await;
+    assert_clean(&s, "dev").await;
+    // Back in a new database, they are the same.
+    pg.psql("postgres", "CREATE DATABASE again").unwrap();
+    pg.psql("again", &full_script(&Project::open(s.root()).unwrap().schema).unwrap().join("\n\n")).unwrap();
+    let body = "SELECT string_agg(md5(prosrc), ',' ORDER BY proname) FROM pg_proc WHERE proname IN ('f', 'g')";
+    assert_eq!(pg.value("again", body), pg.value("dev", body));
+}

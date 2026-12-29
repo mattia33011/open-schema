@@ -3,6 +3,7 @@
 
 use super::pg::{literal, quote_ident, quote_list, quote_qname};
 use crate::model::*;
+use pg_query::protobuf::Token;
 use std::fmt::Write;
 
 fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
@@ -169,7 +170,34 @@ pub fn terminate(sql: &str) -> String {
 pub fn write_opaque(o: &Opaque) -> String {
     let mut s = String::new();
     annotations(&mut s, &o.annotations, "");
-    let body: Vec<&str> = o.sql.lines().map(str::trim_end).collect();
-    let _ = writeln!(s, "{}", terminate(&body.join("\n")));
+    let _ = writeln!(s, "{}", terminate(&trim_lines(&o.sql)));
     s
+}
+
+/// `sql` without the spaces at the end of its lines, except inside a string or the body of a function:
+/// there they are part of the value.
+fn trim_lines(sql: &str) -> String {
+    let lines = |s: &str| s.split('\n').map(str::trim_end).collect::<Vec<_>>().join("\n");
+    if sql.lines().all(|l| l.trim_end() == l) && !sql.contains('\r') {
+        return sql.to_string();
+    }
+    let Ok(tokens) = pg_query::scan_tokens(sql) else { return sql.to_string() };
+    let (mut out, mut at) = (String::new(), 0);
+    let comment = |t: i32| t == Token::SqlComment as i32 || t == Token::CComment as i32;
+    for t in tokens.iter().filter(|t| !comment(t.token)) {
+        let (start, end) = (t.start as usize, t.end as usize);
+        if sql[start..end].contains('\n') {
+            // What comes before is on the same line as the token: its last piece keeps its spaces.
+            let (before, last) = sql[at..start].rsplit_once('\n').map_or(("", &sql[at..start]), |(b, l)| (b, l));
+            if before.len() + last.len() < start - at {
+                out.push_str(&lines(before));
+                out.push('\n');
+            }
+            out.push_str(last);
+            out.push_str(&sql[start..end]);
+            at = end;
+        }
+    }
+    out.push_str(&lines(&sql[at..]));
+    out
 }
