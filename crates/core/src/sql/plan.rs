@@ -1654,6 +1654,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             }
         }
     }
+    for (kq, _) in drops.iter().filter(|(kq, _)| kq.0 == "type" && gb.contains_key(kq)) {
+        if let Some(owner) = cur.type_owners.get(&kq.1) {
+            ph.props.push(st(format!("ALTER TYPE {} OWNER TO {}", quote_qname(&kq.1), quote_ident(owner)), &key(&kq.1, Part::Object { object: "type".into() })));
+        }
+    }
     // The texts of what goes last, by its item, for the order among them.
     let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (without_row_calls(&cur, t), key(&t.name, Part::Table).id())).map(|(t, id)| (id, std::iter::once(create_statement(&t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
     for i in order {

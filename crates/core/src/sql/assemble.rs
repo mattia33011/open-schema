@@ -1,7 +1,7 @@
 //! Statements from all files → one [`Schema`]. The content wins over the path (SPEC §2.2): an index
 //! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
 
-use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT, SEQUENCE_PART};
+use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT, ROLE_PART};
 use crate::dialect::Dialect;
 use crate::model::*;
 use pg_query::protobuf::{ConstrType, SortByDir, SortByNulls};
@@ -54,7 +54,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
         .chain(rest.iter().filter_map(|(_, s)| match &s.item {
             // A GRANT names its object but is not one, and so does a part of a table.
-            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | SEQUENCE_PART | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
+            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | ROLE_PART | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
             _ => None,
         }))
         .collect();
@@ -141,8 +141,8 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 let (kind, name) = match super::comments::parse(&sql).filter(|_| kind == OBJECT_COMMENT) {
                     Some(c) if objects.contains(&(c.kind.to_string(), c.name.clone())) => (c.kind.to_string(), name),
                     Some(_) => ("other".into(), None),
-                    None if kind == SEQUENCE_PART => match name.filter(|n| opaque_kinds.get(n).is_some_and(|k| k == "sequence")) {
-                        Some(n) => ("sequence".into(), Some(n)),
+                    None if kind == ROLE_PART => match name.as_ref().and_then(|n| opaque_kinds.get(n)).filter(|k| matches!(k.as_str(), "sequence" | "view")) {
+                        Some(k) => (k.clone(), name),
                         None => ("other".into(), None),
                     },
                     None => (kind, name),

@@ -1653,3 +1653,18 @@ fn the_role_that_owns_a_sequence_counts_where_the_project_states_it() {
     let at = |t: &str| script.iter().position(|s| s.contains(t)).unwrap();
     assert!(at("OWNED BY") < at("TABLE s.t OWNER") && at("TABLE s.t OWNER") < at("SEQUENCE s.q OWNER"), "{script:#?}");
 }
+
+/// `ALTER VIEW … OWNER TO` counts as `ALTER TABLE … OWNER TO` (#284).
+#[test]
+fn the_owner_of_a_view_has_two_ways() {
+    let d = ds("");
+    let o = opts(&d);
+    for (view, word) in [("CREATE VIEW v AS SELECT 1 AS a;", "VIEW v"), ("CREATE MATERIALIZED VIEW v AS SELECT 1 AS a;", "MATERIALIZED VIEW public.v")] {
+        let of = |word: &str, role: &str| format!("{view} ALTER {word} OWNER TO {role};");
+        assert!(run(&of(word, "x"), &of("TABLE public.v", "x"), None, &o).changes.is_empty());
+        assert_eq!(ids(&run(&of(word, "x"), &of("TABLE public.v", "y"), None, &o)), ["view:public.v"]);
+        assert!(run(view, &of("TABLE public.v", "y"), None, &o).changes.is_empty());
+    }
+    // Of a view that the Project does not have, it has no name.
+    assert_eq!(sch("ALTER VIEW v OWNER TO x;").opaque[0].name, None);
+}

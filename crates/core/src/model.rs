@@ -256,6 +256,9 @@ pub struct Schema {
     /// it is never a difference, and a function that has to be created again gets it back.
     #[serde(skip)]
     pub function_rights: BTreeMap<String, FunctionRights>,
+    /// Who owns each type of a database: as above.
+    #[serde(skip)]
+    pub type_owners: BTreeMap<QName, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
