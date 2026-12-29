@@ -279,3 +279,51 @@ fn expressions_follow_the_type_of_their_column() {
         run(&pg, &name, &a, &b);
     }
 }
+
+/// Objects of different kinds that need one another, against the usual order of the kinds.
+#[test]
+fn every_kind_of_object_follows_what_it_needs() {
+    let Some(pg) = Pg::start(None) else { return };
+    let schemas = [
+        // Functions that return a table and a view, and a view that reads them.
+        "CREATE TABLE public.x (a int, b int); CREATE VIEW public.w AS SELECT a FROM public.x;
+        CREATE FUNCTION public.f() RETURNS SETOF public.x LANGUAGE sql STABLE AS 'SELECT * FROM public.x';
+        CREATE FUNCTION public.g() RETURNS SETOF public.w LANGUAGE sql STABLE AS 'SELECT * FROM public.w';
+        CREATE VIEW public.v AS SELECT f.a, g.a AS b FROM public.f() f, public.g() g;",
+        // Bodies that read views, for a view and for a default.
+        "CREATE TABLE public.x (a int, b int); CREATE VIEW public.w AS SELECT a FROM public.x;
+        CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT w.a FROM public.w; END;
+        CREATE VIEW public.v AS SELECT public.g() AS a;
+        CREATE FUNCTION public.h() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT v.a FROM public.v; END;
+        CREATE TABLE public.a (q int DEFAULT public.h(), n int); CREATE INDEX i ON public.a (n);",
+        // Types made of the rows of a table, and a function for an index.
+        "CREATE TABLE public.x (a int, b int); CREATE TYPE public.t AS (r public.x); CREATE TABLE public.a (q public.x, r public.t);
+        CREATE FUNCTION public.f(q int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE INDEX i ON public.x (public.f(a));",
+        // Tables kept as text: partitions, inheritance, foreign keys both ways.
+        "CREATE TABLE public.z (a int, b int) PARTITION BY LIST (a); CREATE TABLE public.p PARTITION OF public.z FOR VALUES IN (1);
+        CREATE UNLOGGED TABLE public.c (a int, b int, CONSTRAINT cp PRIMARY KEY (a)); CREATE UNLOGGED TABLE public.d (a int, b int, CONSTRAINT dp PRIMARY KEY (a));
+        ALTER TABLE public.c ADD CONSTRAINT cd FOREIGN KEY (b) REFERENCES public.d (a); ALTER TABLE public.d ADD CONSTRAINT dc FOREIGN KEY (b) REFERENCES public.c (a);
+        COMMENT ON TABLE public.p IS 'one'; COMMENT ON COLUMN public.c.b IS 'two';",
+        "CREATE SCHEMA e; CREATE EXTENSION hstore SCHEMA e; CREATE TABLE public.x (a e.hstore);",
+    ];
+    let empty = read(&pg, "empty", "").schema;
+    for (i, sql) in schemas.iter().enumerate() {
+        let (one, two, three) = (format!("one{i}"), format!("two{i}"), format!("three{i}"));
+        let all = read(&pg, &one, sql).schema;
+        read(&pg, &two, "");
+        run(&pg, &two, &empty, &all);
+        run(&pg, &one, &all, &empty);
+        let script = open_schema_core::ddl::full_script(&all).unwrap().join("\n");
+        assert_eq!(changes(&pg, &all, &read(&pg, &three, &script).schema), [], "{script}");
+    }
+}
+
+/// A new column whose default calls a function that reads a new table.
+#[test]
+fn new_columns_wait_for_the_function_of_their_default() {
+    let Some(pg) = Pg::start(None) else { return };
+    let a = read(&pg, "one", "CREATE TABLE public.x (a int);").schema;
+    let b = read(&pg, "two", "CREATE TABLE public.y (q int); CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(y.q) FROM public.y; END;
+        CREATE TABLE public.x (a bigint DEFAULT public.f() NOT NULL, b int DEFAULT public.f() NOT NULL, CONSTRAINT k CHECK (b > 0)); CREATE INDEX i ON public.x (b);").schema;
+    run(&pg, "one", &a, &b);
+}

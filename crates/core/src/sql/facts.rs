@@ -7,7 +7,7 @@ use pg_query::NodeEnum;
 use std::collections::BTreeSet;
 
 /// Types Postgres knows without extensions (canonical short spelling, without modifiers).
-const BUILTIN_TYPES: &[&str] = &[
+pub(super) const BUILTIN_TYPES: &[&str] = &[
     "smallint", "integer", "bigint", "numeric", "decimal", "real", "double precision", "float", "smallserial", "serial", "bigserial", "money", "char",
     "character", "varchar", "character varying", "bpchar", "text", "bytea", "timestamp", "timestamptz", "date", "time", "timetz", "interval", "boolean",
     "bit", "varbit", "bit varying", "point", "line", "lseg", "box", "path", "polygon", "circle", "cidr", "inet", "macaddr", "macaddr8", "tsvector",
@@ -88,7 +88,7 @@ pub(super) fn family(t: &str, user: &UserTypes, depth: u8) -> String {
 }
 
 /// A type name as (schema, name), quotes removed: `"Name"` → (None, Name), `store.kind` → (store, kind).
-fn type_name(base: &str) -> (Option<String>, String) {
+pub(super) fn type_name(base: &str) -> (Option<String>, String) {
     let mut parts = vec![];
     let mut cur = String::new();
     let mut quoted = false;

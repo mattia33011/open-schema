@@ -1332,3 +1332,70 @@ fn expressions_on_a_column_of_another_type_are_read_again() {
     // PostgreSQL compares these as they are.
     assert_eq!(statements(&sql("text"), &sql("varchar(9)")).len(), 1);
 }
+
+/// The first name of each step, in their order.
+fn made(steps: &[String], names: &[&str]) -> Vec<String> {
+    let first = |s: &String| s.split_once("public.")?.1.split(|c: char| !c.is_alphanumeric()).next().map(String::from);
+    steps.iter().filter_map(first).filter(|n| names.contains(&n.as_str())).collect()
+}
+
+#[test]
+fn objects_of_every_kind_follow_what_they_need() {
+    // The tables are `b` and `f`, the views `a` and `d`; each function reads the one before it.
+    let sql = "CREATE TABLE public.f (x int); CREATE VIEW public.d AS SELECT f.x FROM public.f;
+        CREATE FUNCTION public.e() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT d.x FROM public.d; END;
+        CREATE VIEW public.a AS SELECT public.e() AS x; CREATE FUNCTION public.c() RETURNS SETOF public.a LANGUAGE sql AS 'SELECT 1';
+        CREATE TABLE public.b (y int DEFAULT public.c());";
+    let names = ["f", "d", "e", "a", "c", "b"];
+    assert_eq!(made(&mig("", sql), &names), names);
+    assert_eq!(made(&open_schema_core::ddl::full_script(&sch(sql)).unwrap(), &names), names);
+    let mut back = names.to_vec();
+    back.reverse();
+    assert_eq!(made(&mig(sql, ""), &names), back);
+}
+
+#[test]
+fn names_are_found_wherever_a_statement_has_them() {
+    // Each object needs `z`, and would come before it.
+    for (z, a) in [
+        ("CREATE TABLE public.z (i int);", "CREATE FUNCTION public.a(q public.z.i%TYPE) RETURNS int LANGUAGE sql AS 'SELECT 1';"),
+        ("CREATE TYPE public.z AS RANGE (subtype = int);", "CREATE DOMAIN public.a AS public.z;"),
+        ("CREATE TYPE public.z AS (i int);", "CREATE TYPE public.a AS (q public.z[]);"),
+        ("CREATE SEQUENCE public.z;", "CREATE FUNCTION public.a() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT nextval('public.z') + 1; END;"),
+        ("CREATE SEQUENCE public.\"Z z\";", "CREATE FUNCTION public.a(q regclass DEFAULT 'public.\"Z z\"'::regclass) RETURNS int LANGUAGE sql AS 'SELECT 1';"),
+        ("CREATE MATERIALIZED VIEW public.z AS SELECT 1 AS i;", "CREATE FUNCTION public.a() RETURNS SETOF public.z LANGUAGE sql AS 'SELECT 1';"),
+        ("CREATE FUNCTION public.z(i int, j int) RETURNS int LANGUAGE sql AS 'SELECT 1';", "CREATE AGGREGATE public.a(int) (SFUNC = public.z, STYPE = int);"),
+    ] {
+        let v = mig("", &format!("{a}{z}"));
+        assert!(v[0].to_lowercase().contains("public.z") || v[0].contains("Z z"), "{v:#?}");
+    }
+    // Names of the database itself in other places than a call.
+    assert_eq!(mig("", "CREATE TABLE public.x (r regclass); CREATE FUNCTION public.nextval(i int) RETURNS int LANGUAGE sql AS 'SELECT 1';").len(), 2);
+    let v = mig("", "CREATE EXTENSION hstore SCHEMA e; CREATE SCHEMA e;");
+    assert!(v[0].starts_with("CREATE SCHEMA e"), "{v:#?}");
+}
+
+#[test]
+fn text_tables_that_point_at_each_other_are_made_and_dropped() {
+    let sql = "CREATE UNLOGGED TABLE public.a (i int, j int); ALTER TABLE public.a ADD CONSTRAINT ab FOREIGN KEY (j) REFERENCES public.b (i); ALTER TABLE public.a ADD CONSTRAINT ap PRIMARY KEY (i);
+        CREATE UNLOGGED TABLE public.b (i int, j int); ALTER TABLE public.b ADD CONSTRAINT ba FOREIGN KEY (j) REFERENCES public.a (i); CREATE UNIQUE INDEX bi ON public.b (i);
+        COMMENT ON COLUMN public.b.j IS 'x';";
+    for v in [mig("", sql), open_schema_core::ddl::full_script(&sch(sql)).unwrap()] {
+        assert!(pos(&v, "CREATE UNIQUE INDEX bi") < pos(&v, "ALTER TABLE public.a ADD CONSTRAINT ab"), "{v:#?}");
+        assert!(pos(&v, "ALTER TABLE public.a ADD CONSTRAINT ap") < pos(&v, "ALTER TABLE public.b ADD CONSTRAINT ba"), "{v:#?}");
+        assert!(pos(&v, "CREATE UNLOGGED TABLE public.b") < pos(&v, "COMMENT ON COLUMN public.b.j"), "{v:#?}");
+    }
+    let v = mig(sql, "");
+    assert_eq!(v, ["ALTER TABLE public.b DROP CONSTRAINT ba;", "DROP TABLE public.a;", "DROP TABLE public.b;"]);
+}
+
+#[test]
+fn a_function_goes_between_the_columns_it_reads_and_the_ones_that_call_it() {
+    let v = mig("CREATE TABLE public.x (a int); CREATE TABLE public.y (q int);",
+        "CREATE TABLE public.x (a int, b int DEFAULT public.f()); CREATE INDEX i ON public.x (b); CREATE TABLE public.y (q bigint, r int);
+        CREATE FUNCTION public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT y.r FROM public.y; END;");
+    let at = |s: &str| pos(&v, s);
+    assert!(at("ALTER TABLE public.y ALTER COLUMN q TYPE bigint") < at("CREATE FUNCTION public.f"), "{v:#?}");
+    assert!(at("ALTER TABLE public.y ADD COLUMN r") < at("CREATE FUNCTION public.f"), "{v:#?}");
+    assert!(at("CREATE FUNCTION public.f") < at("ALTER TABLE public.x ADD COLUMN b") && at("ALTER TABLE public.x ADD COLUMN b") < at("CREATE INDEX i"), "{v:#?}");
+}
