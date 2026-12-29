@@ -120,6 +120,10 @@ fn read(sql: &str) -> Names {
         NodeEnum::CreateEnumStmt(t) => (&[Space::Type], list(&t.type_name)),
         NodeEnum::CreateRangeStmt(t) => (&[Space::Type], list(&t.type_name)),
         NodeEnum::CreateDomainStmt(t) => (&[Space::Type], list(&t.domainname)),
+        NodeEnum::AlterDomainStmt(d) => {
+            out.uses.extend(list(&d.type_name).map(|q| (Space::Type, q)));
+            (&[], None)
+        }
         NodeEnum::CompositeTypeStmt(t) => (&[Space::Type], relation(&t.typevar)),
         NodeEnum::CreateSeqStmt(s) => (&[Space::Relation], relation(&s.sequence)),
         NodeEnum::CreateFunctionStmt(f) => (&[Space::Function], list(&f.funcname)),
