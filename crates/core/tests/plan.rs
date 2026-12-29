@@ -1399,3 +1399,54 @@ fn a_function_goes_between_the_columns_it_reads_and_the_ones_that_call_it() {
     assert!(at("ALTER TABLE public.y ADD COLUMN r") < at("CREATE FUNCTION public.f"), "{v:#?}");
     assert!(at("CREATE FUNCTION public.f") < at("ALTER TABLE public.x ADD COLUMN b") && at("ALTER TABLE public.x ADD COLUMN b") < at("CREATE INDEX i"), "{v:#?}");
 }
+
+/// The steps and what is left out, with everything chosen.
+fn chosen(db: &str, project: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let d = ds("");
+    let o = opts(&d);
+    let (p, db) = (sch(project), sch(db));
+    let cmp = compare(&p, &db, None, &o);
+    let made = plan(&p, &db, &cmp, &all_ids(&cmp), &PlanOptions::default(), &o, Some("18.1")).unwrap();
+    (steps_sql(&made.steps), made.excluded)
+}
+
+#[test]
+fn what_needs_a_dropped_function_or_view_goes_with_it() {
+    let g = "CREATE FUNCTION public.g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT public.f(); END;
+        CREATE VIEW public.v AS SELECT public.g() AS a; CREATE TABLE public.t (a int);
+        CREATE FUNCTION public.k() RETURNS SETOF public.v LANGUAGE sql AS 'SELECT 1';";
+    let f = |t: &str| format!("CREATE FUNCTION public.f() RETURNS {t} LANGUAGE sql AS 'SELECT 1';{g}");
+    let names = ["f", "g", "v", "k"];
+    let (steps, left) = chosen(&f("int"), &f("smallint"));
+    assert_eq!(left, []);
+    assert_eq!(made(&steps, &names), ["k", "v", "g", "f", "f", "g", "v", "k"], "{steps:#?}");
+    // A function replaced in place too, when the view it read goes away.
+    let (steps, left) = chosen("CREATE VIEW public.v AS SELECT 1 AS a; CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT v.a FROM public.v; END;", "CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 2; END;");
+    assert_eq!(left, []);
+    assert_eq!(made(&steps, &names), ["f", "v", "f"], "{steps:#?}");
+}
+
+#[test]
+fn what_a_function_in_use_reads_is_left_out() {
+    let sql = |a: &str, view: &str, f: &str| format!("CREATE TABLE public.x ({a}b int); CREATE VIEW public.v AS SELECT {view} AS c FROM public.x; CREATE TABLE public.y (q int DEFAULT public.f());
+        {f} public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT v.c FROM public.v; END;");
+    let ids = |v: Vec<(String, String)>| v.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+    let create = "CREATE FUNCTION";
+    // The type of a column, through the view.
+    let (steps, left) = chosen(&sql("a int, ", "a", create), &sql("a bigint, ", "a", create));
+    assert_eq!(steps, Vec::<String>::new());
+    assert_eq!(left, [("column:public.x.a".to_string(), "public.v uses the column and cannot be dropped, because other objects depend on it: apply the change by hand".to_string())]);
+    // The view itself, and the column it stops reading; what nothing holds is applied.
+    let (steps, left) = chosen(&sql("a int, ", "a", create), &sql("z text, ", "b", create));
+    assert_eq!(steps, ["ALTER TABLE public.x ADD COLUMN z text;"]);
+    let mut left = ids(left);
+    left.sort();
+    assert_eq!(left, ["column:public.x.a", "view:public.v"]);
+    // A function replaced in place does not hold a column it stops reading.
+    let f = |a: &str, c: &str, how: &str| format!("CREATE TABLE public.x ({a}b int); CREATE TABLE public.y (q int DEFAULT public.f()); {how} public.f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT x.{c} FROM public.x; END;");
+    let (steps, left) = chosen(&f("a int, ", "a", create), &f("", "b", "CREATE OR REPLACE FUNCTION"));
+    assert_eq!(left, []);
+    assert!(pos(&steps, "CREATE OR REPLACE FUNCTION public.f") < pos(&steps, "ALTER TABLE public.x DROP COLUMN a"), "{steps:#?}");
+    let (_, left) = chosen(&f("a int, ", "a", create), &f("", "b", create));
+    assert_eq!(ids(left), ["column:public.x.a", "function:public.f"]);
+}

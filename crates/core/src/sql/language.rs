@@ -125,8 +125,7 @@ pub trait Language: Sync {
     fn rewrites(&self, kind: &str, sql: &str) -> bool;
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
-    /// The columns of `from` whose change cannot run because of something the comparison does not show,
-    /// with the name of what uses them.
+    /// The columns of `from` whose change cannot run because something that stays uses them, with the reason.
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
     /// Gives `to` the words of the Project for what reads a column that takes a type the old one does not compare
     /// with: the words of the database may name the old one. `unchanged` tells what is the same on both sides.

@@ -327,3 +327,48 @@ fn new_columns_wait_for_the_function_of_their_default() {
         CREATE TABLE public.x (a bigint DEFAULT public.f() NOT NULL, b int DEFAULT public.f() NOT NULL, CONSTRAINT k CHECK (b > 0)); CREATE INDEX i ON public.x (b);").schema;
     run(&pg, "one", &a, &b);
 }
+
+/// What needs a function or a view that has to be dropped is dropped and created again with it.
+#[test]
+fn functions_and_views_are_created_again_with_what_needs_them() {
+    let Some(pg) = Pg::start(None) else { return };
+    let table = "CREATE TABLE public.x (a int, b int);";
+    let g = "CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT public.f(); END;
+        CREATE VIEW public.v AS SELECT public.g() AS z; CREATE FUNCTION public.h() RETURNS SETOF public.v LANGUAGE sql STABLE AS 'SELECT * FROM public.v';
+        CREATE FUNCTION public.t() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER w INSTEAD OF INSERT ON public.v FOR EACH ROW EXECUTE FUNCTION public.t();";
+    let body = "LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(x.a) FROM public.x; END;";
+    let view = |c: &str| format!("{table} CREATE VIEW public.v AS SELECT {c} FROM public.x; CREATE FUNCTION public.g() RETURNS SETOF public.v LANGUAGE sql STABLE AS 'SELECT * FROM public.v';");
+    let cases = [
+        // The type of a column that the first function reads, and the type the first function returns.
+        (format!("{table} CREATE FUNCTION public.f() RETURNS int {body} {g}"), format!("CREATE TABLE public.x (a smallint, b int); CREATE FUNCTION public.f() RETURNS int {body} {g}")),
+        (format!("{table} CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE AS 'SELECT 1'; {g}"), format!("{table} CREATE FUNCTION public.f() RETURNS smallint LANGUAGE sql STABLE AS 'SELECT 1::smallint'; {g}")),
+        (view("a"), view("b")),
+        (view("a"), table.to_string()),
+        (format!("{table} CREATE VIEW public.v AS SELECT a FROM public.x; CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(v.a) FROM public.v; END;"), format!("{table} CREATE FUNCTION public.g() RETURNS int {body}")),
+    ];
+    for (i, (from, to)) in cases.iter().enumerate() {
+        let name = format!("one{i}");
+        let (a, b) = (read(&pg, &name, from).schema, read(&pg, &format!("two{i}"), to).schema);
+        run(&pg, &name, &a, &b);
+    }
+}
+
+/// A default holds its function, which holds the column and the view it reads: they are left out, the rest applies.
+#[test]
+fn what_a_function_in_use_reads_is_left_out() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = |t: &str, view: &str, more: &str| format!("CREATE TABLE public.x (a {t}, b int, c int{more}); CREATE VIEW public.v AS SELECT {view} AS z FROM public.x;
+        CREATE FUNCTION public.f() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT max(x.a) FROM public.x; END;
+        CREATE FUNCTION public.g() RETURNS int LANGUAGE sql STABLE BEGIN ATOMIC SELECT public.f() + max(v.z) FROM public.v; END;
+        CREATE TABLE public.y (q int DEFAULT public.g());");
+    let db = read(&pg, "one", &sql("int", "b", "")).schema;
+    let project = read(&pg, "two", &sql("smallint", "c", ", d int")).schema;
+    let ds = pg.datasource("t", "one");
+    let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+    let cmp = compare(&project, &db, None, &o).unwrap();
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
+    assert_eq!(plan.excluded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["column:public.x.a", "view:public.v"]);
+    pg.psql("one", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
+    assert_eq!(changes(&pg, &project, &read_again(&pg, "one").schema).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["column:public.x.a", "view:public.v"]);
+}
