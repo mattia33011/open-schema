@@ -227,9 +227,9 @@ fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
 
 /// Whether something that stays in place while the function is dropped depends on it.
 fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
-    // Views and triggers that change are dropped before the function.
+    // Views, triggers and other functions are dropped before the function.
     let in_objects = s.opaque.iter().any(|o| {
-        !matches!(o.kind.as_str(), "function" | "grant") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
+        !matches!(o.kind.as_str(), "function" | "grant" | "view" | "trigger") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
     });
     called_by_tables(s, q) || in_objects
 }
@@ -824,11 +824,60 @@ pub(super) fn reads_body(sql: &str) -> bool {
     stmts.iter().any(|s| matches!(s.stmt.as_ref().and_then(|s| s.node.as_ref()), Some(NodeEnum::CreateFunctionStmt(f)) if f.sql_body.is_some()))
 }
 
+fn refs_of(stmts: &[&Opaque]) -> Refs {
+    let mut r = Refs::default();
+    stmts.iter().for_each(|o| r.add(&o.sql));
+    r
+}
+
+/// The objects kept as text of the database, and the ones that each names.
+struct Named<'a> {
+    objects: Vec<&'a (String, QName)>,
+    named_by: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+impl<'a> Named<'a> {
+    fn new(g: &'a Groups) -> Self {
+        let texts: Vec<Vec<&str>> = g.iter().map(|((k, _), v)| v.iter().filter(|o| k == "trigger" || stmt_rank(&o.sql) == 0).map(|o| o.sql.as_str()).collect()).collect();
+        Self { objects: g.keys().collect(), named_by: super::order::named_by(&texts) }
+    }
+
+    /// The functions that cannot be dropped, because something that stays in place depends on them, with the views
+    /// and functions they need. `from`: only those functions.
+    fn kept(&self, s: &Schema, stale: &BTreeSet<(String, QName)>, from: &dyn Fn(&QName) -> bool) -> BTreeSet<(String, QName)> {
+        let droppable = |i: &usize| matches!(self.objects[*i].0.as_str(), "view" | "function");
+        let mut out: BTreeSet<usize> = (0..self.objects.len()).filter(|i| self.objects[*i].0 == "function" && from(&self.objects[*i].1) && function_in_use(s, &self.objects[*i].1, stale)).collect();
+        loop {
+            let more: Vec<usize> = out.iter().flat_map(|i| &self.named_by[i]).copied().filter(|j| droppable(j) && !out.contains(j)).collect();
+            if more.is_empty() {
+                return out.into_iter().map(|i| self.objects[i].clone()).collect();
+            }
+            out.extend(more);
+        }
+    }
+
+    /// Adds the views, the functions and the triggers that need one of the views and functions in `gone`.
+    fn add_users(&self, gone: &mut BTreeSet<(String, QName)>) {
+        loop {
+            let user = |i: &usize| {
+                let (kind, q) = self.objects[*i];
+                // The triggers of a view go with it.
+                let needs = |j: &usize| matches!(self.objects[*j].0.as_str(), "view" | "function") && gone.contains(self.objects[*j]) && !(kind == "trigger" && *q == self.objects[*j].1);
+                matches!(kind.as_str(), "view" | "function" | "trigger") && !gone.contains(self.objects[*i]) && self.named_by[i].iter().any(needs)
+            };
+            let more: Vec<(String, QName)> = (0..self.objects.len()).filter(user).map(|i| self.objects[i].clone()).collect();
+            if more.is_empty() {
+                return;
+            }
+            gone.extend(more);
+        }
+    }
+}
+
 /// The triggers and the functions of [`is_atomic`] that use one of the columns.
 fn others_reading(columns: &[Thing], g: &Groups) -> BTreeSet<(String, QName)> {
     let uses = |v: &[&Opaque]| {
-        let mut r = Refs::default();
-        v.iter().for_each(|o| r.add(&o.sql));
+        let r = refs_of(v);
         columns.iter().any(|c| r.uses(c))
     };
     g.iter().filter(|((k, _), v)| !columns.is_empty() && (k == "trigger" || (k == "function" && is_atomic(v))) && uses(v)).map(|(kq, _)| kq.clone()).collect()
@@ -854,12 +903,36 @@ fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) ->
     out
 }
 
-/// The columns that change type or go away while a policy uses them, which PostgreSQL refuses.
-pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
+/// [`super::Language::held_columns`]: the columns that change type or go away while a policy uses them, or a
+/// function that cannot be dropped, which PostgreSQL refuses.
+pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
     let mut out = vec![];
     let mut cur = from.clone();
     renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).for_each(|(old, new)| rename_table_in(&mut cur, old, new));
     renames.columns.iter().for_each(|(q, old, new)| rename_column_in(&mut cur, q, old, new));
+    let (ga, gb) = (groups(from), groups(to));
+    let names = Named::new(&ga);
+    let kept = names.kept(from, &BTreeSet::new(), &|_| true);
+    let kept_after = names.kept(from, &BTreeSet::new(), &|q| gb.contains_key(&("function".to_string(), q.clone())));
+    let remade = remade_functions(&ga, &gb);
+    let readers: Vec<(&(String, QName), Refs)> = kept.iter().map(|kq| (kq, refs_of(&ga[kq]))).collect();
+    for (q, a) in from.tables.iter().filter(|_| !readers.is_empty()) {
+        let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
+        let Some(b) = to.tables.get(now) else { continue };
+        let again = cur.tables.get(now).map(|a| created_again(a, b, sets_expression(version))).unwrap_or_default();
+        for c in &a.columns {
+            let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
+            let holds = |kq: &(String, QName)| match b.columns.iter().find(|x| x.name == *name) {
+                Some(x) => retypes(c, x) || again.contains_key(name),
+                // It goes at the end, when a function with another body does not read it any more.
+                None => kept_after.contains(kq) && (kq.0 == "view" || remade.contains(&kq.1)),
+            };
+            if let Some((kq, _)) = readers.iter().find(|(kq, r)| r.uses(&Thing::Column(q.clone(), c.name.clone())) && holds(kq)) {
+                let by = object_name(&kq.1);
+                out.push((q.clone(), c.name.clone(), crate::tr!("{by} usa la colonna e non si può eliminare, perché altri oggetti dipendono da lei: applica la modifica a mano", "{by} uses the column and cannot be dropped, because other objects depend on it: apply the change by hand")));
+            }
+        }
+    }
     for o in from.opaque.iter().filter(|o| o.name.is_none() && o.sql.to_uppercase().contains("POLICY")) {
         let Ok(parsed) = pg_query::parse(&o.sql, 0) else { continue };
         let Some(NodeEnum::CreatePolicyStmt(p)) = parsed.protobuf.stmts.first().and_then(|s| s.stmt.as_ref()?.node.clone()) else { continue };
@@ -873,7 +946,8 @@ pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, ve
                 let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
                 let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| retypes(c, x) || again.contains_key(name));
                 if changes && used.columns.contains(&c.name) {
-                    out.push((q.clone(), c.name.clone(), p.policy_name.clone()));
+                    let by = &p.policy_name;
+                    out.push((q.clone(), c.name.clone(), crate::tr!("La policy {by} usa la colonna: eliminala, applica la modifica e ricreala a mano", "The policy {by} uses the column: drop it, apply the change and create it again by hand")));
                 }
             }
         }
@@ -1222,14 +1296,6 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
 
     let (ga, gb) = (groups(&cur), groups(to));
     let retyped = retyped_columns(&cur, to, renames, sets);
-    let mut rebuilt = views_reading(&retyped, &ga);
-    // A body that PostgreSQL has read keeps the views it names too.
-    let views: Vec<QName> = rebuilt.iter().map(|(_, q)| q.clone()).collect();
-    let others = others_reading(&retyped, &ga);
-    let on_views = ga.iter().filter(|((k, _), v)| k == "function" && !views.is_empty() && is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| views.contains(r)))).map(|(kq, _)| kq.clone());
-    let bodies: BTreeSet<QName> = others.iter().cloned().chain(on_views).filter(|(k, _)| k == "function").map(|(_, q)| q).collect();
-    rebuilt.extend(others.into_iter().filter(|(k, _)| k == "trigger"));
-    rebuilt.extend(bodies.iter().map(|q| ("function".to_string(), q.clone())));
 
     // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
@@ -1238,29 +1304,27 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         order.iter().filter_map(|n| g.keys().find(|(k, q)| k == "view" && q.to_string() == *n).map(|(_, q)| q.clone())).collect()
     };
     let mut stale: BTreeSet<(String, QName)> = ga.keys().chain(gb.keys()).filter(|kq| ga.get(*kq).map(|v| norm_set(v)) != gb.get(*kq).map(|v| norm_set(v))).cloned().collect();
-    stale.extend(rebuilt.iter().cloned());
-    // So are the views and triggers that call a function to be dropped and created again, unless
-    // something else keeps it in place.
-    let mut remade = remade_functions(&ga, &gb);
-    remade.extend(bodies.into_iter().filter(|q| gb.contains_key(&("function".to_string(), q.clone()))));
-    let mut held: BTreeSet<&QName> = BTreeSet::new();
-    for q in &remade {
-        let mut with_users = stale.clone();
-        with_users.extend(ga.iter().filter(|((k, _), v)| matches!(k.as_str(), "view" | "trigger") && v.iter().any(|o| calls(&o.sql, q))).map(|(kq, _)| kq.clone()));
-        if function_in_use(&cur, q, &with_users) {
-            held.insert(q);
-        } else {
-            stale = with_users;
-        }
-    }
-    // A view cannot be dropped while another one reads from it: the readers are rebuilt too.
-    loop {
-        let more: Vec<(String, QName)> = ga.iter().chain(gb.iter()).filter(|((k, _), _)| k == "view").filter(|(kq, v)| !stale.contains(*kq) && v.iter().flat_map(|o| view_deps(&o.sql)).any(|d| stale.iter().any(|(k, q)| k == "view" && q.to_string() == d))).map(|(kq, _)| kq.clone()).collect();
-        if more.is_empty() {
-            break;
-        }
-        stale.extend(more);
-    }
+    // What has to be dropped: the views that change, the functions that cannot be replaced, what reads a
+    // column of another type. What needs one of them goes with it, and is created again.
+    let names = Named::new(&ga);
+    let of_functions = |v: BTreeSet<QName>| v.into_iter().map(|q| ("function".to_string(), q));
+    let mut leaving: BTreeSet<(String, QName)> = stale.iter().filter(|kq| ga.contains_key(*kq) && (kq.0 == "view" || (kq.0 == "function" && !gb.contains_key(*kq)))).cloned().collect();
+    leaving.extend(of_functions(remade_functions(&ga, &gb)).chain(views_reading(&retyped, &ga)).chain(others_reading(&retyped, &ga)));
+    // Also what reads a table whose name goes to a view.
+    let replaced: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "view" && cur.tables.contains_key(q)).map(|(_, q)| q.clone()).collect();
+    let reads = |((k, _), v): &(&(String, QName), &Vec<&Opaque>)| !replaced.is_empty() && (k == "view" || (k == "function" && is_atomic(v))) && v.iter().any(|o| !relations(&o.sql).is_disjoint(&replaced));
+    leaving.extend(ga.iter().filter(reads).map(|(kq, _)| kq.clone()));
+    // Unless something in place depends on it: then it is left as it is.
+    let kept = names.kept(&cur, &stale, &|q| gb.contains_key(&("function".to_string(), q.clone())));
+    let held: BTreeSet<(String, QName)> = leaving.intersection(&kept).cloned().collect();
+    leaving.retain(|kq| !kept.contains(kq));
+    // A removed function that a table or a type calls goes last, and so does what it needs.
+    let late = names.kept(&cur, &stale, &|_| true);
+    let mut first: BTreeSet<(String, QName)> = leaving.iter().filter(|kq| gb.contains_key(*kq) || !late.contains(*kq)).cloned().collect();
+    names.add_users(&mut first);
+    leaving.extend(first);
+    let remade: BTreeSet<QName> = leaving.iter().filter(|kq| kq.0 == "function" && gb.contains_key(*kq)).map(|(_, q)| q.clone()).collect();
+    stale.extend(leaving);
     let changed = |kq: &(String, QName)| stale.contains(kq);
     let owners = (sequence_owners(&Postgres, &cur), sequence_owners(&Postgres, to));
     let mut drops: Vec<Drop> = vec![];
@@ -1306,11 +1370,16 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
         }
+        if kq.0 == "view" && held.contains(kq) {
+            manual.insert(kq.clone());
+            excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Vista {}: la modifica richiede di eliminarla, ma la usa una funzione da cui dipendono altri oggetti: applicala a mano", "View {}: the change needs to drop it, and a function that other objects depend on uses it: apply it by hand", object_name(&kq.1))));
+            continue;
+        }
         if kq.0 == "function" && gb.contains_key(kq) {
-            if !remade.contains(&kq.1) {
+            if !remade.contains(&kq.1) && !held.contains(kq) {
                 continue;
             }
-            if held.contains(&kq.1) {
+            if held.contains(kq) {
                 manual.insert(kq.clone());
                 excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Funzione {}: per cambiarla va eliminata e creata di nuovo, ma altri oggetti la usano: va ricreata a mano", "Function {}: the change needs to drop it and create it again, and other objects use it: create it again by hand", object_name(&kq.1))));
                 continue;
