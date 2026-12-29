@@ -134,15 +134,24 @@ pub(crate) fn drop_object(kind: &str, name: &QName, stmts: &[&Opaque]) -> Option
     })
 }
 
-/// Only `CREATE OR REPLACE FUNCTION` statements: they replace in place, no drop needed.
+/// The `CREATE FUNCTION` as `CREATE OR REPLACE`, which keeps the privileges, the owner and what uses the function.
+fn replacing(sql: &str) -> String {
+    let mut words = sql.split_whitespace();
+    let plain = words.next().is_some_and(|w| w.eq_ignore_ascii_case("create")) && words.next().is_some_and(|w| ["function", "procedure"].iter().any(|x| w.eq_ignore_ascii_case(x)));
+    if plain { format!("CREATE OR REPLACE{}", &sql.trim_start()["create".len()..]) } else { sql.to_string() }
+}
+
+/// Only statements that create a function: they replace it in place, no drop needed.
 fn replaces_in_place(kind: &str, stmts: &[&Opaque]) -> bool {
-    kind == "function" && stmts.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
+    kind == "function" && stmts.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|o| replacing(&o.sql).trim_start().to_uppercase().starts_with("CREATE OR REPLACE"))
 }
 
 /// What `CREATE OR REPLACE` cannot change: the returned type, the names of the input parameters that
-/// have one and the columns made by two or more `OUT`/`TABLE` parameters (any, in a procedure).
+/// have one, how many of them have a default (there may be more), and the columns made by two or more
+/// `OUT`/`TABLE` parameters (any, in a procedure).
 struct Returned {
     inputs: Vec<String>,
+    defaults: usize,
     returns: String,
     columns: Vec<(String, String)>,
 }
@@ -162,9 +171,10 @@ pub(crate) fn signature_type(t: &TypeName) -> Option<String> {
 fn returned(o: &Opaque) -> Option<Returned> {
     let node = pg_query::parse(&o.sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
     let NodeEnum::CreateFunctionStmt(f) = node else { return None };
-    let (mut inputs, mut columns) = (vec![], vec![]);
+    let (mut inputs, mut columns, mut defaults) = (vec![], vec![], 0);
     for p in &f.parameters {
         let Some(NodeEnum::FunctionParameter(p)) = &p.node else { return None };
+        defaults += usize::from(p.defexpr.is_some());
         let mode = FunctionParameterMode::try_from(p.mode).ok()?;
         if !matches!(mode, FunctionParameterMode::FuncParamOut | FunctionParameterMode::FuncParamTable) {
             inputs.push(p.name.clone());
@@ -184,15 +194,15 @@ fn returned(o: &Opaque) -> Option<Returned> {
     if columns.len() < 2 && !f.is_procedure {
         columns.clear(); // the name of a single `OUT` parameter can change
     }
-    Some(Returned { inputs, returns, columns })
+    Some(Returned { inputs, defaults, returns, columns })
 }
 
-/// Whether Postgres accepts `new` in place of `old`; the two lists have the same parameter types.
-fn keeps_signature(old: &[&Opaque], new: &[&Opaque]) -> bool {
-    old.iter().zip(new).all(|(a, b)| match (returned(a), returned(b)) {
-        (Some(a), Some(b)) => a.returns == b.returns && a.columns == b.columns && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.is_empty() || x == y),
+/// Whether Postgres accepts `new` in place of `old`, which has the same parameter types.
+fn keeps_signature(old: &Opaque, new: &Opaque) -> bool {
+    match (returned(old), returned(new)) {
+        (Some(a), Some(b)) => a.returns == b.returns && a.columns == b.columns && a.defaults <= b.defaults && a.inputs.iter().zip(&b.inputs).all(|(x, y)| x.is_empty() || x == y),
         _ => true,
-    })
+    }
 }
 
 /// Whether the text of an expression or a statement calls the function `q`.
@@ -214,22 +224,23 @@ fn called_by_tables(s: &Schema, q: &QName) -> bool {
     })
 }
 
-/// The functions that change and have to be dropped and created again: `CREATE OR REPLACE` is not
-/// how they are written, or it cannot make the change.
+/// The functions that change and have to be dropped and created again: `CREATE OR REPLACE` cannot make the change.
 fn remade_functions(from: &Groups, to: &Groups) -> BTreeSet<QName> {
     let remade = |(kind, q): &(String, QName), old: &[&Opaque]| {
         let Some(new) = to.get(&(kind.clone(), q.clone())).filter(|new| kind == "function" && norm_set(old) != norm_set(new)) else { return false };
-        // Same signature: the replacement happens in place (another one would add an overload).
-        !(replaces_in_place(kind, new) && drop_object(kind, q, old) == drop_object(kind, q, new) && keeps_signature(old, new))
+        // Each finds one with its parameters, that replaces it in place; the others are new.
+        let same = |a: &Opaque, b: &Opaque| drop_object(kind, q, &[a]) == drop_object(kind, q, &[b]) && keeps_signature(a, b);
+        // A comment replaces nothing.
+        !(replaces_in_place(kind, new) && old.iter().filter(|o| stmt_rank(&o.sql) == 0).all(|a| new.iter().any(|b| same(a, b))))
     };
     from.iter().filter(|(kq, old)| remade(kq, old)).map(|((_, q), _)| q.clone()).collect()
 }
 
 /// Whether something that stays in place while the function is dropped depends on it.
 fn function_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool {
-    // Views and triggers that change are dropped before the function.
+    // Views, triggers and other functions are dropped before the function.
     let in_objects = s.opaque.iter().any(|o| {
-        !matches!(o.kind.as_str(), "function" | "grant") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
+        !matches!(o.kind.as_str(), "function" | "grant" | "view" | "trigger") && !o.name.as_ref().is_some_and(|n| stale.contains(&(o.kind.clone(), n.clone()))) && calls(&o.sql, q)
     });
     called_by_tables(s, q) || in_objects
 }
@@ -701,9 +712,109 @@ fn wait_for_values(ph: &mut Phases, from: &Schema, to: &Schema, values: &[(QName
     enums
 }
 
-/// Whether an object kept as text has this name, among those that share their names with tables.
-fn named(s: &Schema, q: &QName) -> bool {
-    s.opaque.iter().any(|o| matches!(o.kind.as_str(), "view" | "sequence" | "type") && o.name.as_ref() == Some(q))
+/// The names of the tables, with their indexes and keys, and of the objects kept as text that share theirs.
+fn relation_names(s: &Schema) -> BTreeSet<QName> {
+    let keys = |t: &Table| t.constraints.iter().filter(|c| !matches!(c.kind, ConstraintKind::Check { .. })).map(|c| c.name.clone()).collect::<Vec<_>>();
+    let of_table = |t: &Table| t.indexes.iter().map(|i| i.name.clone()).chain(keys(t)).map(|n| QName::new(&t.name.schema, n)).chain([t.name.clone()]).collect::<Vec<_>>();
+    let objects = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "view" | "sequence" | "type" | "table" | "table-part"));
+    s.tables.values().flat_map(of_table).chain(objects.flat_map(|o| super::order::relations_made(&o.sql))).collect()
+}
+
+/// What goes away and cannot leave its name in time to the one that takes it, with the name it gets until then,
+/// and the statements that give it.
+fn put_aside(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, taken: &BTreeSet<QName>) -> (BTreeMap<QName, QName>, Vec<Step>) {
+    let (ga, gb) = (groups(cur), groups(to));
+    let renamed: BTreeSet<&QName> = renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).map(|(_, new)| new).collect();
+    let mut used: BTreeSet<QName> = relation_names(cur).union(taken).cloned().collect();
+    let (mut out, mut steps) = (BTreeMap::new(), vec![]);
+    let mut aside = |what: &str, q: &QName, item: ItemKey| {
+        let base: String = q.name.char_indices().take_while(|(i, c)| i + c.len_utf8() <= 55).map(|(_, c)| c).collect();
+        let Some(free) = (1..).map(|i| QName::new(&q.schema, format!("{base}_old{}", if i == 1 { String::new() } else { i.to_string() }))).find(|n| !used.contains(n)) else { return };
+        steps.push(st(format!("ALTER {what} {} RENAME TO {}", quote_qname(q), quote_ident(&free.name)), &item));
+        used.insert(free.clone());
+        out.insert(q.clone(), free);
+    };
+    for (kq, stmts) in ga.iter().filter(|(kq, _)| taken.contains(&kq.1) && !gb.contains_key(*kq)) {
+        let (kind, q) = kq;
+        let names = |sql: &str| super::order::names_relation(sql, q);
+        let in_defaults = || cur.tables.values().flat_map(|t| &t.columns).any(|c| c.default.as_ref().is_some_and(|d| names(&format!("SELECT {d}"))));
+        let in_bodies = || cur.opaque.iter().any(|o| o.kind == "function" && names(&o.sql));
+        let in_use = match kind.as_str() {
+            "type" => type_in_use(cur, q, &ga.keys().filter(|kq| !gb.contains_key(*kq)).cloned().collect()),
+            "sequence" => in_defaults() || in_bodies(),
+            _ => false,
+        };
+        let what = match kind.as_str() {
+            "type" => "TYPE",
+            "sequence" => "SEQUENCE",
+            "table" => "TABLE",
+            "view" if stmts.iter().any(|o| o.sql.trim_start().to_uppercase().starts_with("CREATE MATERIALIZED VIEW")) => "MATERIALIZED VIEW",
+            "view" => "VIEW",
+            _ => continue,
+        };
+        if in_use || renamed.contains(q) {
+            aside(what, q, key(q, Part::Object { object: kind.clone() }));
+        }
+    }
+    // An index, or the one of a key, that has the new name of a table.
+    for (old, t) in &from.tables {
+        let now = renames.tables.iter().find(|(o, _)| o == old).map_or(old, |(_, new)| new);
+        let keys = t.constraints.iter().filter(|c| !matches!(c.kind, ConstraintKind::Check { .. })).map(|c| (&c.name, Part::Constraint { name: c.name.clone() }));
+        for (name, part) in keys.chain(t.indexes.iter().map(|i| (&i.name, Part::Index { name: i.name.clone() }))) {
+            let q = QName::new(&t.name.schema, name);
+            if renamed.contains(&q) {
+                let part = if to.tables.contains_key(now) { part } else { Part::Table };
+                aside("INDEX", &q, key(now, part));
+            }
+        }
+    }
+    // The sequence that a `serial` or an identity made, when the column goes or stops being one.
+    for (old, t) in &from.tables {
+        let now = renames.tables.iter().find(|(o, _)| o == old).map_or(old, |(_, new)| new);
+        for c in &t.columns {
+            let name = renames.columns.iter().find(|(t, o, _)| t == now && *o == c.name).map_or(&c.name, |(_, _, new)| new);
+            let made = |c: &Column| c.identity.is_some() || serial::base(&c.data_type).is_some();
+            let stays = to.tables.get(now).is_some_and(|t| t.columns.iter().any(|x| x.name == *name && made(x)));
+            let q = serial::sequence_name(old, &c.name);
+            if made(c) && !stays && taken.contains(&q) && !gb.contains_key(&("sequence".to_string(), q.clone())) {
+                let part = if to.tables.contains_key(now) { Part::Column { name: name.clone() } } else { Part::Table };
+                aside("SEQUENCE IF EXISTS", &q, key(now, part));
+            }
+        }
+    }
+    // A table whose rows are the type of a column that changes.
+    for q in cur.tables.keys().filter(|q| taken.contains(*q) && !to.tables.contains_key(*q) && !becomes_text(cur, to, q)) {
+        if cur.tables.values().any(|t| t.name != *q && t.columns.iter().any(|c| is_of_type(&c.data_type, q))) {
+            aside("TABLE", q, key(q, Part::Table));
+        }
+    }
+    (out, steps)
+}
+
+/// The columns of the keys and of the unique indexes that change or go away, and whether it is the primary key:
+/// a foreign key that points at them has to be dropped before and added after.
+fn changed_keys<'a>(a: &'a Table, b: &Table) -> Vec<(&'a Vec<String>, bool)> {
+    let keys = a.constraints.iter().filter(|c| !b.constraints.contains(c)).filter_map(|c| match &c.kind {
+        ConstraintKind::PrimaryKey { columns } => Some((columns, true)),
+        ConstraintKind::Unique { columns, .. } => Some((columns, false)),
+        ConstraintKind::Check { .. } => None,
+    });
+    keys.chain(a.indexes.iter().filter(|i| i.unique && !b.indexes.contains(i)).map(|i| (&i.columns, false))).collect()
+}
+
+/// A foreign key may name the columns of a key in another order.
+fn same_columns(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|c| b.contains(c))
+}
+
+/// The foreign keys of the tables kept as text that point at these columns of `q`, with their table and their name.
+fn text_keys<'a>(s: &'a Schema, q: &QName, columns: &[String], pk: bool) -> Vec<(&'a Opaque, QName, String)> {
+    let points = |o: &&Opaque| {
+        let refs = refs_of(&[*o]);
+        (pk && refs.whole.contains(q)) || columns.iter().all(|c| refs.columns.contains(c))
+    };
+    let parts = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part"));
+    parts.filter_map(|o| super::order::foreign_key(&o.sql).filter(|(_, _, other)| other == q).map(|(table, name, _)| (o, table, name))).filter(|(o, ..)| points(o)).collect()
 }
 
 /// Whether the table is in the model in `from` and only text in `to`.
@@ -824,11 +935,60 @@ pub(super) fn reads_body(sql: &str) -> bool {
     stmts.iter().any(|s| matches!(s.stmt.as_ref().and_then(|s| s.node.as_ref()), Some(NodeEnum::CreateFunctionStmt(f)) if f.sql_body.is_some()))
 }
 
+fn refs_of(stmts: &[&Opaque]) -> Refs {
+    let mut r = Refs::default();
+    stmts.iter().for_each(|o| r.add(&o.sql));
+    r
+}
+
+/// The objects kept as text of the database, and the ones that each names.
+struct Named<'a> {
+    objects: Vec<&'a (String, QName)>,
+    named_by: BTreeMap<usize, BTreeSet<usize>>,
+}
+
+impl<'a> Named<'a> {
+    fn new(g: &'a Groups) -> Self {
+        let texts: Vec<Vec<&str>> = g.iter().map(|((k, _), v)| v.iter().filter(|o| k == "trigger" || stmt_rank(&o.sql) == 0).map(|o| o.sql.as_str()).collect()).collect();
+        Self { objects: g.keys().collect(), named_by: super::order::named_by(&texts) }
+    }
+
+    /// The functions that cannot be dropped, because something that stays in place depends on them, with the views
+    /// and functions they need. `from`: only those functions.
+    fn kept(&self, s: &Schema, stale: &BTreeSet<(String, QName)>, from: &dyn Fn(&QName) -> bool) -> BTreeSet<(String, QName)> {
+        let droppable = |i: &usize| matches!(self.objects[*i].0.as_str(), "view" | "function");
+        let mut out: BTreeSet<usize> = (0..self.objects.len()).filter(|i| self.objects[*i].0 == "function" && from(&self.objects[*i].1) && function_in_use(s, &self.objects[*i].1, stale)).collect();
+        loop {
+            let more: Vec<usize> = out.iter().flat_map(|i| &self.named_by[i]).copied().filter(|j| droppable(j) && !out.contains(j)).collect();
+            if more.is_empty() {
+                return out.into_iter().map(|i| self.objects[i].clone()).collect();
+            }
+            out.extend(more);
+        }
+    }
+
+    /// Adds the views, the functions and the triggers that need one of the views and functions in `gone`.
+    fn add_users(&self, gone: &mut BTreeSet<(String, QName)>) {
+        loop {
+            let user = |i: &usize| {
+                let (kind, q) = self.objects[*i];
+                // The triggers of a view go with it.
+                let needs = |j: &usize| matches!(self.objects[*j].0.as_str(), "view" | "function") && gone.contains(self.objects[*j]) && !(kind == "trigger" && *q == self.objects[*j].1);
+                matches!(kind.as_str(), "view" | "function" | "trigger") && !gone.contains(self.objects[*i]) && self.named_by[i].iter().any(needs)
+            };
+            let more: Vec<(String, QName)> = (0..self.objects.len()).filter(user).map(|i| self.objects[i].clone()).collect();
+            if more.is_empty() {
+                return;
+            }
+            gone.extend(more);
+        }
+    }
+}
+
 /// The triggers and the functions of [`is_atomic`] that use one of the columns.
 fn others_reading(columns: &[Thing], g: &Groups) -> BTreeSet<(String, QName)> {
     let uses = |v: &[&Opaque]| {
-        let mut r = Refs::default();
-        v.iter().for_each(|o| r.add(&o.sql));
+        let r = refs_of(v);
         columns.iter().any(|c| r.uses(c))
     };
     g.iter().filter(|((k, _), v)| !columns.is_empty() && (k == "trigger" || (k == "function" && is_atomic(v))) && uses(v)).map(|(kq, _)| kq.clone()).collect()
@@ -854,12 +1014,36 @@ fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) ->
     out
 }
 
-/// The columns that change type or go away while a policy uses them, which PostgreSQL refuses.
-pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
+/// [`super::Language::held_columns`]: the columns that change type or go away while a policy uses them, or a
+/// function that cannot be dropped, which PostgreSQL refuses.
+pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
     let mut out = vec![];
     let mut cur = from.clone();
     renames.tables.iter().filter(|(old, _)| from.tables.contains_key(old)).for_each(|(old, new)| rename_table_in(&mut cur, old, new));
     renames.columns.iter().for_each(|(q, old, new)| rename_column_in(&mut cur, q, old, new));
+    let (ga, gb) = (groups(from), groups(to));
+    let names = Named::new(&ga);
+    let kept = names.kept(from, &BTreeSet::new(), &|_| true);
+    let kept_after = names.kept(from, &BTreeSet::new(), &|q| gb.contains_key(&("function".to_string(), q.clone())));
+    let remade = remade_functions(&ga, &gb);
+    let readers: Vec<(&(String, QName), Refs)> = kept.iter().map(|kq| (kq, refs_of(&ga[kq]))).collect();
+    for (q, a) in from.tables.iter().filter(|_| !readers.is_empty()) {
+        let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
+        let Some(b) = to.tables.get(now) else { continue };
+        let again = cur.tables.get(now).map(|a| created_again(a, b, sets_expression(version))).unwrap_or_default();
+        for c in &a.columns {
+            let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
+            let holds = |kq: &(String, QName)| match b.columns.iter().find(|x| x.name == *name) {
+                Some(x) => retypes(c, x) || again.contains_key(name),
+                // It goes at the end, when a function with another body does not read it any more.
+                None => kept_after.contains(kq) && (kq.0 == "view" || remade.contains(&kq.1)),
+            };
+            if let Some((kq, _)) = readers.iter().find(|(kq, r)| r.uses(&Thing::Column(q.clone(), c.name.clone())) && holds(kq)) {
+                let by = object_name(&kq.1);
+                out.push((q.clone(), c.name.clone(), crate::tr!("{by} usa la colonna e non si può eliminare, perché altri oggetti dipendono da lei: applica la modifica a mano", "{by} uses the column and cannot be dropped, because other objects depend on it: apply the change by hand")));
+            }
+        }
+    }
     for o in from.opaque.iter().filter(|o| o.name.is_none() && o.sql.to_uppercase().contains("POLICY")) {
         let Ok(parsed) = pg_query::parse(&o.sql, 0) else { continue };
         let Some(NodeEnum::CreatePolicyStmt(p)) = parsed.protobuf.stmts.first().and_then(|s| s.stmt.as_ref()?.node.clone()) else { continue };
@@ -873,7 +1057,8 @@ pub(super) fn used_by_policies(from: &Schema, to: &Schema, renames: &Renames, ve
                 let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
                 let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| retypes(c, x) || again.contains_key(name));
                 if changes && used.columns.contains(&c.name) {
-                    out.push((q.clone(), c.name.clone(), p.policy_name.clone()));
+                    let by = &p.policy_name;
+                    out.push((q.clone(), c.name.clone(), crate::tr!("La policy {by} usa la colonna: eliminala, applica la modifica e ricreala a mano", "The policy {by} uses the column: drop it, apply the change and create it again by hand")));
                 }
             }
         }
@@ -980,29 +1165,36 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let s = serial::sequence_name(q, &c.name);
             let of = |o: &&Opaque| (o.kind == "sequence" && o.name.as_ref() == Some(&s)) || owner_statement(o).is_some_and(|(x, _)| x == s);
             if !cur.opaque.iter().any(|o| of(&o)) {
-                cur.opaque.extend(to.opaque.iter().filter(of).cloned());
+                let base = serial::base(&c.data_type).unwrap_or_default();
+                let made = |o: &Opaque| if o.name.is_some() { Opaque { sql: format!("CREATE SEQUENCE {} AS {base}", quote_qname(&s)), ..o.clone() } } else { o.clone() };
+                cur.opaque.extend(to.opaque.iter().filter(of).map(made));
             }
         }
     }
+
+    // The names that something of the target has: what goes away leaves them first.
+    let taken = relation_names(to);
+    let (aside, first) = put_aside(from, &cur, to, renames, &taken);
+    ph.renames.splice(0..0, first);
+    let now = |q: &QName| aside.get(q).unwrap_or(q).clone();
 
     // Foreign keys that must be dropped and added again because the key they point at changes, or a
     // column they use is created again; in that case with the item of the column.
     let mut rebuild: BTreeMap<(QName, String), Option<String>> = BTreeMap::new();
     for (q, a) in &cur.tables {
         let Some(b) = to.tables.get(q) else { continue };
-        for c in &a.constraints {
-            let changed = b.constraints.iter().find(|x| x.name == c.name) != Some(c);
-            let cols = match &c.kind {
-                ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => columns,
-                ConstraintKind::Check { .. } => continue,
-            };
-            if !changed {
-                continue;
-            }
-            let pk = matches!(c.kind, ConstraintKind::PrimaryKey { .. });
+        for (cols, pk) in changed_keys(a, b) {
             for (fq, ft) in &cur.tables {
-                for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (&f.ref_columns == cols || (pk && f.ref_columns.is_empty()))) {
+                for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && (same_columns(&f.ref_columns, cols) || (pk && f.ref_columns.is_empty()))) {
                     rebuild.insert((fq.clone(), f.name.clone()), None);
+                }
+            }
+            // Also those of the tables kept as text, that stay as they are.
+            for (o, table, name) in text_keys(&cur, q, cols, pk) {
+                let step = |sql: String| Step { item: None, ..st(sql, &key(q, Part::Table)) };
+                ph.drop_fks.push(step(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(&table), quote_ident(&name))));
+                if to.opaque.iter().any(|x| x.kind == "table" && x.name.as_ref() == Some(&table)) {
+                    ph.fks.push(step(o.sql.clone()));
                 }
             }
         }
@@ -1083,7 +1275,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 k
             } else {
                 let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
-                alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
+                alter_serial(&mut ph.alter_columns, &cur, to, q, old, c, enums, sets, &k);
                 match (column_not_valid(q, old), column_not_valid(q, c)) {
                     (None, Some(s)) => ph.add_constraints.push(st(s, &k)),
                     (Some(_), None) if !c.not_null => ph.alter_columns.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} DROP NOT NULL"), &k)),
@@ -1109,10 +1301,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         // Constraints (PK, UNIQUE, CHECK).
         for c in &a.constraints {
             let k = key(q, Part::Constraint { name: c.name.clone() });
+            let s = st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&now(&QName::new(&q.schema, &c.name)).name)), &k);
             match b.constraints.iter().find(|x| x.name == c.name) {
                 Some(x) if x == c => {}
-                Some(_) => ph.drop_parts.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k)),
-                None => ph.drop_parts.push(destructive(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&c.name)), &k), crate::lang::pick("Rimuove il vincolo", "Drops the constraint"), None)),
+                Some(_) => ph.drop_parts.push(s),
+                None => ph.drop_parts.push(destructive(s, crate::lang::pick("Rimuove il vincolo", "Drops the constraint"), None)),
             }
         }
         for c in &b.constraints {
@@ -1130,7 +1323,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
         // Indexes.
         for i in &a.indexes {
-            let s = st(format!("DROP INDEX {}", quote_qname(&QName::new(&q.schema, &i.name))), &key(q, Part::Index { name: i.name.clone() }));
+            let s = st(format!("DROP INDEX {}", quote_qname(&now(&QName::new(&q.schema, &i.name)))), &key(q, Part::Index { name: i.name.clone() }));
             match b.indexes.iter().find(|x| x.name == i.name) {
                 Some(x) if x == i => {}
                 Some(_) => ph.drop_parts.push(s),
@@ -1142,7 +1335,14 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
             let k = key(q, Part::Index { name: i.name.clone() });
-            if o.concurrently {
+            // A foreign key added in the same plan needs it to be there, unless another key serves.
+            let pointed = |(fq, t): (&QName, &Table)| {
+                let old = cur.tables.get(fq);
+                t.foreign_keys.iter().any(|f| &f.ref_table == q && same_columns(&f.ref_columns, &i.columns) && (rebuild.contains_key(&(fq.clone(), f.name.clone())) || old.is_none_or(|x| !x.foreign_keys.contains(f))))
+            };
+            let other_key = || b.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if same_columns(columns, &i.columns)));
+            let needed_now = i.unique && !other_key() && (to.tables.iter().any(pointed) || !text_keys(to, q, &i.columns, false).is_empty());
+            if o.concurrently && !needed_now {
                 let mut s = st(concurrently(&i.definition), &k);
                 s.transactional = false;
                 ph.outside.push(s);
@@ -1195,7 +1395,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             continue;
         }
         let k = key(q, Part::Table);
-        let qq = quote_qname(q);
+        let qq = quote_qname(&now(q));
         // Foreign keys of other tables towards it go first.
         for (fq, ft) in &cur.tables {
             for f in ft.foreign_keys.iter().filter(|f| &f.ref_table == q && fq != q && to.tables.contains_key(fq)) {
@@ -1210,20 +1410,18 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         for f in &cur.tables[q].foreign_keys {
             ph.drop_fks.push(st(format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&f.name)), &k));
         }
-        let into = if named(to, q) { &mut early_tables } else { &mut ph.drop_tables };
-        into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {qq}"), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
+        let early = taken.contains(q) && !aside.contains_key(q);
+        // Its indexes and keys leave their names too.
+        for name in relation_names(&Schema { tables: [(q.clone(), cur.tables[q].clone())].into(), ..Default::default() }).into_iter().filter(|n| n != q && !early && taken.contains(n) && !aside.contains_key(n)) {
+            let index = cur.tables[q].indexes.iter().any(|i| i.name == name.name);
+            ph.drop_parts.push(st(if index { format!("DROP INDEX {}", quote_qname(&name)) } else { format!("ALTER TABLE {qq} DROP CONSTRAINT {}", quote_ident(&name.name)) }, &k));
+        }
+        let into = if early { &mut early_tables } else { &mut ph.drop_tables };
+        into.push(destructive(st(format!("DROP TABLE {qq}"), &k), crate::lang::pick("Elimina la tabella e tutti i suoi dati", "Drops the table and all its data"), count(format!("SELECT count(*) FROM {}", quote_qname(q)), crate::lang::pick("Elimina {n} righe", "Deletes {n} rows"))));
     }
 
     let (ga, gb) = (groups(&cur), groups(to));
     let retyped = retyped_columns(&cur, to, renames, sets);
-    let mut rebuilt = views_reading(&retyped, &ga);
-    // A body that PostgreSQL has read keeps the views it names too.
-    let views: Vec<QName> = rebuilt.iter().map(|(_, q)| q.clone()).collect();
-    let others = others_reading(&retyped, &ga);
-    let on_views = ga.iter().filter(|((k, _), v)| k == "function" && !views.is_empty() && is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| views.contains(r)))).map(|(kq, _)| kq.clone());
-    let bodies: BTreeSet<QName> = others.iter().cloned().chain(on_views).filter(|(k, _)| k == "function").map(|(_, q)| q).collect();
-    rebuilt.extend(others.into_iter().filter(|(k, _)| k == "trigger"));
-    rebuilt.extend(bodies.iter().map(|q| ("function".to_string(), q.clone())));
 
     // Objects kept as text: changed ones are altered where Postgres can, else dropped and created again.
     let views_order = |g: &BTreeMap<(String, QName), Vec<&Opaque>>| -> Vec<QName> {
@@ -1232,38 +1430,55 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         order.iter().filter_map(|n| g.keys().find(|(k, q)| k == "view" && q.to_string() == *n).map(|(_, q)| q.clone())).collect()
     };
     let mut stale: BTreeSet<(String, QName)> = ga.keys().chain(gb.keys()).filter(|kq| ga.get(*kq).map(|v| norm_set(v)) != gb.get(*kq).map(|v| norm_set(v))).cloned().collect();
-    stale.extend(rebuilt.iter().cloned());
-    // So are the views and triggers that call a function to be dropped and created again, unless
-    // something else keeps it in place.
-    let mut remade = remade_functions(&ga, &gb);
-    remade.extend(bodies.into_iter().filter(|q| gb.contains_key(&("function".to_string(), q.clone()))));
-    let mut held: BTreeSet<&QName> = BTreeSet::new();
-    for q in &remade {
-        let mut with_users = stale.clone();
-        with_users.extend(ga.iter().filter(|((k, _), v)| matches!(k.as_str(), "view" | "trigger") && v.iter().any(|o| calls(&o.sql, q))).map(|(kq, _)| kq.clone()));
-        if function_in_use(&cur, q, &with_users) {
-            held.insert(q);
-        } else {
-            stale = with_users;
-        }
-    }
-    // A view cannot be dropped while another one reads from it: the readers are rebuilt too.
-    loop {
-        let more: Vec<(String, QName)> = ga.iter().chain(gb.iter()).filter(|((k, _), _)| k == "view").filter(|(kq, v)| !stale.contains(*kq) && v.iter().flat_map(|o| view_deps(&o.sql)).any(|d| stale.iter().any(|(k, q)| k == "view" && q.to_string() == d))).map(|(kq, _)| kq.clone()).collect();
-        if more.is_empty() {
-            break;
-        }
-        stale.extend(more);
-    }
+    // What has to be dropped: the views that change, the functions that cannot be replaced, what reads a
+    // column of another type. What needs one of them goes with it, and is created again.
+    let names = Named::new(&ga);
+    let of_functions = |v: BTreeSet<QName>| v.into_iter().map(|q| ("function".to_string(), q));
+    let mut leaving: BTreeSet<(String, QName)> = stale.iter().filter(|kq| ga.contains_key(*kq) && (kq.0 == "view" || (kq.0 == "function" && !gb.contains_key(*kq)))).cloned().collect();
+    leaving.extend(of_functions(remade_functions(&ga, &gb)).chain(views_reading(&retyped, &ga)).chain(others_reading(&retyped, &ga)));
+    // Also what reads a table whose name goes to a view.
+    let replaced: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "view" && cur.tables.contains_key(q)).map(|(_, q)| q.clone()).collect();
+    let reads = |((k, _), v): &(&(String, QName), &Vec<&Opaque>)| {
+        let whole = |o: &Opaque| (k == "view" || (k == "function" && is_atomic(v))) && !relations(&o.sql).is_disjoint(&replaced);
+        // The rows of a table are a type too.
+        let rows = |o: &Opaque| matches!(k.as_str(), "view" | "function") && replaced.iter().any(|q| super::order::names_type(&o.sql, q));
+        !replaced.is_empty() && v.iter().any(|o| whole(o) || rows(o))
+    };
+    leaving.extend(ga.iter().filter(reads).map(|(kq, _)| kq.clone()));
+    // Unless something in place depends on it: then it is left as it is.
+    let kept = names.kept(&cur, &stale, &|q| gb.contains_key(&("function".to_string(), q.clone())));
+    let held: BTreeSet<(String, QName)> = leaving.intersection(&kept).cloned().collect();
+    leaving.retain(|kq| !kept.contains(kq));
+    // A removed function that a table or a type calls goes last, and so does what it needs.
+    let late = names.kept(&cur, &stale, &|_| true);
+    let mut first: BTreeSet<(String, QName)> = leaving.iter().filter(|kq| gb.contains_key(*kq) || !late.contains(*kq)).cloned().collect();
+    names.add_users(&mut first);
+    leaving.extend(first);
+    let remade: BTreeSet<QName> = leaving.iter().filter(|kq| kq.0 == "function" && gb.contains_key(*kq)).map(|(_, q)| q.clone()).collect();
+    stale.extend(leaving);
     let changed = |kq: &(String, QName)| stale.contains(kq);
     let owners = (sequence_owners(&Postgres, &cur), sequence_owners(&Postgres, to));
+    // Postgres drops with a column the sequences it owns: the ones that stay leave it first.
+    let there = columns_of(to);
+    for (q, column, k) in owned_sequences(from, &cur, to, renames, &owners.0) {
+        let kq = ("sequence".to_string(), q.clone());
+        if there.contains(&column) || !gb.contains_key(&kq) {
+            continue;
+        }
+        let alter = |owner: &str| st(format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(&q)), &k);
+        ph.drop_fks.push(alter("NONE"));
+        // One that differs in Compare gets its new owner with its own change.
+        if let Some(new) = owners.1.get(&q).filter(|c| there.contains(*c) && !changed(&kq)) {
+            ph.late_objects.push(alter(new));
+        }
+    }
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut values: Vec<(QName, String, bool)> = vec![];
     for (kq, stmts) in ga.iter().filter(|(kq, _)| kq.0 != "grant" && changed(kq)) {
         // A table the model does not cover (partitioned, unlogged…) is never dropped to be changed.
-        if kq.0 == "table" && (gb.contains_key(kq) || to.tables.contains_key(&kq.1)) {
+        if kq.0 == "table" && (gb.contains_key(kq) || (to.tables.contains_key(&kq.1) && !aside.contains_key(&kq.1))) {
             manual.insert(kq.clone());
             excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Tabella non modellata {}: la modifica va applicata a mano", "Table {} is not modelled: apply the change by hand", object_name(&kq.1))));
             continue;
@@ -1303,11 +1518,16 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 continue;
             }
         }
+        if kq.0 == "view" && held.contains(kq) {
+            manual.insert(kq.clone());
+            excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Vista {}: la modifica richiede di eliminarla, ma la usa una funzione da cui dipendono altri oggetti: applicala a mano", "View {}: the change needs to drop it, and a function that other objects depend on uses it: apply it by hand", object_name(&kq.1))));
+            continue;
+        }
         if kq.0 == "function" && gb.contains_key(kq) {
-            if !remade.contains(&kq.1) {
+            if !remade.contains(&kq.1) && !held.contains(kq) {
                 continue;
             }
-            if held.contains(&kq.1) {
+            if held.contains(kq) {
                 manual.insert(kq.clone());
                 excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("Funzione {}: per cambiarla va eliminata e creata di nuovo, ma altri oggetti la usano: va ricreata a mano", "Function {}: the change needs to drop it and create it again, and other objects use it: create it again by hand", object_name(&kq.1))));
                 continue;
@@ -1317,7 +1537,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 recreated.insert(kq.clone());
             }
         }
-        match drop_object(&kq.0, &kq.1, stmts) {
+        // The triggers of a view go with it, under the name it has then.
+        match drop_object(&kq.0, &now(&kq.1), stmts) {
             Some(d) => drops.push((kq.clone(), d)),
             None => excluded.push((key(&kq.1, Part::Object { object: kq.0.clone() }).id(), crate::tr!("{} {}: va rimosso a mano", "{} {}: remove it by hand", kq.0, object_name(&kq.1)))),
         }
@@ -1354,23 +1575,42 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
         }
     }
     let vdrop = views_order(&ga);
-    // A body that PostgreSQL reads at once needs the views it names: it goes before them, and comes after.
-    let on_view = |g: &Groups, q: &QName| g.get(&("function".to_string(), q.clone())).is_some_and(|v| is_atomic(v) && v.iter().any(|o| relations(&o.sql).iter().any(|r| g.contains_key(&("view".to_string(), r.clone())))));
-    let rank = |k: &str, q: &QName| if k == "function" && on_view(&ga, q) { 0 } else { ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0) };
-    drops.sort_by_key(|((k, q), _)| (rank(k, q), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    // Among those that can name one another, the ones that do go first.
-    let named_by = |k: &str, q: &QName| matches!(k, "table" | "function" | "sequence" | "type") && !(k == "function" && on_view(&ga, q));
-    let (some, mut others): (Vec<Drop>, Vec<Drop>) = drops.into_iter().partition(|((k, q), _)| named_by(k, q));
-    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|(kq, _)| (kq.0.as_str(), &kq.1, ga[kq].iter().map(|o| o.sql.as_str()).collect())).collect();
-    let sorted: Vec<Drop> = super::order::removal(&texts).into_iter().map(|i| some[i].clone()).collect();
-    let at = others.iter().position(|((k, q), _)| rank(k, q) > 1).unwrap_or(others.len());
-    others.splice(at..at, sorted);
-    for ((kind, q), d) in others {
+    let rank = |k: &str| ["trigger", "view", "table", "function", "sequence", "type", "schema", "extension"].iter().position(|x| *x == k).unwrap_or(0);
+    drops.sort_by_key(|((k, q), _)| (rank(k), if k == "view" { usize::MAX - vdrop.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    // Among them, the ones that name another go first. A table takes its own sequences with it.
+    let texts: Vec<Vec<&str>> = drops.iter().map(|(kq, _)| ga[kq].iter().filter(|o| kq.0 != "sequence" || stmt_rank(&o.sql) == 0).map(|o| o.sql.as_str()).collect()).collect();
+    let order = super::order::removal(&texts);
+    let removed = |kq: &(String, QName)| !gb.contains_key(kq);
+    // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
+    // A removed function goes last when tables or types call it: they stop only after their own changes.
+    let goes_last = |(kind, q): &(String, QName)| EARLY.contains(&kind.as_str()) && !(matches!(kind.as_str(), "sequence" | "type") && taken.contains(q) && !aside.contains_key(q)) && (kind != "function" || called_by_tables(&cur, q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, q)));
+    let mut last: BTreeSet<usize> = (0..drops.len()).filter(|i| removed(&drops[*i].0) && goes_last(&drops[*i].0)).collect();
+    // So does what it names.
+    let named_by = super::order::named_by(&texts);
+    loop {
+        let more: Vec<usize> = last.iter().flat_map(|i| &named_by[i]).copied().filter(|j| !last.contains(j) && removed(&drops[*j].0)).collect();
+        if more.is_empty() {
+            break;
+        }
+        last.extend(more);
+    }
+    // Tables kept as text that point at each other lose the foreign key first.
+    for (n, i) in order.iter().enumerate() {
+        for (table, name, other) in texts[*i].iter().filter_map(|s| super::order::foreign_key(s)) {
+            if order[..n].iter().any(|j| drops[*j].0 == ("table".to_string(), other.clone())) {
+                ph.drop_fks.push(st(format!("ALTER TABLE {} DROP CONSTRAINT {}", quote_qname(&table), quote_ident(&name)), &key(&table, Part::Object { object: "table".into() })));
+            }
+        }
+    }
+    // The texts of what goes last, by its item, for the order among them.
+    let mut last_texts: BTreeMap<String, Vec<String>> = cur.tables.values().map(|t| (key(&t.name, Part::Table).id(), std::iter::once(create_statement(t)).chain(t.indexes.iter().map(|i| i.definition.clone())).collect())).collect();
+    for i in order {
+        let ((kind, q), d) = drops[i].clone();
         let k = key(&q, Part::Object { object: kind.clone() });
-        let removed = !gb.contains_key(&(kind.clone(), q.clone()));
-        // Removed types, sequences, schemas and extensions go last; recreated ones before their creation.
-        // A removed function goes last when tables or types call it: they stop only after their own changes.
-        let last = removed && EARLY.contains(&kind.as_str()) && !(kind != "function" && (to.tables.contains_key(&q) || named(to, &q))) && (kind != "function" || called_by_tables(&cur, &q) || cur.opaque.iter().any(|o| o.kind == "type" && calls(&o.sql, &q)));
+        let (removed, last) = (removed(&drops[i].0), last.contains(&i));
+        if last {
+            last_texts.insert(k.id(), texts[i].iter().map(|s| s.to_string()).collect());
+        }
         let into = if last { &mut ph.drop_early_objects } else { &mut ph.drop_objects };
         // Postgres drops a sequence with the column that owns it.
         let owner = if kind == "sequence" && removed { sequence(&role_apart(&ga[&(kind.clone(), q.clone())]).0, owners.0.get(&q)).and_then(|s| s.owned_by) } else { None };
@@ -1391,16 +1631,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     // The triggers of a view go with it: those that do not change are created again too.
     let restored: BTreeSet<QName> = gb.keys().filter(|(k, q)| k == "trigger" && again.contains(q) && !changed(&(k.clone(), q.clone()))).map(|(_, q)| q.clone()).collect();
     let mut creates: Vec<(&(String, QName), &Vec<&Opaque>)> = gb.iter().filter(|(kq, _)| kq.0 != "grant" && !manual.contains(*kq) && (changed(kq) || dropped.contains(*kq) || (kq.0 == "trigger" && restored.contains(&kq.1)))).collect();
-    let crank = |k: &str, q: &QName| if k == "function" && on_view(&gb, q) { 7 } else { ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8) };
-    creates.sort_by_key(|((k, q), _)| (crank(k, q), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
-    // A type may need another one, or a function: each goes after the ones it names.
-    let named_by = |k: &str, q: &QName| matches!(k, "function" | "sequence" | "type") && crank(k, q) < 7;
-    let (some, mut others): (Vec<_>, Vec<_>) = creates.into_iter().partition(|((k, q), _)| named_by(k, q));
-    let texts: Vec<(&str, &QName, Vec<&str>)> = some.iter().map(|((k, q), v)| (k.as_str(), q, v.iter().map(|o| o.sql.as_str()).collect())).collect();
-    let sorted: Vec<_> = super::order::creation(&texts).into_iter().map(|i| some[i]).collect();
-    let at = others.iter().position(|((k, q), _)| crank(k, q) > 1).unwrap_or(others.len());
-    others.splice(at..at, sorted);
-    for ((kind, q), stmts) in others {
+    let crank = |k: &str| ["extension", "schema", "type", "sequence", "function", "table", "view", "trigger"].iter().position(|x| *x == k).unwrap_or(8);
+    creates.sort_by_key(|((k, q), _)| (crank(k), if k == "view" { vcreate.iter().position(|v| v == q).unwrap_or(0) } else { 0 }, q.clone()));
+    for ((kind, q), stmts) in creates {
         let k = key(q, Part::Object { object: kind.clone() });
         let mut v: Vec<&&Opaque> = stmts.iter().collect();
         v.sort_by_key(|o| stmt_rank(&o.sql));
@@ -1418,10 +1651,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             ph.late_objects.push(st(owner.clone(), &k));
             continue;
         }
-        // Such a body needs its tables and columns as they will be, unless they need the function first.
-        let late = kind == "function" && is_atomic(stmts) && stmts.iter().any(|o| !relations(&o.sql).is_empty()) && !called_by_tables(to, q);
-        let into = if EARLY.contains(&kind.as_str()) && !late { &mut ph.early_objects } else { &mut ph.late_objects };
-        into.extend(v.into_iter().map(|o| st(o.sql.clone(), &k)));
+        let into = if EARLY.contains(&kind.as_str()) { &mut ph.early_objects } else { &mut ph.late_objects };
+        let replaced = kind == "function" && ga.contains_key(&(kind.clone(), q.clone())) && !dropped.contains(&(kind.clone(), q.clone()));
+        into.extend(v.into_iter().map(|o| st(if replaced { replacing(&o.sql) } else { o.sql.clone() }, &k)));
     }
 
     // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.
@@ -1442,7 +1674,15 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
 
     let mut steps = vec![];
     let Phases { renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside } = ph;
-    for p in [renames, drop_fks, drop_objects, drop_parts, early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects, drop_columns, drop_tables, drop_early_objects, props, validate, outside] {
+    // What is made or changed goes after what it names: a function after the view that its body reads.
+    let mut made: Vec<Step> = [early_objects, create_tables, alter_columns, add_constraints, indexes, fks, late_objects].into_iter().flatten().collect();
+    let order = super::order::creation(&made.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>());
+    made = order.into_iter().map(|i| made[i].clone()).collect();
+    // What goes away goes before what it names.
+    let mut gone: Vec<Step> = drop_tables.into_iter().chain(drop_early_objects).collect();
+    let order = super::order::removal(&gone.iter().map(|s| s.item.as_ref().and_then(|i| last_texts.get(i)).into_iter().flatten().map(String::as_str).collect()).collect::<Vec<_>>());
+    gone = order.into_iter().map(|i| gone[i].clone()).collect();
+    for p in [renames, drop_fks, drop_objects, drop_parts, made, drop_columns, gone, props, validate, outside] {
         steps.extend(p);
     }
     if !steps.is_empty() {
@@ -1610,6 +1850,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
                 out.push(st(format!("{pre} DROP DEFAULT"), k));
             }
             out.push(st(format!("{pre} ADD GENERATED {} AS IDENTITY", identity_word(i)), k));
+            // The new values go after the ones that the column has.
+            out.push(st(format!("SELECT setval(pg_get_serial_sequence({}, {}), (SELECT GREATEST(max({qc}), 0) + 1 FROM {qq}), false)", literal(&qq), literal(&b.name)), k));
         }
         (Some(x), Some(y)) if x != y => out.push(st(format!("{pre} SET GENERATED {}", identity_word(y)), k)),
         _ => {}
@@ -1626,7 +1868,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
 
 /// [`alter_column`] for a column that is or becomes a `serial`, which only `CREATE` and `ADD COLUMN` understand.
 #[allow(clippy::too_many_arguments)]
-fn alter_serial(out: &mut Vec<Step>, cur: &Schema, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
+fn alter_serial(out: &mut Vec<Step>, cur: &Schema, to: &Schema, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
     let (was, is) = (serial::expanded(q, a), serial::expanded(q, b));
     if was.is_none() == is.is_none() && a.data_type == b.data_type {
         return alter_column(out, q, a, b, enums, sets, k);
@@ -1648,7 +1890,18 @@ fn alter_serial(out: &mut Vec<Step>, cur: &Schema, q: &QName, a: &Column, b: &Co
         out.push(st(format!("DO $$ BEGIN EXECUTE format('ALTER SEQUENCE %s AS {}', {find}); END $$", new.data_type), k));
         return;
     }
-    alter_column(out, q, old, &new, enums, sets, k);
+    // Its sequence goes with the default, before an identity makes another one, unless something else reads it.
+    let mine = serial::sequence_name(q, &a.name);
+    let reads = |c: &Column| c.default.as_ref().is_some_and(|d| super::order::names_relation(&format!("SELECT {d}"), &mine));
+    let stays = to.opaque.iter().any(|o| o.name.as_ref() == Some(&mine) && o.kind == "sequence") || to.tables.values().flat_map(|t| &t.columns).any(reads);
+    if was.is_some() && !stays {
+        let find = format!("pg_get_serial_sequence({}, {})", literal(&quote_qname(q)), literal(&b.name));
+        out.push(st(format!("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", quote_qname(q), quote_ident(&b.name)), k));
+        out.push(st(format!("DO $$ BEGIN EXECUTE 'DROP SEQUENCE ' || {find}; END $$"), k));
+        alter_column(out, q, &Column { default: None, ..old.clone() }, &new, enums, sets, k);
+    } else {
+        alter_column(out, q, old, &new, enums, sets, k);
+    }
     if create {
         let taken = |n: &QName| cur.opaque.iter().any(|o| o.kind == "sequence" && o.name.as_ref() == Some(n));
         let free = std::iter::once(sequence.clone()).chain((1..).map(|i| QName::new(&q.schema, format!("{}{i}", sequence.name)))).find(|n| !taken(n)).unwrap_or(sequence);
@@ -1665,6 +1918,25 @@ fn identity_word(i: Identity) -> &'static str {
         Identity::Always => "ALWAYS",
         Identity::ByDefault => "BY DEFAULT",
     }
+}
+
+/// The sequences that a column owns, with the column as `OWNED BY` names it after the renames and the item that
+/// removes it.
+fn owned_sequences(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, owners: &BTreeMap<QName, String>) -> Vec<(QName, String, ItemKey)> {
+    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(v, owners.get(q))?.owned_by?))).collect();
+    let written = |q: &QName, c: &str| format!("{}.{}", quote_qname(q), quote_ident(c));
+    let mut out = vec![];
+    for (q, t) in &from.tables {
+        let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
+        for c in &t.columns {
+            let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
+            let k = key(now, if to.tables.contains_key(now) { Part::Column { name: name.clone() } } else { Part::Table });
+            let serial = serial::base(&c.data_type).map(|_| serial::sequence_name(q, &c.name));
+            let own = sequences.keys().filter(|s| sequences[*s] == written(q, &c.name)).chain(serial.iter().filter(|s| !sequences.contains_key(*s)));
+            out.extend(own.map(|s| (s.clone(), written(now, name), k.clone())));
+        }
+    }
+    out
 }
 
 /// Every column as an `OWNED BY` names it.
