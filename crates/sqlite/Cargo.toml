@@ -1,0 +1,21 @@
+[package]
+name = "open-schema-sqlite"
+version = "0.1.4"
+description = "open-schema SQLite datasources: opening a file, introspection, rows"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+open-schema-core = { path = "../core" }
+open-schema-db = { path = "../db" }
+rusqlite = { version = "0.37", features = ["bundled", "limits"] }
+tokio = { version = "1", features = ["rt", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+open-schema-db = { path = "../db", features = ["test-support"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros"] }

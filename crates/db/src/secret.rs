@@ -122,6 +122,9 @@ impl Secrets<'_> {
     /// The keyring is asked only when the datasource says its password is there; an unavailable
     /// keyring falls through to the other sources.
     pub fn password(&self, ds: &Datasource) -> Option<Password> {
+        if ds.path.is_some() {
+            return None; // A file has no password: a line of pgpass with only `*` must not give it one.
+        }
         if ds.keyring && let Ok(Some(p)) = self.keyring.get(&ds.id) {
             return Some(Password(p));
         }
@@ -140,6 +143,7 @@ pub fn sample(id: &str) -> Datasource {
         id: id.into(),
         name: String::new(),
         dialect: Default::default(),
+        path: None,
         host: "db.example".into(),
         port: 5432,
         database: "shop".into(),
@@ -219,6 +223,11 @@ mod tests {
         let none = |_: &str| None;
         let s = Secrets { keyring: &kr, pgpass: None, env: &none };
         assert!(s.password(&ds(false)).is_none());
+        // A file has no password, whatever the sources say.
+        let file = pgpass_file(dir.path(), "*:*:*:*:any\n", 0o600);
+        let s = Secrets { keyring: &kr, pgpass: Some(file), env: &env };
+        assert!(s.password(&ds(false)).is_some());
+        assert!(s.password(&Datasource { path: Some("/a.db".into()), ..ds(true) }).is_none());
     }
 
     #[test]

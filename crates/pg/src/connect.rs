@@ -257,7 +257,7 @@ pub(crate) async fn test(ds: &Datasource, password: Option<&Password>) -> Result
         )
         .await
         .map_err(|e| c.link.err(&e))?;
-    Ok(TestReport { version: c.server.version.clone(), latency_ms, database: c.server.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: c.server_read_only, ssl: row.get(3) })
+    Ok(TestReport { version: c.server.version.clone(), latency_ms, database: c.server.database.clone(), user: row.get(0), superuser: row.get(1), can_create: row.get(2), read_only: c.server_read_only, ssl: row.get(3), warnings: vec![] })
 }
 
 #[cfg(test)]

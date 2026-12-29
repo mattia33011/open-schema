@@ -21,7 +21,7 @@ use crate::secret::{Keyring, Secrets};
 use open_schema_core::compare::sync::{sync_ops, SyncChoice};
 use open_schema_core::compare::{prepare_db, Side};
 use open_schema_core::datasource::{password_env_var, Datasource};
-use open_schema_core::model::{Column, QName, Table};
+use open_schema_core::model::{Column, QName, Schema, Table};
 use open_schema_core::ops::ModelOp;
 use open_schema_core::plan::{Phase, Plan, PlanOptions, Step, Verification};
 use open_schema_core::project::Project;
@@ -168,6 +168,13 @@ impl<'a, D: Database> Case<'a, D> {
         self.with_secrets(async |s: &Secrets<'_>| run_compare(self.db.driver(), &self.project(), self.target.clone(), s).await).await
     }
 
+    /// The database as the driver reads it.
+    async fn schema(&self) -> Schema {
+        let password = self.password.as_ref().map(crate::secret::Password::new);
+        let mut reader = self.db.driver().read(&self.target.ds, password.as_ref()).await.unwrap();
+        reader.schema(&self.target.ds, &[], true).await.unwrap().schema
+    }
+
     async fn compare(&self) -> (Conn, Compared) {
         self.try_compare().await.unwrap()
     }
@@ -261,7 +268,8 @@ pub async fn the_reading_connection_refuses_every_write<D: Database>(db: &D) {
     let (parent, id) = (t.sql("parent"), db.quote("id"));
     t.run(&format!("INSERT INTO {parent} ({id}) VALUES (1)"));
     let condition = db.writing_condition(&t.target.ds);
-    let before = t.compare().await.1.db;
+    let before = t.schema().await;
+    assert_eq!(before.tables.len(), 2);
 
     let writes = [
         format!("INSERT INTO {parent} ({id}) VALUES (2)"),
@@ -287,7 +295,7 @@ pub async fn the_reading_connection_refuses_every_write<D: Database>(db: &D) {
     }
     assert_eq!(t.rows("parent", &format!("{id} = 1 -- a comment")).await.unwrap().len(), 1);
     assert_eq!(t.rows("parent", "").await.unwrap().len(), 1);
-    assert_eq!(t.compare().await.1.db, before);
+    assert_eq!(t.schema().await, before);
 }
 
 pub async fn guards_stop_apply_before_any_statement<D: Database>(db: &D) {

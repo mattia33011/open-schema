@@ -144,6 +144,9 @@ pub struct TestReport {
     pub read_only: bool,
     /// The connection is encrypted.
     pub ssl: bool,
+    /// What works, but the user has to know: e.g. a file that cannot be written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Rows of one table, every value as text (`None` = NULL).
@@ -213,7 +216,7 @@ mod tests {
         same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, plain: vec![], warnings: vec![] });
         same(Server { version: "18.1".into(), database: "shop".into() });
         same(vec![Ran { result: Ok(Some(3)), ms: 2, notices: vec!["NOTICE: n".into()] }, Ran { result: Err("boom".into()), ms: 0, notices: vec![] }]);
-        same(TestReport { version: "18.1".into(), latency_ms: 1, database: "d".into(), user: "u".into(), superuser: true, can_create: false, read_only: true, ssl: false });
+        same(TestReport { version: "18.1".into(), latency_ms: 1, database: "d".into(), user: "u".into(), superuser: true, can_create: false, read_only: true, ssl: false, warnings: vec!["w".into()] });
         same(TableRows { columns: vec!["a".into()], rows: vec![vec![None], vec![Some("x".into())]] });
         same::<Vec<Result<i64, String>>>(vec![Ok(-1), Err("e".into())]);
         let t = TableStats { table: "a.t".into(), live_rows: 1, dead_rows: 2, seq_scans: 3, seq_rows_read: 4, index_scans: 5, size_bytes: 6 };

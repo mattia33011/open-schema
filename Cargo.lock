@@ -3274,6 +3274,7 @@ dependencies = [
  "open-schema-core",
  "open-schema-db",
  "open-schema-pg",
+ "open-schema-sqlite",
 ]
 
 [[package]]
@@ -3289,6 +3290,18 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-postgres",
+]
+
+[[package]]
+name = "open-schema-sqlite"
+version = "0.1.4"
+dependencies = [
+ "open-schema-core",
+ "open-schema-db",
+ "rusqlite",
+ "rustix 1.1.6",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

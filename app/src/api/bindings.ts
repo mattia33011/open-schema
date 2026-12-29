@@ -262,7 +262,12 @@ id: string,
 /**
  * Display name; empty = the id.
  */
-name?: string, dialect: Dialect, host: string, port: number, database: string, user: string, ssl: SslMode, ssl_root_cert?: string | null, 
+name?: string, dialect: Dialect, 
+/**
+ * The file, absolute or from `~/`, for the databases that are one: then host, port and the other
+ * fields of a server have their defaults, and are not written.
+ */
+path?: string | null, host: string, port: number, database: string, user: string, ssl: SslMode, ssl_root_cert?: string | null, 
 /**
  * The password is saved in the OS keyring (set by the app). Never consulted otherwise.
  */
@@ -340,7 +345,15 @@ keep_project: Array<string>,
  */
 split: Array<string>, };
 
-export type BaselineSource = { host: string, port: number, database: string, 
+export type BaselineSource = { 
+/**
+ * Empty, with port 0, for a file.
+ */
+host: string, port: number, 
+/**
+ * The path, for a file.
+ */
+database: string, 
 /**
  * `host:port` of the SSH tunnel: `localhost` behind two tunnels is two servers.
  */
