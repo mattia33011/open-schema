@@ -316,3 +316,20 @@ fn a_dialect_that_is_not_read_yet_has_no_lint() {
     assert!(lint(&s, &Config::new("p")).is_empty());
     assert!(usages(&s, &Default::default(), &QName::new("public", "t"), None).is_empty());
 }
+
+#[test]
+fn names_with_dots_are_not_split() {
+    let s = schema("CREATE TABLE \"a.b\".t (id int PRIMARY KEY); CREATE TABLE a.\"b.t\" (id int); CREATE VIEW a.v AS SELECT 1 AS x; CREATE INDEX i ON \"a.b\".t (id); CREATE VIEW \"a.b\".i AS SELECT 1 AS x;");
+    let named = |t: &str| s.named(t).map(|q| (q.schema.clone(), q.name.clone())).collect::<Vec<_>>();
+    let is = |schema: &str, name: &str| (schema.to_string(), name.to_string());
+    // The same text for two tables: both, never one that is not there.
+    assert_eq!(named("a.b.t.id"), [is("a", "b.t"), is("a.b", "t")]);
+    assert_eq!(named("a.v"), [is("a", "v")]);
+    assert_eq!((named("a.b"), named("a.vv"), named("x")), (vec![], vec![], vec![]));
+    // The issue about the name of the index is in the file of its table.
+    let mut s = s;
+    s.table_sources.insert(QName::new("a.b", "t"), "schema/x.sql".into());
+    s.tables.remove(&QName::new("a", "b.t"));
+    let i = lint(&s, &Config::new("t")).into_iter().find(|i| i.code == "duplicate-name").unwrap();
+    assert_eq!((i.object.as_deref(), i.file.as_deref()), (Some("a.b.i"), Some("schema/x.sql")));
+}
