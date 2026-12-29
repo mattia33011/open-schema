@@ -8,6 +8,9 @@ use crate::plan::{Plan, PlanOptions, Renames};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// The domains of a schema, by name, with the type each is made of in the end.
+pub type Domains = BTreeMap<String, String>;
+
 /// What a `CREATE SEQUENCE` states, with the defaults written out.
 #[derive(Debug)]
 pub struct Sequence {
@@ -125,6 +128,10 @@ pub trait Language: Sync {
     fn rewrites(&self, kind: &str, sql: &str) -> bool;
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
+    /// The domains of a schema, which the comparison needs to know a cast that says nothing.
+    fn domains(&self, s: &Schema) -> Domains;
+    /// A type, a function or another object as compared.
+    fn comparable_object(&self, sql: &str, domains: &Domains) -> String;
     /// The columns of `from` whose change cannot run because of something the comparison does not show,
     /// with the name of what uses them.
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
@@ -133,12 +140,12 @@ pub trait Language: Sync {
     fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool);
     /// The table with the texts of its parts as compared: what the database writes in its own words when
     /// it gives them back does not count. Such a text is a key, not to be shown or run.
-    fn comparable_table(&self, t: &Table) -> Table;
+    fn comparable_table(&self, t: &Table, domains: &Domains) -> Table;
     /// The columns of the primary key of a table kept as text, from its statements.
     fn text_primary_key(&self, stmts: &[&Opaque]) -> Vec<String>;
     /// The key of a table kept as text, from its statements. `primary_key` gives the columns of the primary key
     /// of another table. `None`: its statements are compared one by one.
-    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String>;
+    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String>;
     /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.

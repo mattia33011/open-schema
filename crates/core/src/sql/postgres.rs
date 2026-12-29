@@ -1,6 +1,6 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::{Language, Sequence, TextFacts, TypeIssue, UserTypes};
+use super::language::{Domains, Language, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
 use super::{alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
@@ -119,6 +119,14 @@ impl Language for Postgres {
         same::normalize_stmt(sql)
     }
 
+    fn domains(&self, s: &Schema) -> Domains {
+        alike::domains(s)
+    }
+
+    fn comparable_object(&self, sql: &str, domains: &Domains) -> String {
+        same::normalize_with(sql, domains)
+    }
+
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
         plan::used_by_policies(from, to, renames, version)
     }
@@ -127,16 +135,16 @@ impl Language for Postgres {
         plan::follow_types(from, to, project, renames, unchanged)
     }
 
-    fn comparable_table(&self, t: &Table) -> Table {
-        alike::table(t)
+    fn comparable_table(&self, t: &Table, domains: &Domains) -> Table {
+        alike::table(t, domains)
     }
 
     fn text_primary_key(&self, stmts: &[&Opaque]) -> Vec<String> {
         text_table::primary_key(stmts)
     }
 
-    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>) -> Option<String> {
-        text_table::key(stmts, primary_key)
+    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String> {
+        text_table::key(stmts, primary_key, domains)
     }
 
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence> {

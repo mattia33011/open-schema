@@ -429,8 +429,10 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, &ty("(SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = t.oid)", "", "AND t.typtype = 'e'")).await? {
         push_type(qn(&r, 0), TypeKind::Enum(r.get(2)));
     }
+    // A domain takes the default of the one it is made of.
     let domains = ty(
-        "format_type(t.typbasetype, t.typtypmod), cn.nspname::text, co.collname::text, pg_get_expr(t.typdefaultbin, 0), t.typnotnull, \
+        "format_type(t.typbasetype, t.typtypmod), cn.nspname::text, co.collname::text, \
+         CASE WHEN b.typtype = 'd' AND pg_get_expr(t.typdefaultbin, 0) IS NOT DISTINCT FROM pg_get_expr(b.typdefaultbin, 0) THEN NULL WHEN b.typtype = 'd' THEN coalesce(pg_get_expr(t.typdefaultbin, 0), 'NULL') ELSE pg_get_expr(t.typdefaultbin, 0) END, t.typnotnull, \
          (SELECT array_agg(k.conname::text ORDER BY k.conname) FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = 'c'), \
          (SELECT array_agg(pg_get_constraintdef(k.oid) ORDER BY k.conname) FROM pg_constraint k WHERE k.contypid = t.oid AND k.contype = 'c')",
         "JOIN pg_type b ON b.oid = t.typbasetype LEFT JOIN pg_collation co ON co.oid = t.typcollation AND t.typcollation <> b.typcollation LEFT JOIN pg_namespace cn ON cn.oid = co.collnamespace",

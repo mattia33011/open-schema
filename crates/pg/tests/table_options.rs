@@ -291,3 +291,18 @@ fn defaults_keep_the_parentheses_they_need() {
     let script = open_schema_core::ddl::full_script(&one).unwrap().join("\n");
     assert_eq!(changes(&pg, &one, &read(&pg, "three", &script).schema), []);
 }
+
+/// Domains, full text search, whole numbers beside others, signatures of functions (#203).
+#[test]
+fn casts_that_say_nothing_are_not_differences() {
+    let Some(pg) = Pg::start(None) else { return };
+    let sql = "CREATE DOMAIN public.z AS int CHECK (VALUE > 0); CREATE DOMAIN public.a AS public.z CHECK (VALUE < 9);
+        CREATE DOMAIN public.v AS varchar(5) DEFAULT 'q' CHECK (VALUE <> 'a') CHECK (length(VALUE) > 1); CREATE DOMAIN public.w AS public.v CHECK (lower(VALUE) = 'b'); CREATE DOMAIN public.n AS public.v DEFAULT NULL; CREATE DOMAIN public.d AS date DEFAULT '2020-01-01';
+        CREATE TABLE public.x (a public.a DEFAULT 5, b public.w DEFAULT 'a', d public.d DEFAULT '2020-01-01', i int, j bigint, n numeric(9,2), f double precision, t text, o bool DEFAULT 't', g jsonb,
+          s tsvector GENERATED ALWAYS AS (setweight(to_tsvector('english', coalesce(t, '')), 'A')) STORED,
+          CHECK (a < 9 AND a IN (1, 2)), CHECK (b IN ('a', 'b')), CHECK (i = n), CHECK (i / 2.0 > 1), CHECK (f > i AND f / 2 > 1), CHECK (j < 3000000000), CHECK (date_part('year', d) > 2000));
+        CREATE INDEX one ON public.x USING gin (to_tsvector('english', t)); CREATE INDEX two ON public.x (a) WHERE a > 3; CREATE INDEX three ON public.x ((g #>> '{a,b}'));
+        CREATE FUNCTION public.f(OUT x int, OUT y int) LANGUAGE sql AS 'SELECT 1, 2';
+        CREATE FUNCTION public.g(x numeric(5,2) DEFAULT -1, y varchar(5) DEFAULT 'a') RETURNS varchar(5) LANGUAGE sql VOLATILE COST 100 SET statement_timeout = 5000 SET timezone = 'UTC' AS 'SELECT 1';";
+    assert_eq!(changes(&pg, &sch(sql), &read(&pg, "casts", sql).schema), []);
+}
