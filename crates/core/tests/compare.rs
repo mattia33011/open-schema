@@ -1435,3 +1435,22 @@ fn a_key_towards_a_table_kept_as_text_needs_no_columns() {
         }
     }
 }
+
+#[test]
+fn a_schema_in_use_is_not_a_removed_one() {
+    let d = ds("");
+    let o = opts(&d);
+    let table = "CREATE TABLE ab.t (id int);";
+    let db = format!("CREATE SCHEMA ab; {table}");
+    let clean = |p: &str, b: Option<(&str, &str)>| assert_eq!(ids(&run(p, &db, b, &o)), Vec::<&str>::new(), "{p}");
+    clean(table, None);
+    clean(table, Some((table, &db)));
+    clean(table, Some((&db, &db)));
+    // A view uses it too; nothing left in it, it is removed as before.
+    let c = run("CREATE VIEW ab.v AS SELECT 1 AS x;", &db, Some((&db, &db)), &o);
+    assert_eq!(ids(&c), ["table:ab.t", "view:ab.v"]);
+    let c = run("", &db, Some((&db, &db)), &o);
+    assert_eq!((side(&c, "schema:ab"), side(&c, "table:ab.t")), (Side::Project, Side::Project));
+    // Only in the database: Sync still brings it.
+    assert_eq!(side(&run("", &db, Some(("", "")), &o), "schema:ab"), Side::Db);
+}
