@@ -243,8 +243,8 @@ impl Language for Postgres {
         super::order::named_by(objects)
     }
 
-    fn about_table(&self, sql: &str) -> Option<QName> {
-        facts::about_table(sql)
+    fn about_tables(&self, sql: &str) -> Vec<QName> {
+        facts::about_tables(sql)
     }
 
     fn index_place(&self, definition: &str) -> Option<(String, String)> {

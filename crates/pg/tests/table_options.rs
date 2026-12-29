@@ -767,6 +767,36 @@ fn the_partitions_of_pagila_are_not_differences() {
     assert_eq!(ids, Vec::<String>::new());
 }
 
+/// Apply attaches the partitions it creates, and one that is there to its new table (#255).
+#[test]
+fn partitions_are_attached_when_they_are_created() {
+    let Some(pg) = Pg::start(None) else { return };
+    let attached = "SELECT string_agg(inhrelid::regclass || ' ' || inhparent::regclass, ', ' ORDER BY inhrelid::regclass::text) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE c.relkind IN ('r', 'p')";
+    let p = "CREATE TABLE public.r (id int PRIMARY KEY); CREATE TABLE public.p (a int NOT NULL, b int REFERENCES public.r, PRIMARY KEY (a)) PARTITION BY RANGE (a); CREATE INDEX i ON public.p (b);";
+    let p1 = "CREATE TABLE public.p1 (a int NOT NULL, b int, CONSTRAINT p1_pkey PRIMARY KEY (a)); CREATE INDEX p1_b_idx ON public.p1 (b);";
+    let project = sch(&format!("{p} {p1} CREATE TABLE public.p2 (a int NOT NULL, b int) PARTITION BY RANGE (a); CREATE TABLE public.p20 (a int NOT NULL, b int);
+        ALTER TABLE ONLY public.p2 ATTACH PARTITION public.p20 DEFAULT; ALTER TABLE ONLY public.p ATTACH PARTITION public.p1 FOR VALUES FROM (1) TO (10); ALTER TABLE ONLY public.p ATTACH PARTITION public.p2 DEFAULT;"));
+    let apply = |name: &str| {
+        let ds = pg.datasource("t", name);
+        let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+        let db = read_again(&pg, name).following(&project, None).0;
+        let cmp = compare(&project, &db, None, &o).unwrap();
+        let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+        let plan = open_schema_core::plan::plan(&project, &db, &cmp, &ids, &Default::default(), &o, Some("18.1")).unwrap();
+        pg.psql(name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // A partition that has its own is kept as text, which has only one way to say it: not covered yet.
+        let left = changes(&pg, &project, &read_again(&pg, name).following(&project, None).0);
+        assert_eq!(left.iter().map(|c| c.id.as_str()).filter(|i| !i.ends_with("public.p2")).collect::<Vec<_>>(), Vec::<&str>::new(), "{name}");
+        assert_eq!(pg.value(name, attached), "p1 p, p2 p, p20 p2", "{name}");
+    };
+    // Nothing is there, only the table, only one partition with its rows.
+    for (name, from) in [("none", String::new()), ("parent", p.to_string()), ("child", format!("{p1} INSERT INTO public.p1 VALUES (5);"))] {
+        read(&pg, name, &from);
+        apply(name);
+    }
+    assert_eq!(pg.value("child", "SELECT a FROM public.p"), "5");
+}
+
 /// An index written `ON ONLY` its table, with those of the partitions attached, is one that makes them.
 #[test]
 fn an_index_attached_piece_by_piece_is_whole() {

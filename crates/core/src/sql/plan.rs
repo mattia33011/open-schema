@@ -1712,10 +1712,13 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
 
     // What the model does not have (`ENABLE ROW LEVEL SECURITY`, a policy…) comes with a new table.
     for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        let Some(q) = facts::about_table(&o.sql).filter(|q| !cur.tables.contains_key(q) && !ga.contains_key(&("table".to_string(), q.clone()))) else { continue };
-        let part = if to.tables.contains_key(&q) { Part::Table } else { Part::Object { object: "table".into() } };
-        if to.tables.contains_key(&q) || gb.contains_key(&("table".to_string(), q.clone())) {
-            ph.late_objects.push(st(o.sql.clone(), &key(&q, part)));
+        let about = facts::about_tables(&o.sql);
+        let has = |s: &Schema, g: &Groups, q: &QName| s.tables.contains_key(q) || g.contains_key(&("table".to_string(), q.clone()));
+        let Some(q) = about.iter().find(|q| !has(&cur, &ga, q)) else { continue };
+        let part = if to.tables.contains_key(q) { Part::Table } else { Part::Object { object: "table".into() } };
+        // A partition is attached when both tables are there.
+        if about.iter().all(|q| has(to, &gb, q)) {
+            ph.late_objects.push(st(o.sql.clone(), &key(q, part)));
         }
     }
 

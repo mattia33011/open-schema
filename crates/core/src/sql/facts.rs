@@ -16,15 +16,24 @@ pub(super) fn index_place(definition: &str) -> Option<(String, String)> {
     (!place.is_empty()).then(|| (without, format!("TABLESPACE {}", pg::quote_ident(&place))))
 }
 
-/// The table that a statement without a name is about: a part of it that the model does not have.
-/// Not `ATTACH PARTITION`, which needs another table too.
-pub(super) fn about_table(sql: &str) -> Option<QName> {
-    let node = pg_query::parse(sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
+/// The tables that a statement without a name is about: a part of one that the model does not have, or a
+/// partition and the table it is attached to.
+pub(super) fn about_tables(sql: &str) -> Vec<QName> {
+    let Some(node) = pg_query::parse(sql, 0).ok().and_then(|r| r.protobuf.stmts.first()?.stmt.clone()?.node) else { return vec![] };
+    if let NodeEnum::AlterTableStmt(a) = &node
+        && let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice()
+        && let Some(NodeEnum::PartitionCmd(p)) = c.def.as_ref().and_then(|d| d.node.as_ref())
+    {
+        // `DETACH` says nothing of a new table.
+        let attaches = a.objtype == ObjectType::ObjectTable as i32 && c.subtype == AlterTableType::AtAttachPartition as i32;
+        return p.name.iter().chain(&a.relation).filter(|_| attaches).map(pg::qname).collect();
+    }
+    about_table(node).into_iter().collect()
+}
+
+fn about_table(node: NodeEnum) -> Option<QName> {
     let relation = match node {
-        NodeEnum::AlterTableStmt(a) if a.objtype == ObjectType::ObjectTable as i32 => {
-            let attach = |n: &Node| matches!(&n.node, Some(NodeEnum::AlterTableCmd(c)) if c.subtype == AlterTableType::AtAttachPartition as i32);
-            a.relation.filter(|_| !a.cmds.iter().any(attach))
-        }
+        NodeEnum::AlterTableStmt(a) if a.objtype == ObjectType::ObjectTable as i32 => a.relation,
         NodeEnum::IndexStmt(i) => i.relation,
         NodeEnum::CreatePolicyStmt(p) => p.table,
         NodeEnum::RuleStmt(r) => r.relation,
