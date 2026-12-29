@@ -1420,7 +1420,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     }
 
     for o in to.opaque.iter().filter(|o| o.name.is_none()) {
-        if let Some(q) = commented_view(o).filter(|q| again.contains(q)) {
+        let new = |q: &QName| {
+            let k = ("view".to_string(), q.clone());
+            gb.contains_key(&k) && !ga.contains_key(&k)
+        };
+        if let Some(q) = commented_view(o).filter(|q| again.contains(q) || new(q)) {
             ph.late_objects.push(st(o.sql.clone(), &key(&q, Part::Object { object: "view".into() })));
         }
     }

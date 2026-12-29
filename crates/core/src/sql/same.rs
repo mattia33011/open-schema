@@ -5,7 +5,7 @@ use super::language::{Domains, Sequence};
 use super::plan::{created, signature_type, text_of};
 use crate::model::*;
 use crate::sql::pg::{literal, quote_ident, quote_qname};
-use pg_query::protobuf::{a_const::Val, DefElem, TypeName};
+use pg_query::protobuf::{a_const::Val, DefElem, DefElemAction, TypeName, ViewCheckOption, ViewStmt};
 use pg_query::{Node, NodeEnum};
 
 /// The expression of a `SELECT` with that only.
@@ -229,6 +229,56 @@ fn unqualified(sql: &str, parsed: &pg_query::protobuf::ParseResult) -> Option<St
     Some(text)
 }
 
+/// `WITH (…)` in one order, every option with its value.
+fn view_options(options: Vec<Node>) -> Vec<Node> {
+    let mut v: Vec<(String, Node)> = options
+        .into_iter()
+        .map(|mut n| {
+            let Some(NodeEnum::DefElem(d)) = &mut n.node else { return (String::new(), n) };
+            if let Some(value) = super::text_table::value(d) {
+                d.arg = Some(Box::new(Node { node: Some(NodeEnum::String(pg_query::protobuf::String { sval: value })) }));
+            }
+            (d.defname.clone(), n)
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The view as PostgreSQL gives it back: the check among the options, the names of the columns in the query.
+fn view(v: &mut ViewStmt) {
+    v.replace = false;
+    let check = match ViewCheckOption::try_from(v.with_check_option) {
+        Ok(ViewCheckOption::LocalCheckOption) => Some("local"),
+        Ok(ViewCheckOption::CascadedCheckOption) => Some("cascaded"),
+        _ => None,
+    };
+    if let Some(check) = check {
+        let arg = Node { node: Some(NodeEnum::String(pg_query::protobuf::String { sval: check.into() })) };
+        v.options.push(Node { node: Some(NodeEnum::DefElem(Box::new(DefElem { defname: "check_option".into(), arg: Some(Box::new(arg)), defaction: DefElemAction::DefelemUnspec as i32, ..Default::default() }))) });
+        v.with_check_option = ViewCheckOption::NoCheckOption as i32;
+    }
+    v.options = view_options(std::mem::take(&mut v.options));
+    // Of a UNION the first SELECT names the columns.
+    let mut select = match v.query.as_mut().and_then(|q| q.node.as_mut()) {
+        Some(NodeEnum::SelectStmt(s)) => s,
+        _ => return,
+    };
+    while select.larg.is_some() {
+        let Some(left) = &mut select.larg else { return };
+        select = left;
+    }
+    let is_column = |n: &Node| matches!(&n.node, Some(NodeEnum::ResTarget(t)) if !matches!(t.val.as_ref().and_then(|v| v.node.as_ref()), Some(NodeEnum::ColumnRef(c)) if c.fields.iter().any(|f| matches!(f.node, Some(NodeEnum::AStar(_))))));
+    if v.aliases.len() > select.target_list.len() || !select.target_list.iter().all(is_column) {
+        return;
+    }
+    for (n, alias) in select.target_list.iter_mut().zip(std::mem::take(&mut v.aliases)) {
+        let (Some(NodeEnum::ResTarget(t)), Some(alias)) = (&mut n.node, text_of(&alias)) else { continue };
+        let own = matches!(t.val.as_ref().and_then(|v| v.node.as_ref()), Some(NodeEnum::ColumnRef(c)) if c.fields.last().and_then(text_of) == Some(alias));
+        t.name = if own { String::new() } else { alias.to_string() };
+    }
+}
+
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
@@ -243,8 +293,19 @@ pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
     // `CREATE OR REPLACE` creates the same object as `CREATE` (the database prints the former).
     let canon = |mut r: pg_query::ParseResult| {
         for st in &mut r.protobuf.stmts {
-            if let Some(NodeEnum::ViewStmt(v)) = st.stmt.as_mut().and_then(|n| n.node.as_mut()) {
-                v.replace = false;
+            match st.stmt.as_mut().and_then(|n| n.node.as_mut()) {
+                Some(NodeEnum::ViewStmt(v)) => view(v),
+                Some(NodeEnum::CreateTableAsStmt(t)) => {
+                    if let Some(i) = &mut t.into {
+                        // `WITH NO DATA` is how it is created, not what it is.
+                        i.skip_data = false;
+                        i.options = view_options(std::mem::take(&mut i.options));
+                        if i.access_method == "heap" {
+                            i.access_method.clear();
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         r.deparse(pg_query::DeparseOptions::default())
@@ -274,6 +335,30 @@ mod tests {
             for create in ["CREATE VIEW s.v AS", "CREATE MATERIALIZED VIEW s.v AS"] {
                 assert_eq!(normalize_stmt(&format!("{create} {a}")).replace("id AS id", "id"), normalize_stmt(&format!("{create} {b}")), "{a}");
             }
+        }
+    }
+
+    /// PostgreSQL gives back the second.
+    #[test]
+    fn the_options_and_the_columns_of_a_view_are_the_same() {
+        for (project, db) in [
+            ("VIEW v AS SELECT a FROM t WITH CHECK OPTION", "VIEW v WITH (check_option=cascaded) AS SELECT a FROM t"),
+            ("VIEW v WITH (security_invoker, security_barrier=true) AS SELECT a FROM t WITH LOCAL CHECK OPTION", "VIEW v WITH (security_barrier=true, security_invoker=true, check_option=local) AS SELECT a FROM t"),
+            ("VIEW v (z, b) AS SELECT a, b, c FROM t", "VIEW v AS SELECT a AS z, b, c FROM t"),
+            ("VIEW v (z) AS SELECT a FROM t UNION SELECT b FROM t", "VIEW v AS SELECT a AS z FROM t UNION SELECT b FROM t"),
+            ("MATERIALIZED VIEW v USING heap WITH (fillfactor='50') AS SELECT a FROM t WITH NO DATA", "MATERIALIZED VIEW v WITH (fillfactor=50) AS SELECT a FROM t"),
+        ] {
+            assert_eq!(normalize_stmt(&format!("CREATE {project}")), normalize_stmt(&format!("CREATE {db}")), "{project}");
+        }
+        for (a, b) in [
+            ("v AS SELECT a FROM t WITH CHECK OPTION", "v AS SELECT a FROM t WITH LOCAL CHECK OPTION"),
+            ("v AS SELECT a FROM t WITH CHECK OPTION", "v AS SELECT a FROM t"),
+            ("v (z) AS SELECT a FROM t", "v AS SELECT a FROM t"),
+            // Which columns these are is known only to the database.
+            ("v (z) AS SELECT * FROM t", "v AS SELECT * FROM t"),
+            ("v WITH (security_barrier=false) AS SELECT a FROM t", "v WITH (security_barrier) AS SELECT a FROM t"),
+        ] {
+            assert_ne!(normalize_stmt(&format!("CREATE VIEW {a}")), normalize_stmt(&format!("CREATE VIEW {b}")), "{a}");
         }
     }
 

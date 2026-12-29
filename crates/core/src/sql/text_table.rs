@@ -54,11 +54,15 @@ fn option_value(v: &Value) -> Option<String> {
     }
 }
 
+/// An option without a value is `true`.
+pub(super) fn value(d: &DefElem) -> Option<String> {
+    d.arg.as_ref().map_or(Some("true".into()), |a| option_value(&serde_json::to_value(a).ok()?))
+}
+
 pub(super) fn options(nodes: &[Node]) -> Option<String> {
     let one = |n: &Node| match &n.node {
         Some(NodeEnum::DefElem(d)) => {
-            let value = d.arg.as_ref().map_or(Some("true".into()), |a| option_value(&serde_json::to_value(a).ok()?))?;
-            Some(format!("{}.{}={value}", d.defnamespace, d.defname))
+            Some(format!("{}.{}={}", d.defnamespace, d.defname, value(d)?))
         }
         _ => None,
     };
