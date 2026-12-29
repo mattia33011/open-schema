@@ -15,6 +15,29 @@ fn annotations(out: &mut String, anns: &[Annotation], indent: &str) {
     }
 }
 
+/// Before PostgreSQL 16 `STORAGE` cannot be in a `CREATE TABLE`: the statement without it, and those that set it.
+pub(super) fn storage_apart(sql: &str) -> Option<(String, Vec<String>)> {
+    if !sql.to_uppercase().contains("STORAGE") {
+        return None;
+    }
+    let mut stmts = pg_query::parse(sql, 0).ok()?.protobuf.stmts;
+    let Some(NodeEnum::CreateStmt(mut c)) = stmts.pop().filter(|_| stmts.is_empty())?.stmt?.node else { return None };
+    let q = quote_qname(&super::pg::qname(c.relation.as_ref()?));
+    let mut later = vec![];
+    for n in &mut c.table_elts {
+        if let Some(NodeEnum::ColumnDef(d)) = &mut n.node
+            && !d.storage_name.is_empty()
+        {
+            let storage = std::mem::take(&mut d.storage_name).to_uppercase();
+            // What it is without saying it, and not a word of those versions.
+            if storage != "DEFAULT" {
+                later.push(format!("ALTER TABLE {q} ALTER COLUMN {} SET STORAGE {storage};", quote_ident(&d.colname)));
+            }
+        }
+    }
+    if later.is_empty() { None } else { Some((terminate(&NodeEnum::CreateStmt(c).deparse(pg_query::DeparseOptions::default()).ok()?), later)) }
+}
+
 /// Native options of a check and of a column that PostgreSQL takes only in an `ALTER TABLE`: in `CREATE TABLE`
 /// everything is valid.
 pub(super) const NOT_VALID: &str = "NOT VALID";

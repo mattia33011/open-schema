@@ -4,6 +4,8 @@
 use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT};
 use crate::dialect::Dialect;
 use crate::model::*;
+use pg_query::protobuf::{ConstrType, SortByDir, SortByNulls};
+use pg_query::{Node, NodeEnum};
 
 pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
     let mut schema = Schema { dialect: Dialect::Postgres, ..Schema::default() };
@@ -152,7 +154,42 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
         }
     }
+    let Schema { tables, opaque, .. } = &mut schema;
+    opaque.retain(|o| o.name.is_some() || !o.sql.to_uppercase().contains("USING INDEX") || !key_from_index(tables, &o.sql));
     (schema, issues)
+}
+
+/// `ALTER TABLE … ADD PRIMARY KEY USING INDEX i`: the index becomes that of the key, and takes its name. False
+/// when the key would have something that the model does not.
+fn key_from_index(tables: &mut std::collections::BTreeMap<QName, Table>, sql: &str) -> bool {
+    let mut run = || {
+        let NodeEnum::AlterTableStmt(a) = pg_query::parse(sql, 0).ok()?.protobuf.stmts.pop()?.stmt?.node? else { return None };
+        let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice() else { return None };
+        let Some(NodeEnum::Constraint(c)) = c.def.as_ref()?.node.as_ref() else { return None };
+        let t = tables.get_mut(&super::pg::qname(a.relation.as_ref()?))?;
+        let at = t.indexes.iter().position(|i| i.name == c.indexname)?;
+        let columns = plain_columns(&t.indexes[at].definition).filter(|_| !c.deferrable && !c.initdeferred)?;
+        let kind = match ConstrType::try_from(c.contype).ok()? {
+            ConstrType::ConstrPrimary => ConstraintKind::PrimaryKey { columns },
+            ConstrType::ConstrUnique => ConstraintKind::Unique { columns, nulls_not_distinct: false },
+            _ => return None,
+        };
+        let i = t.indexes.remove(at);
+        t.constraints.push(Constraint { native_options: vec![], name: if c.conname.is_empty() { i.name } else { c.conname.clone() }, kind, annotations: i.annotations });
+        Some(())
+    };
+    run().is_some()
+}
+
+/// The columns of a unique index with nothing else in it.
+fn plain_columns(definition: &str) -> Option<Vec<String>> {
+    let NodeEnum::IndexStmt(i) = pg_query::parse(definition, 0).ok()?.protobuf.stmts.pop()?.stmt?.node? else { return None };
+    let more = !i.unique || i.nulls_not_distinct || i.where_clause.is_some() || !i.index_including_params.is_empty() || !i.options.is_empty() || !i.table_space.is_empty() || !matches!(i.access_method.as_str(), "" | "btree");
+    let column = |n: &Node| match &n.node {
+        Some(NodeEnum::IndexElem(e)) if !e.name.is_empty() && e.collation.is_empty() && e.opclass.is_empty() && e.ordering <= SortByDir::SortbyAsc as i32 && e.nulls_ordering <= SortByNulls::SortbyNullsDefault as i32 => Some(e.name.clone()),
+        _ => None,
+    };
+    i.index_params.iter().filter(|_| !more).map(column).collect::<Option<Vec<_>>>().filter(|c| !c.is_empty())
 }
 
 /// Primary keys and UNIQUE have an index of their own, with their name. The names of checks and foreign keys

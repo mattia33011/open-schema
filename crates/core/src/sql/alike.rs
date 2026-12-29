@@ -7,8 +7,8 @@ use super::constants::canonical;
 use super::language::Domains;
 use super::same::type_of;
 use crate::model::*;
-use pg_query::protobuf::{AExprKind, BoolExprType, FunctionParameterMode, ParseResult};
-use pg_query::NodeEnum;
+use pg_query::protobuf::{AExprKind, AlterTableType, BoolExprType, FunctionParameterMode, ObjectType, ParseResult};
+use pg_query::{Node, NodeEnum};
 use serde_json::{json, Value};
 
 /// The columns an expression may name, with the key of their type.
@@ -610,6 +610,15 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
             let check = &mut v["node"]["AlterDomainStmt"]["def"]["node"]["Constraint"];
             if check["conname"].as_str().is_some_and(str::is_empty) {
                 check["conname"] = super::read::object_name(&name, "", "check").into();
+            }
+        }
+        // The default of a column of a view: `ALTER TABLE` can say it too.
+        NodeEnum::AlterTableStmt(a) if matches!(a.cmds.as_slice(), [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] if c.subtype == AlterTableType::AtColumnDefault as i32) => {
+            let a = &mut v["node"]["AlterTableStmt"];
+            a["objtype"] = (ObjectType::ObjectView as i32).into();
+            a["relation"]["inh"] = true.into();
+            if a["relation"]["schemaname"] == "" {
+                a["relation"]["schemaname"] = "public".into();
             }
         }
         NodeEnum::CreateRangeStmt(_) => {
