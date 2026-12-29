@@ -767,6 +767,20 @@ fn put_aside(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, taken:
             }
         }
     }
+    // The sequence that a `serial` or an identity made, when the column goes or stops being one.
+    for (old, t) in &from.tables {
+        let now = renames.tables.iter().find(|(o, _)| o == old).map_or(old, |(_, new)| new);
+        for c in &t.columns {
+            let name = renames.columns.iter().find(|(t, o, _)| t == now && *o == c.name).map_or(&c.name, |(_, _, new)| new);
+            let made = |c: &Column| c.identity.is_some() || serial::base(&c.data_type).is_some();
+            let stays = to.tables.get(now).is_some_and(|t| t.columns.iter().any(|x| x.name == *name && made(x)));
+            let q = serial::sequence_name(old, &c.name);
+            if made(c) && !stays && taken.contains(&q) && !gb.contains_key(&("sequence".to_string(), q.clone())) {
+                let part = if to.tables.contains_key(now) { Part::Column { name: name.clone() } } else { Part::Table };
+                aside("SEQUENCE IF EXISTS", &q, key(now, part));
+            }
+        }
+    }
     // A table whose rows are the type of a column that changes.
     for q in cur.tables.keys().filter(|q| taken.contains(*q) && !to.tables.contains_key(*q) && !becomes_text(cur, to, q)) {
         if cur.tables.values().any(|t| t.name != *q && t.columns.iter().any(|c| is_of_type(&c.data_type, q))) {
@@ -1164,7 +1178,9 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
             let s = serial::sequence_name(q, &c.name);
             let of = |o: &&Opaque| (o.kind == "sequence" && o.name.as_ref() == Some(&s)) || owner_statement(o).is_some_and(|(x, _)| x == s);
             if !cur.opaque.iter().any(|o| of(&o)) {
-                cur.opaque.extend(to.opaque.iter().filter(of).cloned());
+                let base = serial::base(&c.data_type).unwrap_or_default();
+                let made = |o: &Opaque| if o.name.is_some() { Opaque { sql: format!("CREATE SEQUENCE {} AS {base}", quote_qname(&s)), ..o.clone() } } else { o.clone() };
+                cur.opaque.extend(to.opaque.iter().filter(of).map(made));
             }
         }
     }
@@ -1269,7 +1285,7 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 k
             } else {
                 let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
-                alter_serial(&mut ph.alter_columns, &cur, q, old, c, enums, sets, &k);
+                alter_serial(&mut ph.alter_columns, &cur, to, q, old, c, enums, sets, &k);
                 k
             };
             // A column created again has no comment yet.
@@ -1446,6 +1462,20 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
     stale.extend(leaving);
     let changed = |kq: &(String, QName)| stale.contains(kq);
     let owners = (sequence_owners(&Postgres, &cur), sequence_owners(&Postgres, to));
+    // Postgres drops with a column the sequences it owns: the ones that stay leave it first.
+    let there = columns_of(to);
+    for (q, column, k) in owned_sequences(from, &cur, to, renames, &owners.0) {
+        let kq = ("sequence".to_string(), q.clone());
+        if there.contains(&column) || !gb.contains_key(&kq) {
+            continue;
+        }
+        let alter = |owner: &str| st(format!("ALTER SEQUENCE {} OWNED BY {owner}", quote_qname(&q)), &k);
+        ph.drop_fks.push(alter("NONE"));
+        // One that differs in Compare gets its new owner with its own change.
+        if let Some(new) = owners.1.get(&q).filter(|c| there.contains(*c) && !changed(&kq)) {
+            ph.late_objects.push(alter(new));
+        }
+    }
     let mut drops: Vec<Drop> = vec![];
     let mut manual: BTreeSet<(String, QName)> = BTreeSet::new();
     let mut recreated: BTreeSet<(String, QName)> = BTreeSet::new();
@@ -1809,6 +1839,8 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
                 out.push(st(format!("{pre} DROP DEFAULT"), k));
             }
             out.push(st(format!("{pre} ADD GENERATED {} AS IDENTITY", identity_word(i)), k));
+            // The new values go after the ones that the column has.
+            out.push(st(format!("SELECT setval(pg_get_serial_sequence({}, {}), (SELECT GREATEST(max({qc}), 0) + 1 FROM {qq}), false)", literal(&qq), literal(&b.name)), k));
         }
         (Some(x), Some(y)) if x != y => out.push(st(format!("{pre} SET GENERATED {}", identity_word(y)), k)),
         _ => {}
@@ -1825,7 +1857,7 @@ fn alter_column(out: &mut Vec<Step>, q: &QName, a: &Column, b: &Column, enums: b
 
 /// [`alter_column`] for a column that is or becomes a `serial`, which only `CREATE` and `ADD COLUMN` understand.
 #[allow(clippy::too_many_arguments)]
-fn alter_serial(out: &mut Vec<Step>, cur: &Schema, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
+fn alter_serial(out: &mut Vec<Step>, cur: &Schema, to: &Schema, q: &QName, a: &Column, b: &Column, enums: bool, sets: bool, k: &ItemKey) {
     let (was, is) = (serial::expanded(q, a), serial::expanded(q, b));
     if was.is_none() == is.is_none() && a.data_type == b.data_type {
         return alter_column(out, q, a, b, enums, sets, k);
@@ -1847,7 +1879,18 @@ fn alter_serial(out: &mut Vec<Step>, cur: &Schema, q: &QName, a: &Column, b: &Co
         out.push(st(format!("DO $$ BEGIN EXECUTE format('ALTER SEQUENCE %s AS {}', {find}); END $$", new.data_type), k));
         return;
     }
-    alter_column(out, q, old, &new, enums, sets, k);
+    // Its sequence goes with the default, before an identity makes another one, unless something else reads it.
+    let mine = serial::sequence_name(q, &a.name);
+    let reads = |c: &Column| c.default.as_ref().is_some_and(|d| super::order::names_relation(&format!("SELECT {d}"), &mine));
+    let stays = to.opaque.iter().any(|o| o.name.as_ref() == Some(&mine) && o.kind == "sequence") || to.tables.values().flat_map(|t| &t.columns).any(reads);
+    if was.is_some() && !stays {
+        let find = format!("pg_get_serial_sequence({}, {})", literal(&quote_qname(q)), literal(&b.name));
+        out.push(st(format!("ALTER TABLE {} ALTER COLUMN {} DROP DEFAULT", quote_qname(q), quote_ident(&b.name)), k));
+        out.push(st(format!("DO $$ BEGIN EXECUTE 'DROP SEQUENCE ' || {find}; END $$"), k));
+        alter_column(out, q, &Column { default: None, ..old.clone() }, &new, enums, sets, k);
+    } else {
+        alter_column(out, q, old, &new, enums, sets, k);
+    }
     if create {
         let taken = |n: &QName| cur.opaque.iter().any(|o| o.kind == "sequence" && o.name.as_ref() == Some(n));
         let free = std::iter::once(sequence.clone()).chain((1..).map(|i| QName::new(&q.schema, format!("{}{i}", sequence.name)))).find(|n| !taken(n)).unwrap_or(sequence);
@@ -1864,6 +1907,25 @@ fn identity_word(i: Identity) -> &'static str {
         Identity::Always => "ALWAYS",
         Identity::ByDefault => "BY DEFAULT",
     }
+}
+
+/// The sequences that a column owns, with the column as `OWNED BY` names it after the renames and the item that
+/// removes it.
+fn owned_sequences(from: &Schema, cur: &Schema, to: &Schema, renames: &Renames, owners: &BTreeMap<QName, String>) -> Vec<(QName, String, ItemKey)> {
+    let sequences: BTreeMap<QName, String> = groups(cur).iter().filter(|((k, _), _)| k == "sequence").filter_map(|((_, q), v)| Some((q.clone(), sequence(v, owners.get(q))?.owned_by?))).collect();
+    let written = |q: &QName, c: &str| format!("{}.{}", quote_qname(q), quote_ident(c));
+    let mut out = vec![];
+    for (q, t) in &from.tables {
+        let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
+        for c in &t.columns {
+            let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
+            let k = key(now, if to.tables.contains_key(now) { Part::Column { name: name.clone() } } else { Part::Table });
+            let serial = serial::base(&c.data_type).map(|_| serial::sequence_name(q, &c.name));
+            let own = sequences.keys().filter(|s| sequences[*s] == written(q, &c.name)).chain(serial.iter().filter(|s| !sequences.contains_key(*s)));
+            out.extend(own.map(|s| (s.clone(), written(now, name), k.clone())));
+        }
+    }
+    out
 }
 
 /// Every column as an `OWNED BY` names it.
