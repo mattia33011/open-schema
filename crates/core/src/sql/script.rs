@@ -144,6 +144,8 @@ pub fn full_script(schema: &Schema) -> Vec<String> {
         out.extend(comment_statements(t));
         out.extend(owner_statement(t));
     }
+    let apart = order::without_circles(&out.iter().map(String::as_str).collect::<Vec<_>>());
+    out = out.into_iter().enumerate().flat_map(|(i, s)| apart.get(&i).cloned().unwrap_or_else(|| vec![s])).collect();
     // That is the order when nothing needs another: a type may need a function, a function a view.
     order::creation(&out.iter().map(String::as_str).collect::<Vec<_>>()).into_iter().map(|i| out[i].clone()).collect()
 }

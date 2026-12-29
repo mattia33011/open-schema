@@ -641,3 +641,27 @@ fn the_kinds_that_are_not_read_are_named() {
     let r = rt.block_on(async { Postgres.read(&ds, None).await.unwrap().schema(&ds, &["s".into()], false).await.unwrap() });
     assert_eq!(r.warnings, ["In the database, neither read nor compared: COLLATION (1)"]);
 }
+
+/// Tables and functions that need each other are made, and removed, one part at a time.
+#[test]
+fn objects_that_need_each_other_come_and_go() {
+    let Some(pg) = Pg::start(None) else { return };
+    let f = "CREATE FUNCTION public.f() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT max(c) FROM public.x; END;";
+    let before = "CREATE TABLE public.x (a int);";
+    for (i, (from, make, to)) in [
+        (before, "", format!("{f} CREATE TABLE public.x (a int, b int DEFAULT public.f(), c int);")),
+        ("", "", format!("{f} CREATE TABLE public.x (b int DEFAULT public.f(), c int);")),
+        ("", "", "CREATE TABLE public.a (a int PRIMARY KEY, b int, CONSTRAINT ab FOREIGN KEY (b) REFERENCES public.b (b)) PARTITION BY LIST (a); CREATE TABLE public.b (b int PRIMARY KEY, a int, CONSTRAINT ba FOREIGN KEY (a) REFERENCES public.a (a)) PARTITION BY LIST (b);".to_string()),
+        ("CREATE TABLE public.a (i int);", "CREATE FUNCTION public.r(q public.a) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1'; CREATE INDEX i ON public.a (public.r(a.*)); ALTER TABLE public.a ADD CONSTRAINT k CHECK (public.r(a.*) > 0);", String::new()),
+    ].into_iter().enumerate() {
+        let (one, two) = (format!("one{i}"), format!("two{i}"));
+        let a = read(&pg, &one, &format!("{from} {make}")).schema;
+        let project = sch(&to);
+        let steps = project.dialect.language().unwrap().migrate(&a, &project, &Default::default(), &Default::default(), Some("18.1"), &|r| r.to_string()).steps;
+        pg.psql(&one, &steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{to}: {e}"));
+        // The full script makes the same.
+        let script = open_schema_core::ddl::full_script(&project).unwrap().join("\n");
+        let b = read(&pg, &two, &script).schema;
+        assert_eq!(changes(&pg, &b, &read_again(&pg, &one).schema), [], "{to}");
+    }
+}
