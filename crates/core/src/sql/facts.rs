@@ -4,8 +4,17 @@ use super::language::{TextFacts, TypeIssue, UserTypes};
 use super::pg;
 use crate::model::*;
 use pg_query::protobuf::{AlterTableType, Node, ObjectType};
-use pg_query::NodeEnum;
+use pg_query::{DeparseOptions, NodeEnum};
 use std::collections::BTreeSet;
+
+/// The index without its `TABLESPACE`, and that.
+pub(super) fn index_place(definition: &str) -> Option<(String, String)> {
+    let node = pg_query::parse(definition, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node?;
+    let NodeEnum::IndexStmt(mut i) = node else { return None };
+    let place = std::mem::take(&mut i.table_space);
+    let without = NodeEnum::IndexStmt(i).deparse(DeparseOptions::default()).ok()?;
+    (!place.is_empty()).then(|| (without, format!("TABLESPACE {}", pg::quote_ident(&place))))
+}
 
 /// The table that a statement without a name is about: a part of it that the model does not have.
 /// Not `ATTACH PARTITION`, which needs another table too.

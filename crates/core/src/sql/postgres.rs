@@ -221,6 +221,10 @@ impl Language for Postgres {
         facts::about_table(sql)
     }
 
+    fn index_place(&self, definition: &str) -> Option<(String, String)> {
+        facts::index_place(definition)
+    }
+
     fn commented_view(&self, o: &Opaque) -> Option<QName> {
         plan::commented_view(o)
     }

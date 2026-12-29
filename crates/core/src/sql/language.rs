@@ -170,6 +170,8 @@ pub trait Language: Sync {
     fn view_deps(&self, sql: &str) -> BTreeSet<String>;
     /// The table that a statement without a name is about.
     fn about_table(&self, sql: &str) -> Option<QName>;
+    /// An index with the place of its data, as the definition without it and that place.
+    fn index_place(&self, definition: &str) -> Option<(String, String)>;
     /// The view that a statement kept as text comments.
     fn commented_view(&self, o: &Opaque) -> Option<QName>;
     fn is_view_comment(&self, sql: &str) -> bool;

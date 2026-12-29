@@ -396,3 +396,22 @@ fn range_types_are_read_without_their_functions() {
     let again = read(&pg, "two", &open_schema_core::ddl::full_script(&db.schema).unwrap().join("\n"));
     assert_eq!(changes(&pg, &sch(sql), &again.schema), []);
 }
+
+/// The tablespace of an index, which its definition does not say (#221).
+#[test]
+fn the_tablespace_of_an_index_is_read_and_applied() {
+    let Some(pg) = Pg::start(None) else { return };
+    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    assert!(made.success());
+    pg.psql("postgres", "CREATE TABLESPACE \"My ts\" LOCATION '/ts'").unwrap();
+    let sql = "CREATE TABLE public.x (a int, b text); CREATE UNIQUE INDEX i ON public.x (a) WITH (fillfactor=50) TABLESPACE \"My ts\" WHERE a > 0 AND b <> ' WHERE '; CREATE INDEX j ON public.x (b) TABLESPACE \"My ts\";
+        CREATE UNLOGGED TABLE public.u (a int); CREATE INDEX k ON public.u (a) TABLESPACE \"My ts\"; CREATE MATERIALIZED VIEW public.m AS SELECT 1 AS a; CREATE INDEX l ON public.m (a) TABLESPACE \"My ts\";";
+    let db = read(&pg, "one", sql).schema;
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &sch(sql));
+    read(&pg, "three", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+    for name in ["two", "three"] {
+        assert_eq!(pg.value(name, "SELECT count(*) FROM pg_class c JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.relkind = 'i' AND t.spcname = 'My ts'"), "4");
+    }
+}
