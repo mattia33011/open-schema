@@ -44,7 +44,8 @@ pub enum TypeKind {
     Domain { base: String, collation: Option<QName>, default: Option<String>, not_null: bool, /** `(name, pg_get_constraintdef)` */ checks: Vec<(String, String)> },
     /// `(attribute, type, collation)`.
     Composite(Vec<(String, String, Option<QName>)>),
-    Range { subtype: String },
+    /// `multirange`: only a name that PostgreSQL would not give.
+    Range { subtype: String, multirange: Option<String> },
 }
 
 #[derive(Clone, Debug)]
@@ -326,7 +327,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 s + ";"
             }
             TypeKind::Composite(attrs) => format!("CREATE TYPE {q} AS ({});", attrs.iter().map(|(n, t, co)| format!("{} {t}{}", quote_ident(n), co.as_ref().map(|c| format!(" COLLATE {}", collation(c))).unwrap_or_default())).collect::<Vec<_>>().join(", ")),
-            TypeKind::Range { subtype } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype});"),
+            TypeKind::Range { subtype, multirange } => format!("CREATE TYPE {q} AS RANGE (SUBTYPE = {subtype}{});", multirange.as_ref().map(|m| format!(", MULTIRANGE_TYPE_NAME = {}", quote_qname(&QName::new(&t.name.schema, m)))).unwrap_or_default()),
         };
         add(&t.name.to_string(), sql);
     }
@@ -515,13 +516,15 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         push_type(qn(&r, 0), TypeKind::Composite(names.unwrap_or_default().into_iter().zip(types.unwrap_or_default()).zip(collations).map(|((n, t), c)| (n, t, c)).collect()));
     }
     let ranges = ty(
-        "format_type(g.rngsubtype, NULL), (g.rngcanonical = 0 AND g.rngsubdiff = 0 AND (g.rngcollation = 0 OR g.rngcollation = st.typcollation) AND EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = g.rngsubopc AND oc.opcdefault))",
-        "JOIN pg_range g ON g.rngtypid = t.oid JOIN pg_type st ON st.oid = g.rngsubtype",
+        "format_type(g.rngsubtype, NULL), (g.rngcanonical = 0 AND g.rngsubdiff = 0 AND (g.rngcollation = 0 OR g.rngcollation = st.typcollation) AND EXISTS (SELECT 1 FROM pg_opclass oc WHERE oc.oid = g.rngsubopc AND oc.opcdefault)), \
+         CASE WHEN m.typname <> CASE WHEN t.typname LIKE '%range%' THEN regexp_replace(t.typname, 'range', 'multirange') ELSE t.typname || '_multirange' END THEN m.typname::text END",
+        // Before 14 there are no multiranges.
+        "JOIN pg_range g ON g.rngtypid = t.oid JOIN pg_type st ON st.oid = g.rngsubtype LEFT JOIN pg_type m ON m.oid = (to_jsonb(g) ->> 'rngmultitypid')::oid",
         "AND t.typtype = 'r'",
     );
     for r in rows(tx, &ranges).await? {
         if r.get::<_, bool>(3) {
-            push_type(qn(&r, 0), TypeKind::Range { subtype: r.get(2) });
+            push_type(qn(&r, 0), TypeKind::Range { subtype: r.get(2), multirange: r.get(4) });
         } else if included(ds, &qn(&r, 0)) {
             warnings.push(open_schema_core::tr!("Tipo range {}: opzioni non supportate (canonical, subtype_diff, collation o opclass), non letto", "Range type {}: options not supported (canonical, subtype_diff, collation or opclass), not read", qn(&r, 0)));
         }
@@ -678,9 +681,11 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         }
     }
 
+    // Those of a range type come with it.
     let funcs = format!(
         "SELECT n.nspname::text, p.proname::text, p.prokind::text, CASE WHEN p.prokind IN ('f', 'p') THEN pg_get_functiondef(p.oid) END \
-         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND {} ORDER BY 1, 2, p.oid",
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND {} \
+         AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'i') ORDER BY 1, 2, p.oid",
         not_ext("pg_proc", "p.oid")
     );
     for r in rows(tx, &funcs).await? {
