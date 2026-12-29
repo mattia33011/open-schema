@@ -198,6 +198,9 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     }
     let wanted = flyway::repeatable_files(current).map_err(|e| (3, e))?;
     let stale: Vec<String> = flyway::stale_repeatables(&names, &wanted).into_iter().filter(|n| ours(&dir, n)).collect();
+    let mut files = files;
+    let moved = flyway::moved_functions(current, &to_rev, &stale).map_err(|e| (3, e))?;
+    files.extend(moved.into_iter().filter(|m| !files.iter().any(|f| f.name == m.name)).collect::<Vec<_>>());
     let files: Vec<File> = files.into_iter().filter(|f| !f.name.starts_with("R__") || std::fs::read_to_string(dir.join(&f.name)).map_or(true, |t| t != f.sql)).collect();
     write_all(&dir, &files, &stale)?;
     let rel = |n: &str| dir.strip_prefix(root).unwrap_or(&dir).join(n).to_string_lossy().replace('\\', "/");

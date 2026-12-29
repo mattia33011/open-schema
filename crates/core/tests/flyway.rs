@@ -260,6 +260,30 @@ fn repeatable_names_sort_in_dependency_order() {
 }
 
 #[test]
+fn functions_come_after_what_they_read_when_they_are_created() {
+    let t = "CREATE VIEW s.v AS SELECT 1 AS id;
+        CREATE FUNCTION s.b() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT id FROM s.v; END;
+        CREATE FUNCTION s.a() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT s.b() + s.z(); END;
+        CREATE FUNCTION s.z() RETURNS int LANGUAGE sql AS 'SELECT id FROM s.v';
+        CREATE FUNCTION s.z(int) RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE FUNCTION s.y() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT s.z(); END;
+        CREATE FUNCTION s.zz() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT s.z() + s._z(); END;
+        CREATE FUNCTION s._z() RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE PROCEDURE s.p(s.v) LANGUAGE sql AS 'SELECT 1';
+        CREATE VIEW s.on_top AS SELECT s.a() AS n;
+        CREATE VIEW s.beside AS SELECT s.z() AS n;";
+    let ordered = ["R__00_s._z.sql", "R__00_s.z.sql", "R__00_s.zz.sql", "R__01_s.y.sql", "R__10_s.beside.sql", "R__10_s.v.sql", "R__11_s.b.sql", "R__11_s.p.sql", "R__12_s.a.sql", "R__13_s.on_top.sql"];
+    assert_eq!(r_names(t), ordered);
+
+    // The files that had another place are written again, for a database that has the functions.
+    let had = ["R__00_s.b.sql", "R__00_s.p.sql", "R__00_s.z.sql", "R__00_s.gone.sql", "R__10_s.on_top.sql", "R__x.sql"].map(String::from);
+    let moved = moved_functions(&sch(t), "abc123", &had).unwrap();
+    assert_eq!(names(&moved), ["R__11_s.b.sql", "R__11_s.p.sql"]);
+    assert!(get(&moved, "R__11_s.b.sql").starts_with(HEAD) && get(&moved, "R__11_s.b.sql").contains("\nCREATE OR REPLACE FUNCTION s.b()"), "{moved:?}");
+    assert!(get(&moved, "R__11_s.p.sql").contains("\nCREATE OR REPLACE PROCEDURE s.p("), "{moved:?}");
+}
+
+#[test]
 fn stale_repeatables_are_old_names_not_wanted() {
     let wanted = repeatable_files(&sch("CREATE TABLE s.t (id int);\nCREATE VIEW s.a AS SELECT id FROM s.t;")).unwrap();
     let existing: Vec<String> = ["R__10_s.a.sql", "R__11_s.a.sql", "R__10_s.gone.sql", "R__s.legacy.sql", "V1__x.sql", "R__x.conf", "README.md"].map(String::from).to_vec();

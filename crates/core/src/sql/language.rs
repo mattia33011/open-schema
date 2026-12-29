@@ -200,6 +200,8 @@ pub trait Language: Sync {
 
     /// Relations the query of a view reads, as `schema.name`.
     fn view_deps(&self, sql: &str) -> BTreeSet<String>;
+    /// For each object, given with its statements, the others that must be there when it is created, by position.
+    fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>>;
     /// The table that a statement without a name is about.
     fn about_table(&self, sql: &str) -> Option<QName>;
     /// An index with the place of its data, as the definition without it and that place.
