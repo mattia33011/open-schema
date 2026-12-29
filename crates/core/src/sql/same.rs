@@ -1,6 +1,7 @@
 //! Two ways of writing the same thing: Postgres gives back a default with its type (`'a'::text`) and
 //! a sequence with every option, the Project may leave them out.
 
+use super::constants::{canonical, number};
 use super::language::{Domains, Sequence};
 use super::plan::{created, signature_type, text_of};
 use crate::model::*;
@@ -27,7 +28,7 @@ pub(super) fn type_of(data_type: &str) -> Option<TypeName> {
 pub(crate) fn default_text(c: &Column) -> Option<String> {
     let d = c.default.as_ref()?;
     if !d.contains('\'') && !d.to_uppercase().starts_with("NULL") {
-        return Some(d.clone());
+        return Some(number(d).unwrap_or_else(|| d.clone()));
     }
     constant(d, &c.data_type).unwrap_or_else(|| Some(d.clone()))
 }
@@ -57,16 +58,14 @@ fn constant(default: &str, data_type: &str) -> Option<Option<String>> {
         _ => return None,
     };
     let exact = |t: &str| matches!(t, "int2" | "int4" | "int8" | "numeric");
-    if exact(&cast) && exact(&column) && is_number(&s.sval) {
-        return Some(Some(s.sval));
+    // The same with and without quotes.
+    if exact(&cast)
+        && (exact(&column) || matches!(column.as_str(), "float4" | "float8"))
+        && let Some(n) = number(&s.sval)
+    {
+        return Some(Some(n));
     }
-    (cast == column).then(|| Some(literal(&s.sval)))
-}
-
-/// `-1`, `2.50`: as Postgres prints it, so that it reads the same with and without quotes.
-fn is_number(s: &str) -> bool {
-    let (whole, decimals) = s.strip_prefix('-').unwrap_or(s).split_once('.').unwrap_or((s.strip_prefix('-').unwrap_or(s), "0"));
-    [whole, decimals].iter().all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+    (cast == column).then(|| Some(literal(&canonical(&s.sval, &column).unwrap_or(s.sval))))
 }
 
 /// The column of an `OWNED BY`, with its schema; `Some(None)` for `NONE`.
@@ -323,6 +322,8 @@ pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
         }
         r.deparse(pg_query::DeparseOptions::default())
     };
+    let constants = pg_query::parse(sql, 0).ok().and_then(|r| super::alike::with_constants(sql, &r.protobuf));
+    let sql = constants.as_deref().unwrap_or(sql);
     let parsed = pg_query::parse(sql, 0).and_then(|r| match unqualified(sql, &r.protobuf) {
         Some(bare) => pg_query::parse(&bare, 0),
         None => Ok(r),

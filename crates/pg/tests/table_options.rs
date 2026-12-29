@@ -519,3 +519,26 @@ fn an_index_attached_piece_by_piece_is_whole() {
     assert_eq!(pg.value("one", "SELECT string_agg(i.indisvalid::text, ' ') FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'public'::regnamespace"), "true true true");
     assert_eq!(changes(&pg, &sch(&format!("{tables} CREATE INDEX i ON public.p (b);")), &db), []);
 }
+
+/// PostgreSQL computes the constants of a type and gives them back in its own form (#260).
+#[test]
+fn constants_that_postgres_computes_are_not_differences() {
+    let schema = "CREATE TABLE public.x (a time DEFAULT '1:00', b timetz DEFAULT '10:30+02', c date DEFAULT '2020-1-5', d timestamp DEFAULT '2020-01-05', e timestamptz DEFAULT '2020-01-05 10:00:00+01',
+            f interval DEFAULT '90 minutes', g interval DEFAULT '1 week', h interval DEFAULT '-1 day', i interval DEFAULT '1 month 2 days 3 seconds', j numeric DEFAULT 1e3, k float8 DEFAULT 1e3, l int DEFAULT 1e3,
+            m numeric DEFAULT 1.5e-3, n float8 DEFAULT '1e3', o real DEFAULT .5, p uuid DEFAULT 'A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11', q jsonb DEFAULT '{\"b\":1,\"a\":2}', r int[] DEFAULT '{1, 2}',
+            CHECK (f > '30 minutes'), CHECK (a BETWEEN '8:00' AND '18:00'), CHECK (a IN ('9:00', '10:00')), CHECK (j > 1e3), CHECK (k < 1e-3), CHECK (c >= DATE '2020-1-1'));
+        CREATE INDEX i ON public.x (a) WHERE f > '1 week';
+        CREATE DOMAIN public.d AS interval DEFAULT '30 min' CHECK (VALUE < '1 week');
+        CREATE FUNCTION public.fn(a interval DEFAULT '30 min', b numeric DEFAULT 1e3) RETURNS int LANGUAGE sql AS 'SELECT 1';
+        CREATE VIEW public.v AS SELECT e + interval '1 hour' AS a, 1e3 AS b, 1.5e-3 AS c, 5 AS d FROM public.x WHERE a > time '9:00';";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        pg.psql("postgres", "ALTER SYSTEM SET timezone = 'Asia/Kolkata'").unwrap();
+        pg.psql("postgres", "SELECT pg_reload_conf()").unwrap();
+        let db = read(&pg, "one", schema).schema;
+        assert_eq!(changes(&pg, &sch(schema), &db), [], "{major}");
+        for (old, new) in [("'90 minutes'", "'91 minutes'"), ("'1 week'", "'8 days'"), ("j numeric DEFAULT 1e3", "j numeric DEFAULT 1e4"), ("10:00:00+01", "10:00:00+02"), ("interval '1 hour'", "interval '2 hours'")] {
+            assert!(!changes(&pg, &sch(&schema.replace(old, new)), &db).is_empty(), "{major} {new}");
+        }
+    }
+}

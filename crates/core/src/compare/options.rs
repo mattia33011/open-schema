@@ -4,6 +4,7 @@
 //! creates as a normal table and attaches.
 
 use super::{priors, Baseline};
+use crate::sql::constants::instant;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -28,27 +29,6 @@ pub struct Attached {
     /// Whether its bounds are instants (`timestamptz`), which can be written with any offset.
     #[serde(default)]
     pub instants: bool,
-}
-
-/// `2022-04-01 01:00:00+01` in seconds; `None` without a date, a time and an offset in digits.
-fn instant(s: &str) -> Option<i64> {
-    let (day, rest) = s.split_once(' ')?;
-    let at = rest.rfind(['+', '-'])?;
-    let numbers = |s: &str, by: char| s.split(by).map(|n| n.parse::<i64>().ok().filter(|_| n.bytes().all(|b| b.is_ascii_digit()))).collect::<Option<Vec<_>>>();
-    let ([y, m, d], [h, min, s]) = (numbers(day, '-')?.try_into().ok()?, numbers(&rest[..at], ':')?.try_into().ok()?);
-    let (hours, minutes) = match numbers(&rest[at + 1..], ':')?[..] {
-        [h] => (h, 0),
-        [h, m] => (h, m),
-        _ => return None,
-    };
-    if !((1..=12).contains(&m) && (1..=31).contains(&d) && hours < 16) {
-        return None;
-    }
-    // Days from the civil calendar, with years that start in March.
-    let (y, m) = if m > 2 { (y, m - 3) } else { (y - 1, m + 9) };
-    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + d;
-    let offset = (hours * 60 + minutes) * if rest.as_bytes()[at] == b'-' { -60 } else { 60 };
-    Some(days * 86400 + h * 3600 + min * 60 + s - offset)
 }
 
 /// The statement with its instants in one form.
