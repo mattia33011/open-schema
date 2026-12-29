@@ -229,3 +229,56 @@ fn flyway_fresh_upgrade_and_from_env() {
     reference(&pg, "ref_b3", root3);
     assert_eq!(diff(&pg, "dev", "ref_b3"), Vec::<String>::new(), "from-env");
 }
+
+/// A function read when it is created needs its views and functions first, also on an empty database.
+#[test]
+fn flyway_functions_that_read_views() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["test"], |_| {});
+    let (root, home) = (s.root(), s.config.path());
+    let view = |more: &str| fs::write(root.join("schema/public/low.sql"), format!("CREATE VIEW public.low AS SELECT id{more} FROM public.scratch;\n")).unwrap();
+    view("");
+    let functions = "CREATE FUNCTION public.over_low() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT count(id) FROM public.low; END;\n
+        CREATE FUNCTION public.above() RETURNS bigint LANGUAGE sql BEGIN ATOMIC SELECT public.over_low() + public.base_one(); END;\n
+        CREATE FUNCTION public.base_one() RETURNS int LANGUAGE sql AS 'SELECT 1';\n
+        CREATE FUNCTION public.all_low() RETURNS SETOF public.low LANGUAGE sql AS 'SELECT * FROM public.low';\n
+        CREATE VIEW public.counted AS SELECT public.above() AS n;\n";
+    fs::write(root.join("schema/public/read_at_once.sql"), functions).unwrap();
+    prepare(root);
+
+    migrate(root, home, &["--baseline"]);
+    let of_functions = |v: Vec<String>| v.into_iter().filter(|n| n.starts_with("R__") && ["low", "above", "base", "counted"].iter().any(|w| n.contains(w))).collect::<Vec<_>>();
+    let ordered = ["R__00_public.base_one.sql", "R__10_public.low.sql", "R__11_public.all_low.sql", "R__11_public.over_low.sql", "R__12_public.above.sql", "R__13_public.counted.sql"];
+    assert_eq!(of_functions(files(root)), ordered);
+    flyway_ok(&pg, root, "test", &[]);
+    reference(&pg, "ref_a", root);
+    assert_eq!(diff(&pg, "test", "ref_a"), Vec::<String>::new(), "fresh");
+
+    // The view changes: what reads it is dropped, and created again after it.
+    view(", 2 AS more");
+    commit(root);
+    migrate(root, home, &["--allow-destructive"]);
+    flyway_ok(&pg, root, "test", &[]);
+    reference(&pg, "ref_b", root);
+    assert_eq!(diff(&pg, "test", "ref_b"), Vec::<String>::new(), "upgrade");
+
+    // Files of a version that gave every function the first place: they move with the next migration.
+    let at = |n: &str| root.join("migrations").join(n);
+    fs::rename(at("R__11_public.over_low.sql"), at("R__00_public.over_low.sql")).unwrap();
+    fs::rename(at("R__12_public.above.sql"), at("R__00_public.above.sql")).unwrap();
+    fs::write(root.join("schema/public/other.sql"), "CREATE TABLE public.other (id int);\n").unwrap();
+    commit(root);
+    migrate(root, home, &[]);
+    assert_eq!(of_functions(files(root)), ordered);
+    flyway_ok(&pg, root, "test", &["-ignoreMigrationPatterns=*:missing"]);
+    for db in ["empty", "ref_c"] {
+        if db == "empty" {
+            pg.psql("postgres", "CREATE DATABASE empty").unwrap();
+            flyway_ok(&pg, root, db, &[]);
+        } else {
+            reference(&pg, db, root);
+        }
+    }
+    assert_eq!(diff(&pg, "test", "ref_c"), Vec::<String>::new(), "moved");
+    assert_eq!(diff(&pg, "empty", "ref_c"), Vec::<String>::new(), "all of them on an empty database");
+}

@@ -123,33 +123,45 @@ fn depends(lang: &dyn Language, schema: &Schema, q: &QName) -> Option<u64> {
     (!text.is_empty()).then(|| fnv(&text))
 }
 
-/// Views a view reads directly (`schema.name`), among the Schema's views.
-fn view_graph(lang: &dyn Language, schema: &Schema) -> BTreeMap<String, BTreeSet<String>> {
-    let named: Vec<(String, &Opaque)> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref().map(|q| (q.to_string(), o))).collect();
-    let mut g: BTreeMap<String, BTreeSet<String>> = named.iter().map(|(n, _)| (n.clone(), BTreeSet::new())).collect();
-    for (me, o) in &named {
-        let d: Vec<String> = lang.view_deps(&o.sql).into_iter().filter(|d| d != me && g.contains_key(d)).collect();
-        g.get_mut(me).expect("inserted").extend(d);
+/// The kind and the name of an object.
+type Object = (String, String);
+
+/// The views and functions that each view or function needs to be created.
+fn graph(lang: &dyn Language, schema: &Schema) -> BTreeMap<Object, BTreeSet<Object>> {
+    let mut objects: BTreeMap<Object, Vec<&str>> = BTreeMap::new();
+    for o in schema.opaque.iter().filter(|o| (o.kind == "view" || o.kind == "function") && stmt_rank(&o.sql) == 0) {
+        if let Some(q) = &o.name {
+            objects.entry((o.kind.clone(), q.to_string())).or_default().push(&o.sql);
+        }
     }
-    g
+    let names: Vec<&Object> = objects.keys().collect();
+    let named = lang.named_by(&objects.values().cloned().collect::<Vec<_>>());
+    names.iter().enumerate().map(|(i, me)| ((*me).clone(), named.get(&i).into_iter().flatten().map(|j| names[*j].clone()).collect())).collect()
 }
 
-fn depth(g: &BTreeMap<String, BTreeSet<String>>, n: &str, path: &mut Vec<String>) -> usize {
-    if path.iter().any(|p| p == n) {
-        return 0; // cycle: cut it
+/// Whether the file of a function runs before the one of another with the same rank: Flyway reads `_` as a space.
+fn runs_before(a: &Object, b: &Object) -> bool {
+    let key = |o: &Object| o.1.chars().map(|c| if c.is_ascii_alphanumeric() || ".-".contains(c) { c } else { ' ' }).take(180).collect::<String>();
+    a.0 == "function" && b.0 == "function" && key(a) < key(b)
+}
+
+/// After all that it needs: functions from 0, views from 10. A function that its name already puts after another stays with it.
+fn depth(g: &BTreeMap<Object, BTreeSet<Object>>, n: &Object, path: &mut Vec<Object>) -> usize {
+    let first = if n.0 == "view" { 10 } else { 0 };
+    if path.contains(n) {
+        return first; // cycle: cut it
     }
-    path.push(n.to_string());
-    let d = g[n].iter().map(|x| 1 + depth(g, x, path)).max().unwrap_or(0);
+    path.push(n.clone());
+    let d = g.get(n).into_iter().flatten().map(|x| depth(g, x, path) + usize::from(!runs_before(x, n))).max().unwrap_or(0);
     path.pop();
-    d
+    d.max(first)
 }
 
-fn rank(g: &BTreeMap<String, BTreeSet<String>>, kind: &str, name: &str) -> usize {
-    match kind {
-        "function" => 0,
+fn rank(g: &BTreeMap<Object, BTreeSet<Object>>, object: &Object) -> usize {
+    match object.0.as_str() {
         "grant" => 80,
         "trigger" => 90,
-        _ => (10 + depth(g, name, &mut vec![])).min(79),
+        _ => depth(g, object, &mut vec![]).min(79),
     }
 }
 
@@ -173,11 +185,11 @@ fn repeatables(lang: &dyn Language, schema: &Schema, from: &str, pick: &dyn Fn(&
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     let mut owner: BTreeMap<String, (String, String)> = BTreeMap::new(); // lowercase file name -> (kind, object)
     let mut found = vec![];
-    let g = view_graph(lang, schema);
+    let g = graph(lang, schema);
     for o in v {
         let q = o.name.as_ref().expect("filtered");
         let id = (o.kind.clone(), q.to_string());
-        let r = rank(&g, &o.kind, &id.1);
+        let r = rank(&g, &id);
         let mut name = format!("{}.sql", file_stem(r, q, false));
         if owner.get(&name.to_lowercase()).is_some_and(|x| *x != id) {
             let other = &owner[&name.to_lowercase()];
@@ -229,6 +241,23 @@ pub fn repeatable_files(schema: &Schema) -> Result<Vec<File>, String> {
 /// whose rank changed (the old name is stale).
 pub fn stale_repeatables(existing_names: &[String], wanted: &[File]) -> Vec<String> {
     existing_names.iter().filter(|n| n.starts_with("R__") && n.ends_with(".sql") && !wanted.iter().any(|f| &f.name == *n)).cloned().collect()
+}
+
+/// The functions whose file among `existing` has another rank, under their new name. They may be in the
+/// databases already.
+pub fn moved_functions(schema: &Schema, from: &str, existing_names: &[String]) -> Result<Vec<File>, String> {
+    let lang = schema.dialect.language()?;
+    let early = functions_used_by_tables(schema);
+    let object = |n: &str| n.strip_prefix("R__").and_then(|n| n.split_once('_')).map(|(_, o)| o.to_string());
+    let old: BTreeSet<String> = existing_names.iter().filter_map(|n| object(n)).collect();
+    let mut files = repeatables(lang, schema, from, &|o| o.kind == "function" && !is_early(o, &early)).0;
+    files.retain(|f| !existing_names.contains(&f.name) && object(&f.name).is_some_and(|o| old.contains(&o)));
+    for own in schema.opaque.iter().filter(|o| o.kind == "function").map(|o| terminate(&o.sql)) {
+        if let Some(rest) = own.strip_prefix("CREATE ").filter(|r| r.starts_with("FUNCTION ") || r.starts_with("PROCEDURE ")) {
+            files.iter_mut().for_each(|f| f.sql = f.sql.replace(&format!("\n{own}\n"), &format!("\nCREATE OR REPLACE {rest}\n")));
+        }
+    }
+    Ok(files)
 }
 
 /// The whole Schema SQL: `V<ts>__baseline.sql` plus the repeatable files.

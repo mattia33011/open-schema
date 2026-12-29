@@ -221,6 +221,10 @@ impl Language for Postgres {
         script::view_deps(sql)
     }
 
+    fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>> {
+        super::order::named_by(objects)
+    }
+
     fn about_table(&self, sql: &str) -> Option<QName> {
         facts::about_table(sql)
     }
