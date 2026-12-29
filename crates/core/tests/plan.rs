@@ -1364,6 +1364,19 @@ fn the_statements_without_a_name_come_with_their_table() {
     }
 }
 
+/// The comment of a view is kept without a name: it comes with a view that is created.
+#[test]
+fn a_new_view_has_its_comment() {
+    let d = ds("");
+    let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let with = "CREATE VIEW s.v AS SELECT 1 AS a; COMMENT ON VIEW s.v IS 'c'; CREATE MATERIALIZED VIEW s.m AS SELECT 1 AS a; COMMENT ON MATERIALIZED VIEW s.m IS 'c'; COMMENT ON VIEW s.other IS 'x';";
+    let (p, db) = (sch(with), sch("CREATE MATERIALIZED VIEW s.m AS SELECT 1 AS a;"));
+    let cmp = compare(&p, &db, None, &o);
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    let v = steps_sql(&plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, None).unwrap().steps);
+    assert_eq!(v.iter().filter(|s| s.starts_with("COMMENT")).collect::<Vec<_>>(), ["COMMENT ON VIEW s.v IS 'c';"], "{v:#?}");
+}
+
 #[test]
 fn renames_in_a_schema_with_a_dot() {
     let d = sch("CREATE SCHEMA \"a.b\"; CREATE TABLE \"a.b\".t (id int PRIMARY KEY, d text); CREATE INDEX t_d ON \"a.b\".t (d); CREATE TABLE \"a.b\".c (t_id int CONSTRAINT c_fk REFERENCES \"a.b\".t (id));");

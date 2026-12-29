@@ -354,7 +354,9 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
             Some(v) => {
                 let mat = if v.materialized { "MATERIALIZED " } else { "" };
                 let with = v.options.as_ref().map(|o| format!(" WITH ({o})")).unwrap_or_default();
-                (format!("CREATE {mat}VIEW {q}{with} AS {};", v.query.trim().trim_end_matches(';').trim_end()), format!("{mat}VIEW"))
+                let method = r.options.access_method.as_ref().map(|m| format!(" USING {}", quote_ident(m))).unwrap_or_default();
+                let tablespace = r.options.tablespace.as_ref().map(|t| format!(" TABLESPACE {}", quote_ident(t))).unwrap_or_default();
+                (format!("CREATE {mat}VIEW {q}{method}{with}{tablespace} AS {};", v.query.trim().trim_end_matches(';').trim_end()), format!("{mat}VIEW"))
             }
             None => {
                 let mut s = format!("CREATE {}TABLE {q}", if r.unlogged { "UNLOGGED " } else { "" });
@@ -553,9 +555,9 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
          CASE WHEN c.relkind IN ('v', 'm') THEN pg_get_viewdef(c.oid, true) END, \
          CASE WHEN c.relkind IN ('v', 'm') THEN array_to_string(c.reloptions, ', ') END, \
          CASE WHEN c.reloftype <> 0 THEN format_type(c.reloftype, NULL) END, \
-         CASE WHEN c.relkind IN ('r', 'p') THEN (SELECT am.amname::text FROM pg_am am WHERE am.oid = c.relam AND am.amname <> 'heap') END, \
+         CASE WHEN c.relkind IN ('r', 'p', 'm') THEN (SELECT am.amname::text FROM pg_am am WHERE am.oid = c.relam AND am.amname <> 'heap') END, \
          CASE WHEN c.relkind IN ('r', 'p') THEN coalesce(c.reloptions, '{{}}') || ARRAY(SELECT 'toast.' || o FROM pg_class tc, unnest(tc.reloptions) o WHERE tc.oid = c.reltoastrelid) ELSE '{{}}' END, \
-         CASE WHEN c.relkind IN ('r', 'p') THEN (SELECT ts.spcname::text FROM pg_tablespace ts WHERE ts.oid = c.reltablespace) END \
+         CASE WHEN c.relkind IN ('r', 'p', 'm') THEN (SELECT ts.spcname::text FROM pg_tablespace ts WHERE ts.oid = c.reltablespace) END \
          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p', 'v', 'm') AND {ns} AND {} ORDER BY 2, 3",
         not_ext("pg_class", "c.oid")
     );

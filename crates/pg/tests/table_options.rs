@@ -359,3 +359,26 @@ fn the_parts_of_a_table_are_read_without_loss() {
         assert_eq!(dump(&from), dump(&to), "{sql}");
     }
 }
+
+/// The same view in the Project and in the database, and created again from what was read (#217).
+#[test]
+fn the_options_of_views_are_read_and_compared() {
+    let Some(pg) = Pg::start(None) else { return };
+    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    assert!(made.success());
+    pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
+    let sql = "CREATE TABLE public.x (a int, b int);
+        CREATE VIEW public.v AS SELECT a, b FROM public.x WHERE a > 1 WITH CHECK OPTION;
+        CREATE VIEW public.w (z, b) WITH (security_barrier, security_invoker=true) AS SELECT a, b FROM public.x WHERE a > 1 WITH LOCAL CHECK OPTION;
+        CREATE MATERIALIZED VIEW public.m WITH (fillfactor=50) TABLESPACE ts AS SELECT a FROM public.x WITH NO DATA;
+        COMMENT ON VIEW public.v IS 'c'; COMMENT ON MATERIALIZED VIEW public.m IS 'd';";
+    let state = "SELECT string_agg(concat_ws(' ', c.relname, c.reloptions, t.spcname, obj_description(c.oid, 'pg_class'), pg_get_viewdef(c.oid)), ', ' ORDER BY c.relname) FROM pg_class c LEFT JOIN pg_tablespace t ON t.oid = c.reltablespace WHERE c.relkind IN ('v', 'm') AND c.relnamespace = 'public'::regnamespace";
+    let db = read(&pg, "one", sql).schema;
+    assert_eq!(changes(&pg, &sch(sql), &db), []);
+    let empty = read(&pg, "two", "").schema;
+    run(&pg, "two", &empty, &sch(sql));
+    read(&pg, "three", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
+    let expected = pg.value("one", state);
+    assert!(expected.contains("check_option=cascaded") && expected.contains(" ts d "), "{expected}");
+    assert_eq!([pg.value("two", state), pg.value("three", state)], [expected.clone(), expected]);
+}

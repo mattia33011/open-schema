@@ -142,10 +142,10 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         }
         set_part(&mut target, &c.key, v);
     }
-    // What the Project says of a new table without a name of its own comes with it.
+    // What the Project says of a new table or view without a name of its own comes with it.
     let new: BTreeSet<&QName> = ok.iter().filter(|c| c.db.is_none() && matches!(&c.key.part, Part::Table | Part::Object { .. })).map(|c| &c.key.name).collect();
     if !new.is_empty() {
-        target.opaque.extend(p.opaque.iter().filter(|o| o.name.is_none() && lang.about_table(&o.sql).is_some_and(|q| new.contains(&q))).cloned());
+        target.opaque.extend(p.opaque.iter().filter(|o| o.name.is_none() && lang.about_table(&o.sql).or_else(|| lang.commented_view(o)).is_some_and(|q| new.contains(&q))).cloned());
     }
     // What stays as it is in the database, under the name the Project gives it.
     for (q, column, by) in lang.held_columns(&d, &target, &renames, version) {
