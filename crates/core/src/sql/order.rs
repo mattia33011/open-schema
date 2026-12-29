@@ -247,32 +247,57 @@ pub(super) fn names_type(sql: &str, q: &QName) -> bool {
 /// The tables that need something that needs them, by position: created without the defaults, the checks and the
 /// foreign keys that close the circle, which are then added by statements of their own.
 pub(super) fn without_circles(statements: &[&str]) -> BTreeMap<usize, Vec<String>> {
-    let mut all: Vec<Names> = statements.iter().map(|s| read(s)).collect();
+    let all: Vec<Names> = statements.iter().map(|s| read(s)).collect();
+    let mut needs = needs(&all);
+    let mut users: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    needs.iter().for_each(|(i, n)| n.iter().for_each(|j| _ = users.entry(*j).or_default().insert(*i)));
     let mut out = BTreeMap::new();
-    for i in 0..all.len() {
-        // Only a table makes both, and has parts that can be added later.
-        if all[i].makes.len() < 2 {
+    let candidates = in_circles(&needs, &users);
+    // Only a table makes both a relation and a type, and has parts that can be added later.
+    for i in candidates.into_iter().filter(|i| all[*i].makes.len() > 1) {
+        let above = reach(&users, i);
+        if !above.contains(&i) {
             continue;
         }
-        let needs = needs(&all);
-        let reach = |from: usize| {
-            let (mut seen, mut todo) = (BTreeSet::new(), vec![from]);
-            while let Some(n) = todo.pop() {
-                todo.extend(needs[&n].iter().filter(|j| seen.insert(**j)));
-            }
-            seen
-        };
-        let below = reach(i);
-        if !below.contains(&i) {
-            continue;
-        }
-        let circle: BTreeSet<Name> = below.into_iter().filter(|j| *j != i && reach(*j).contains(&i)).flat_map(|j| all[j].makes.clone()).collect();
+        let circle: BTreeSet<Name> = reach(&needs, i).into_iter().filter(|j| *j != i && above.contains(j)).flat_map(|j| all[j].makes.clone()).collect();
         if let Some(parts) = apart(statements[i], &circle) {
-            all[i] = read(&parts[0]);
+            let uses = read(&parts[0]).uses;
+            let gone: Vec<usize> = needs[&i].iter().copied().filter(|j| all[*j].makes.is_disjoint(&uses)).collect();
+            for j in gone {
+                needs.entry(i).or_default().remove(&j);
+                users.entry(j).or_default().remove(&i);
+            }
             out.insert(i, parts);
         }
     }
     out
+}
+
+/// All that can be reached from one, which is there only when it is in a circle.
+fn reach(graph: &BTreeMap<usize, BTreeSet<usize>>, from: usize) -> BTreeSet<usize> {
+    let (mut seen, mut todo) = (BTreeSet::new(), vec![from]);
+    while let Some(n) = todo.pop() {
+        todo.extend(graph.get(&n).into_iter().flatten().filter(|j| seen.insert(**j)));
+    }
+    seen
+}
+
+/// Those in a circle, or that need one: taking away the ones that need nothing, they stay.
+fn in_circles(needs: &BTreeMap<usize, BTreeSet<usize>>, users: &BTreeMap<usize, BTreeSet<usize>>) -> Vec<usize> {
+    let mut left: BTreeMap<usize, usize> = needs.iter().map(|(i, n)| (*i, n.len())).collect();
+    let mut free: Vec<usize> = left.iter().filter(|(_, n)| **n == 0).map(|(i, _)| *i).collect();
+    while let Some(i) = free.pop() {
+        left.remove(&i);
+        for j in users.get(&i).into_iter().flatten() {
+            if let Some(n) = left.get_mut(j) {
+                *n -= 1;
+                if *n == 0 {
+                    free.push(*j);
+                }
+            }
+        }
+    }
+    left.into_keys().collect()
 }
 
 /// A `CREATE TABLE` without the parts that name one of `names`, and the statements that add them.

@@ -1366,7 +1366,8 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 t.foreign_keys.iter().any(|f| &f.ref_table == q && same_columns(&f.ref_columns, &i.columns) && (rebuild.contains_key(&(fq.clone(), f.name.clone())) || old.is_none_or(|x| !x.foreign_keys.contains(f))))
             };
             let other_key = || b.constraints.iter().any(|c| matches!(&c.kind, ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } if same_columns(columns, &i.columns)));
-            if o.concurrently && !(i.unique && !other_key() && (to.tables.iter().any(pointed) || !text_keys(to, q, &i.columns, false).is_empty())) {
+            let needed_now = i.unique && !other_key() && (to.tables.iter().any(pointed) || !text_keys(to, q, &i.columns, false).is_empty());
+            if o.concurrently && !needed_now {
                 let mut s = st(concurrently(&i.definition), &k);
                 s.transactional = false;
                 ph.outside.push(s);
