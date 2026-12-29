@@ -1,6 +1,7 @@
 //! Reading and writing the Schema SQL (SPEC §2).
 
 mod alike;
+mod calls;
 pub mod assemble;
 mod comments;
 pub(crate) mod constants;

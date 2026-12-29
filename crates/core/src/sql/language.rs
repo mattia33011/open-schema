@@ -9,7 +9,34 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// The domains of a schema, by name, with the type each is made of in the end.
-pub type Domains = BTreeMap<String, String>;
+#[derive(Default)]
+pub struct Domains {
+    bases: BTreeMap<String, String>,
+    /// The types of the parameters of the functions that the tables call.
+    pub functions: BTreeMap<String, Vec<Option<String>>>,
+    /// The types of the columns, by `schema.table.column`, for the functions that name one.
+    pub columns: BTreeMap<String, String>,
+}
+
+impl Domains {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl std::ops::Deref for Domains {
+    type Target = BTreeMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.bases
+    }
+}
+
+impl FromIterator<(String, String)> for Domains {
+    fn from_iter<I: IntoIterator<Item = (String, String)>>(i: I) -> Self {
+        Self { bases: i.into_iter().collect(), ..Self::default() }
+    }
+}
 
 /// What a `CREATE SEQUENCE` states, with the defaults written out.
 #[derive(Debug)]
