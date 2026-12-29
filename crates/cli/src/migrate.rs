@@ -190,8 +190,10 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
             Err(list) => return Err((1, open_schema_core::tr!("Migrazione non generabile:\n{}", "The migration cannot be generated:\n{}", list.join("\n")))),
         },
     };
+    let json = |written: &[String], deleted: &[String]| serde_json::json!({ "written": written, "deleted": deleted, "from": old_rev, "to": to_rev });
     if files.is_empty() {
-        writeln!(out, "{}", open_schema_core::tr!("Nessuna modifica.", "No changes.")).map_err(io)?;
+        let text = if a.json { json(&[], &[]).to_string() } else { open_schema_core::tr!("Nessuna modifica.", "No changes.") };
+        writeln!(out, "{text}").map_err(io)?;
         return Ok(0);
     }
     let wanted = flyway::repeatable_files(current).map_err(|e| (3, e))?;
@@ -202,7 +204,7 @@ pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> +
     let written: Vec<String> = files.iter().map(|f| rel(&f.name)).collect();
     let deleted: Vec<String> = stale.iter().map(|n| rel(n)).collect();
     if a.json {
-        writeln!(out, "{}", serde_json::json!({ "written": written, "deleted": deleted, "from": old_rev, "to": to_rev })).map_err(io)?;
+        writeln!(out, "{}", json(&written, &deleted)).map_err(io)?;
     } else {
         if !old_rev.is_empty() {
             writeln!(out, "Base: {old_rev}").map_err(io)?;
