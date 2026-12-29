@@ -1188,6 +1188,6 @@ fn what_is_created_again_keeps_its_owner() {
     assert_eq!(owners(), "e keeper, m keeper, s keeper, v keeper, w keeper");
     assert_eq!(left(&pg, "one", &after("")), Vec::<String>::new());
     // One that the Project states wins.
-    apply_all(&pg, "one", &after("ALTER TABLE public.v OWNER TO other;").replace("SELECT b FROM public.t; ALTER", "SELECT a AS b FROM public.t; ALTER"));
+    apply_all(&pg, "one", &after("ALTER VIEW public.v OWNER TO other;").replace("SELECT b FROM public.t; ALTER", "SELECT a AS b FROM public.t; ALTER"));
     assert_eq!(owners(), "e keeper, m keeper, s keeper, v other, w keeper");
 }
