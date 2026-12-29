@@ -538,3 +538,23 @@ async fn a_schema_the_project_does_not_create_stays() {
     align(&s, "dev").await;
     assert_clean(&s, "dev").await;
 }
+
+/// Renames in a schema with a dot in its name keep the rows, the index and the foreign key.
+#[tokio::test]
+async fn renames_in_a_schema_with_a_dot() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["dev"], |_| {});
+    let sql = "CREATE SCHEMA \"a.b\";\nCREATE TABLE \"a.b\".t (id int PRIMARY KEY, d text);\nCREATE INDEX t_d ON \"a.b\".t (d);\nCREATE TABLE \"a.b\".c (id int PRIMARY KEY, t_id int REFERENCES \"a.b\".t (id));\n";
+    std::fs::write(s.root().join("schema/dots.sql"), sql).unwrap();
+    align(&s, "dev").await;
+    pg.psql("dev", "INSERT INTO \"a.b\".t VALUES (1, 'x'); INSERT INTO \"a.b\".c VALUES (1, 1)").unwrap();
+    let u = QName::new("a.b", "u");
+    let column = |column: &str, new_name: &str| ModelOp::RenameColumn { table: u.clone(), column: column.into(), new_name: new_name.into() };
+    edit(&s, vec![ModelOp::RenameTable { table: QName::new("a.b", "t"), new_name: u.clone() }, column("id", "key"), column("d", "e")]);
+    let (p, _) = align(&s, "dev").await;
+    let sql: Vec<&str> = p.steps.iter().map(|s| s.sql.as_str()).collect();
+    assert!(sql.contains(&"ALTER TABLE \"a.b\".t RENAME TO u;"), "{sql:?}");
+    assert!(!sql.iter().any(|s| s.contains("DROP") || s.contains("CREATE TABLE")), "{sql:?}");
+    assert_clean(&s, "dev").await;
+    assert_eq!(pg.value("dev", "SELECT u.key || u.e || c.t_id FROM \"a.b\".u JOIN \"a.b\".c ON c.t_id = u.key"), "1x1");
+}
