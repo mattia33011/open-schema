@@ -279,15 +279,21 @@ struct Owners {
 
 /// A sequence with every option written out.
 fn sequence_as_text(lang: &dyn Language, q: &QName, stmts: &[&Opaque], owners: &Owners) -> Option<Text> {
-    let mut s = lang.read_sequence(stmts, owners.stated_apart.get(q))?;
-    let mut show = terminate(&stmts[0].sql);
+    let (role, rest): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| lang.read_role(o).is_some());
+    let mut s = lang.read_sequence(&rest, owners.stated_apart.get(q))?;
+    let mut show = terminate(&rest[0].sql);
     if !owners.counted.contains(q) {
         s.owned_by = None;
     } else if let Some(c) = s.owned_by.as_ref().filter(|_| !s.states_owner) {
         show.push_str(&format!("\n\n{}", lang.write_sequence_owner(q, c)));
     }
     s.states_owner = false;
-    Some(Text { norm: format!("{s:?}"), show })
+    let mut norm = format!("{s:?}");
+    if let Some(o) = role.last() {
+        norm.push_str(&format!(" {:?}", lang.read_role(o)));
+        show.push_str(&format!("\n\n{}", terminate(&o.sql)));
+    }
+    Some(Text { norm, show })
 }
 
 /// The owning columns stated apart from the sequences.
@@ -536,6 +542,11 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     for side in [&mut s.p, &mut s.d, &mut s.bp, &mut s.bd] {
         side.opaque.retain(|x| !owner_stmt(x) || (!o.ds.ignore_owner && x.name.as_ref().is_some_and(|n| stated.contains(&(group_kind(&x.kind).to_string(), n.clone())))));
     }
+    // A baseline written before the owner of a sequence was read does not have it: it is not a change.
+    let role = |s: &Schema, n: &Option<QName>| s.opaque.iter().any(|x| x.kind == "sequence" && x.name == *n && owner_stmt(x));
+    let there = |s: &Schema, n: &Option<QName>| s.opaque.iter().any(|x| x.kind == "sequence" && x.name == *n);
+    let missing: Vec<Opaque> = s.d.opaque.iter().filter(|x| x.kind == "sequence" && owner_stmt(x) && there(&s.bd, &x.name) && !role(&s.bd, &x.name)).cloned().collect();
+    s.bd.opaque.extend(missing);
     let states = |x: &&Opaque| x.kind == "sequence" && lang.read_sequence(&[*x], None).is_some_and(|s| s.states_owner);
     let counted: BTreeSet<QName> = s.p.opaque.iter().chain(&s.d.opaque).filter(states).filter_map(|x| x.name.clone()).collect();
     let objs = [0, 1, 2, 3].map(|i| {

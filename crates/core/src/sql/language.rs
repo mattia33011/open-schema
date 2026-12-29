@@ -150,6 +150,8 @@ pub trait Language: Sync {
     fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String>;
     /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
     fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
+    /// The role that an `OWNER TO` gives an object kept as text to.
+    fn read_role(&self, o: &Opaque) -> Option<String>;
     /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
     fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
     /// Whether the type is only a short form for an integer column with a sequence of its own.

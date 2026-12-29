@@ -1574,3 +1574,48 @@ fn a_schema_in_use_is_not_a_removed_one() {
     // Only in the database: Sync still brings it.
     assert_eq!(side(&run("", &db, Some(("", "")), &o), "schema:ab"), Side::Db);
 }
+
+#[test]
+fn the_role_that_owns_a_sequence_counts_where_the_project_states_it() {
+    let d = ds("");
+    let o = opts(&d);
+    let s = |more: &str| format!("CREATE SEQUENCE s.q; {more}");
+    let (x, y) = (s("ALTER SEQUENCE s.q OWNER TO x;"), s("ALTER TABLE s.q OWNER TO y;"));
+    assert!(run(&x.replace("SEQUENCE s.q OWNER", "TABLE s.q OWNER"), &x, None, &o).changes.is_empty());
+    assert!(run(&s(""), &x, None, &o).changes.is_empty());
+    let c = run(&y, &x, None, &o);
+    assert_eq!(ids(&c), ["sequence:s.q"]);
+    assert!(get(&c, "sequence:s.q").db.as_ref().unwrap().contains("OWNER TO x"));
+    let steps = |p: &str, db: &str, o: &CompareOptions| -> Vec<String> {
+        let (p, db) = (sch(p), sch(db));
+        let c = compare(&p, &db, None, o);
+        let all: Vec<String> = c.changes.iter().map(|c| c.id.clone()).collect();
+        let made = open_schema_core::plan::plan(&p, &db, &c, &all, &Default::default(), o, None).unwrap();
+        made.steps.into_iter().skip(1).map(|s| s.sql).collect()
+    };
+    assert_eq!(steps(&y, &x, &o), ["ALTER TABLE s.q OWNER TO y;"]);
+    // An owner that is not stated, or not looked at, stays as it is.
+    let by_5 = |t: &str| t.replace("s.q;", "s.q INCREMENT BY 5;");
+    assert_eq!(steps(&by_5(&s("")), &x, &o), ["ALTER SEQUENCE s.q INCREMENT BY 5;"]);
+    let ignoring = ds("  ignore_owner: true\n");
+    assert!(run(&y, &x, None, &opts(&ignoring)).changes.is_empty());
+    assert_eq!(steps(&by_5(&y), &x, &opts(&ignoring)), ["ALTER SEQUENCE s.q INCREMENT BY 5;"]);
+    // The sequence of a `serial` is not one of the Project: as before, the statement has no name.
+    let serial = sch("CREATE TABLE s.t (id serial); ALTER SEQUENCE s.t_id_seq OWNER TO x;");
+    assert_eq!(serial.opaque.iter().map(|x| (x.kind.as_str(), x.name.clone())).collect::<Vec<_>>(), [("other", None)]);
+    // A baseline from before the owner was read.
+    assert!(run(&x, &x, Some((&x, &s(""))), &o).changes.is_empty());
+    assert_eq!(side(&run(&y, &x, Some((&x, &s(""))), &o), "sequence:s.q"), Side::Project);
+    // Sync does not write an owner the Project does not state.
+    for (mine, written) in [(s(""), false), (x.clone(), true)] {
+        let (p, db) = (sch(&mine), prepare_db(&sch(&by_5(&x)), &o));
+        let ops = sync_ops(&p, &db, &compare(&p, &db, None, &o), &SyncChoice { import: vec!["sequence:s.q".into()], ..Default::default() }).unwrap();
+        let text = format!("{ops:?}");
+        assert!(text.contains("INCREMENT BY 5") && text.contains("OWNER TO") == written, "{text}");
+    }
+    // A column takes the sequence before the table and then the sequence get their role.
+    let owned = sch("CREATE SEQUENCE s.q; ALTER SEQUENCE s.q OWNER TO x; CREATE TABLE s.t (a int); ALTER TABLE s.t OWNER TO x; ALTER SEQUENCE s.q OWNED BY s.t.a;");
+    let script = open_schema_core::ddl::full_script(&owned).unwrap();
+    let at = |t: &str| script.iter().position(|s| s.contains(t)).unwrap();
+    assert!(at("OWNED BY") < at("TABLE s.t OWNER") && at("TABLE s.t OWNER") < at("SEQUENCE s.q OWNER"), "{script:#?}");
+}

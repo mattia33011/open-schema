@@ -1,7 +1,7 @@
 //! Statements from all files → one [`Schema`]. The content wins over the path (SPEC §2.2): an index
 //! or FK attaches to its table wherever it was written. Statements that cannot attach stay opaque.
 
-use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT};
+use super::read::{ColumnChange, Item, Stmt, OBJECT_COMMENT, SEQUENCE_PART};
 use crate::dialect::Dialect;
 use crate::model::*;
 use pg_query::protobuf::{ConstrType, SortByDir, SortByNulls};
@@ -54,7 +54,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         .filter_map(|o| o.name.clone().map(|n| (n, o.kind.clone())))
         .chain(rest.iter().filter_map(|(_, s)| match &s.item {
             // A GRANT names its object but is not one, and so does a part of a table.
-            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
+            Item::Opaque { kind, name: Some(n) } if !matches!(kind.as_str(), "grant" | "table-part" | SEQUENCE_PART | OBJECT_COMMENT) => Some((n.clone(), kind.clone())),
             _ => None,
         }))
         .collect();
@@ -141,6 +141,10 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
                 let (kind, name) = match super::comments::parse(&sql).filter(|_| kind == OBJECT_COMMENT) {
                     Some(c) if objects.contains(&(c.kind.to_string(), c.name.clone())) => (c.kind.to_string(), name),
                     Some(_) => ("other".into(), None),
+                    None if kind == SEQUENCE_PART => match name.filter(|n| opaque_kinds.get(n).is_some_and(|k| k == "sequence")) {
+                        Some(n) => ("sequence".into(), Some(n)),
+                        None => ("other".into(), None),
+                    },
                     None => (kind, name),
                 };
                 // A part has the kind of what it is a part of, if that is kept as text.
