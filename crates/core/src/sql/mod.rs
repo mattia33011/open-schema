@@ -16,6 +16,7 @@ pub mod plan;
 pub mod postgres;
 pub mod read;
 pub mod rewrite;
+mod sqlite;
 pub(crate) mod same;
 mod script;
 mod serial;
@@ -23,6 +24,6 @@ mod text_table;
 pub mod write;
 
 pub use assemble::assemble;
-pub use language::Language;
+pub use language::{Language, ScriptLanguage};
 pub use read::parse_file;
 pub use write::{write_opaque, write_table};

@@ -1194,7 +1194,7 @@ fn a_column_becomes_or_stops_being_a_serial() {
     let t = |id: &str| format!("CREATE TABLE s.x (id {id}, n int);");
     let steps = |from: &str, to: &str| -> Vec<String> {
         let (from, to) = (sch(from), sch(to));
-        let lang = from.dialect.language().unwrap();
+        let lang = from.dialect.script_language().unwrap();
         lang.migrate(&from, &to, &Default::default(), &PlanOptions::default(), Some("18.1"), &|r| r.to_string()).steps.into_iter().map(|s| s.sql).filter(|s| !s.contains("check_function_bodies")).collect()
     };
     assert_eq!(steps(&t("serial"), &t("serial NOT NULL")).len(), 1);
@@ -1709,7 +1709,7 @@ fn a_function_created_again_gets_back_its_owner_and_privileges() {
     let table = "CREATE TABLE public.t (a int);";
     let mut from = sch(&format!("{table} {} {}", f("f", "a integer, b character varying", "integer"), f("g", "a integer", "integer")));
     let rights = FunctionRights { owner: "Boss".into(), granted: vec![(None, false), (Some("app".into()), true)], revoked: vec![Some("other".into())] };
-    let lang = from.dialect.language().unwrap();
+    let lang = from.dialect.script_language().unwrap();
     for (name, takes) in [("public.f", "a int, b varchar"), ("public.g", "a int")] {
         let key = lang.function_signature(&format!("CREATE FUNCTION {name}({takes}) RETURNS int LANGUAGE sql AS ''")).unwrap();
         from.function_rights.insert(key, rights.clone());

@@ -66,12 +66,17 @@ fn unreleased_dialects_open_only_in_development_builds() {
             assert!(opened.unwrap_err().contains("supported ones are postgres"));
             continue;
         }
-        // No reader yet: the files are reported and left alone, never read as PostgreSQL.
         let mut p = opened.unwrap();
         assert_eq!(p.config.dialect, *d);
         assert!(p.schema.tables.is_empty());
-        assert!(p.invalid_files.contains("schema/public/a.sql"));
-        assert!(p.issues.iter().any(|i| i.code == "invalid-file" && i.message.contains(d.as_str())), "{:?}", p.issues);
+        if d.language().is_ok() {
+            // For SQLite `public` is another database: the table stays as written.
+            assert!(p.invalid_files.is_empty() && p.schema.opaque.len() == 1, "{:?}", p.issues);
+        } else {
+            // No reader yet: the files are reported and left alone, never read as PostgreSQL.
+            assert!(p.invalid_files.contains("schema/public/a.sql"));
+            assert!(p.issues.iter().any(|i| i.code == "invalid-file" && i.message.contains(d.as_str())), "{:?}", p.issues);
+        }
         p.save().unwrap();
         assert_eq!(read(dir.path(), "schema/public/a.sql"), SQL);
         assert_eq!(read(dir.path(), "open-schema.yaml"), config);

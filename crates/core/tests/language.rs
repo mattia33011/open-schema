@@ -11,7 +11,7 @@ use open_schema_core::project::layout::render_schema;
 use open_schema_core::project::Project;
 use open_schema_core::review;
 use open_schema_core::session::{Op, Session};
-use open_schema_core::sql::Language;
+use open_schema_core::sql::ScriptLanguage;
 use std::collections::BTreeSet;
 use std::fs;
 
@@ -21,8 +21,8 @@ fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOp
 
 const SQL: &str = "CREATE TABLE s.t (id bigint NOT NULL, n text DEFAULT 'x', CONSTRAINT t_pk PRIMARY KEY (id));\n";
 
-fn pg() -> &'static dyn Language {
-    Dialect::Postgres.language().unwrap()
+fn pg() -> &'static dyn ScriptLanguage {
+    Dialect::Postgres.script_language().unwrap()
 }
 
 fn schema() -> Schema {
@@ -88,7 +88,8 @@ fn postgres_reads_writes_and_rewrites_its_sql() {
 
 #[test]
 fn a_dialect_without_a_language_refuses_tables() {
-    for d in Dialect::ALL.into_iter().filter(|d| *d != Dialect::Postgres) {
+    for d in Dialect::ALL.into_iter().filter(|d| !matches!(d, Dialect::Postgres | Dialect::Sqlite)) {
+        assert!(d.script_language().err().unwrap().contains("not read yet"));
         assert!(d.language().err().unwrap().contains(d.as_str()));
         let mut s = State { dialect: d, ..State::default() };
         let e = apply_model_op(&mut s, ModelOp::CreateTable { table: Table::new(t()) }).unwrap_err();
@@ -105,16 +106,17 @@ fn the_dialect_follows_the_schema_wherever_it_is_stored() {
     let root = dir.path();
     Project::create(root, "x").unwrap();
     fs::write(root.join("open-schema.yaml"), "name: x\ndialect: sqlite\n").unwrap();
-    fs::write(root.join("schema/a.sql"), "CREATE TABLE a (id int) STRICT;\n").unwrap();
+    let text = "CREATE TABLE a (\n  id int\n) STRICT;\n";
+    fs::create_dir_all(root.join("schema/main")).unwrap();
+    fs::write(root.join("schema/main/a.sql"), text).unwrap();
     let p = Project::open(root).unwrap();
-    assert!(p.schema.dialect == Dialect::Sqlite && p.schema.tables.is_empty() && p.invalid_files.contains("schema/a.sql"));
+    assert!(p.schema.dialect == Dialect::Sqlite && p.schema.tables.contains_key(&QName::new("main", "a")) && p.invalid_files.is_empty());
 
-    // Diagrams need no SQL; tables do. Saving leaves the file that is not read alone.
+    // Saving leaves a file that did not change alone.
     let mut s = Session::with_review(p).unwrap();
     s.apply(vec![Op::Diagram(DiagramOp::CreateDiagram { path: "diagrams/m.yaml".into(), name: "M".into() })], None).unwrap();
-    assert!(s.apply(vec![Op::Model(ModelOp::CreateTable { table: Table::new(t()) })], None).unwrap_err().contains("sqlite"));
     s.save().unwrap();
-    assert_eq!(fs::read_to_string(root.join("schema/a.sql")).unwrap(), "CREATE TABLE a (id int) STRICT;\n");
+    assert_eq!(fs::read_to_string(root.join("schema/main/a.sql")).unwrap(), text);
     assert!(root.join("diagrams/m.yaml").is_file());
 
     assert_eq!(s.state().dialect, Dialect::Sqlite);
@@ -199,7 +201,7 @@ fn schemas_of_two_dialects_are_not_compared() {
     let e = open_schema_core::flyway::incremental(&postgres, &sqlite, "202601010000", "x", "abc", false).unwrap_err();
     assert!(e.len() == 1 && e[0].contains("sqlite"), "{e:?}");
     // The same dialect, not read yet: there is no language to compare with.
-    assert!(open_schema_core::compare::compare(&sqlite, &sqlite, None, &options(&ds)).unwrap_err().contains("not read yet"));
+    assert!(open_schema_core::compare::compare(&sqlite, &sqlite, None, &options(&ds)).unwrap_err().contains("not compared or applied yet"));
 }
 
 #[test]
@@ -213,7 +215,7 @@ fn postgres_writes_what_compare_shows() {
 }
 
 #[test]
-fn a_dialect_that_is_not_read_yet_has_no_script() {
+fn a_dialect_that_is_not_compared_yet_has_no_script() {
     let ds = datasource();
     let sqlite = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
     let none = open_schema_core::compare::Comparison::default();
@@ -224,7 +226,7 @@ fn a_dialect_that_is_not_read_yet_has_no_script() {
         open_schema_core::plan::plan(&sqlite, &sqlite, &none, &[], &Default::default(), &options(&ds), None).unwrap_err(),
     ];
     for e in errors {
-        assert!(e.contains("sqlite") && e.contains("not read yet"), "{e}");
+        assert!(e.contains("sqlite") && e.contains("not compared or applied yet"), "{e}");
     }
 }
 

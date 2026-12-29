@@ -111,6 +111,32 @@ pub trait Language: Sync {
 
     /// Whether an object may have this name: the error says what is allowed.
     fn check_name(&self, name: &str) -> Result<(), String>;
+
+    /// The name, quoted only when it needs to be.
+    fn quote(&self, name: &str) -> String;
+    /// The canonical spelling of a type. An error means it is not a type.
+    fn normalize_type(&self, t: &str) -> Result<String, String>;
+    /// The canonical text of an expression (default, check). An error means it is not one.
+    fn normalize_expr(&self, e: &str) -> Result<String, String>;
+
+    fn rename_column_in_expr(&self, expr: &str, old: &str, new: &str) -> Result<String, String>;
+    fn rename_column_in_index(&self, definition: &str, old: &str, new: &str) -> Result<String, String>;
+    /// The definition of an index whose table is now called `table`.
+    fn rename_table_in_index(&self, definition: &str, table: &QName) -> Result<String, String>;
+    fn expr_uses_column(&self, expr: &str, column: &str) -> bool;
+    fn index_uses_column(&self, definition: &str, column: &str) -> bool;
+    /// What a statement kept as text names. Asked at every edit: the answer is kept.
+    fn facts(&self, _sql: &str) -> Arc<TextFacts> {
+        Arc::default()
+    }
+    /// Privileges and roles of a `GRANT` that Compare manages; `None` for any other statement.
+    fn read_grant(&self, _sql: &str) -> Option<(BTreeSet<String>, Vec<String>)> {
+        None
+    }
+}
+
+/// What comparing a schema with a database, checking it and writing its scripts need, beyond its files.
+pub trait ScriptLanguage: Language {
     /// What lint says of a name that is too long; `what` it names, if it is a table or a column.
     fn long_name(&self, name: &str, what: Option<&str>) -> Option<String>;
     /// A plain name that must be quoted only because the language reserves it.
@@ -126,24 +152,8 @@ pub trait Language: Sync {
     fn write_sequence_owner(&self, sequence: &QName, column: &str) -> String;
     /// A `GRANT` with these privileges to one role ([`crate::compare::grants::PUBLIC`] for everyone).
     fn write_grant(&self, object: &QName, privileges: &BTreeSet<String>, role: &str) -> String;
-
-    /// The name, quoted only when it needs to be.
-    fn quote(&self, name: &str) -> String;
-    /// The canonical spelling of a type. An error means it is not a type.
-    fn normalize_type(&self, t: &str) -> Result<String, String>;
-    /// The canonical text of an expression (default, check). An error means it is not one.
-    fn normalize_expr(&self, e: &str) -> Result<String, String>;
-
-    fn rename_column_in_expr(&self, expr: &str, old: &str, new: &str) -> Result<String, String>;
-    fn rename_column_in_index(&self, definition: &str, old: &str, new: &str) -> Result<String, String>;
-    /// The definition of an index whose table is now called `table`.
-    fn rename_table_in_index(&self, definition: &str, table: &QName) -> Result<String, String>;
-    fn expr_uses_column(&self, expr: &str, column: &str) -> bool;
-    fn index_uses_column(&self, definition: &str, column: &str) -> bool;
     /// Whether an index is just its columns: not unique, no condition, order or expression.
     fn is_plain_index(&self, index: &Index) -> bool;
-    /// What a statement kept as text names. Asked at every edit: the answer is kept.
-    fn facts(&self, sql: &str) -> Arc<TextFacts>;
     /// The same index under another name.
     fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
     /// An object kept as text, with every mention of the renamed tables changed.
@@ -188,8 +198,6 @@ pub trait Language: Sync {
     fn as_serial(&self, table: &QName, c: &Column, owner: &dyn Fn(&QName) -> Option<String>) -> Option<(Column, QName)>;
     /// Whether the sequence is the one that short form makes.
     fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool;
-    /// Privileges and roles of a `GRANT` that Compare manages; `None` for any other statement.
-    fn read_grant(&self, sql: &str) -> Option<(BTreeSet<String>, Vec<String>)>;
 
     /// The whole schema as an ordered list of statements, each ending with `;`.
     fn full_script(&self, schema: &Schema) -> Vec<String>;
@@ -225,6 +233,16 @@ impl Dialect {
     pub fn language(self) -> Result<&'static dyn Language, String> {
         match self {
             Dialect::Postgres => Ok(&super::postgres::Postgres),
+            Dialect::Sqlite => Ok(&super::sqlite::Sqlite),
+            d => Err(d.not_read()),
+        }
+    }
+
+    /// The same for comparing schemas and writing scripts.
+    pub fn script_language(self) -> Result<&'static dyn ScriptLanguage, String> {
+        match self {
+            Dialect::Postgres => Ok(&super::postgres::Postgres),
+            Dialect::Sqlite => Err(crate::tr!("il dialetto {self} non è ancora confrontato né applicato", "dialect {self} is not compared or applied yet")),
             d => Err(d.not_read()),
         }
     }

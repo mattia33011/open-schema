@@ -32,7 +32,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [parse_sql, diagram_yaml, dbs_xml, foreign_ddl, lint_sql, review_states]
+        target: [parse_sql, sqlite_sql, diagram_yaml, dbs_xml, foreign_ddl, lint_sql, review_states]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

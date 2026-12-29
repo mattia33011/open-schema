@@ -16,6 +16,8 @@ ts-rs = { version = "12.0.1", optional = true }
 schemars = { version = "1", optional = true }
 roxmltree = "0.21.2"
 sqlparser = "0.64.0"
+# Exact: the reader relies on what it says of each token (issue #35).
+syntaqlite = { version = "=0.14.0", default-features = false, features = ["sqlite"] }
 tempfile = "3"
 
 [features]
@@ -26,5 +28,6 @@ schema = ["dep:schemars"]
 
 [dev-dependencies]
 proptest = "1"
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"
 serde_norway = "0.9.42"

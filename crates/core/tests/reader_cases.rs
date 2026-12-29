@@ -360,7 +360,7 @@ fn storage_goes_after_the_table_where_the_version_is_not_known() {
     let s = assemble(vec![("a.sql".into(), parse_file("CREATE TABLE t (a text STORAGE EXTERNAL, b text STORAGE DEFAULT) WITH (fillfactor = 50);").unwrap().0)]).0;
     let script = open_schema_core::ddl::full_script(&s).unwrap().join("\n");
     assert!(script.contains("ALTER TABLE public.t ALTER COLUMN a SET STORAGE EXTERNAL;") && script.matches("STORAGE").count() == 1, "{script}");
-    let plan = |v: Option<&str>| s.dialect.language().unwrap().migrate(&Schema::default(), &s, &Default::default(), &Default::default(), v, &|r| r.to_string()).steps;
+    let plan = |v: Option<&str>| s.dialect.script_language().unwrap().migrate(&Schema::default(), &s, &Default::default(), &Default::default(), v, &|r| r.to_string()).steps;
     let created = |v: Option<&str>| plan(v).into_iter().find(|s| s.sql.starts_with("CREATE TABLE")).unwrap().sql;
     assert!(created(Some("18.1")).contains("STORAGE EXTERNAL") && !created(Some("15.4")).contains("STORAGE") && !created(None).contains("STORAGE"));
 }

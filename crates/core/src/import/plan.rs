@@ -85,7 +85,7 @@ fn free(taken: &mut BTreeSet<QName>, schema: &str, base: &str) -> String {
 /// `sql`: the accepted statements, in the dialect of the Project. `resolutions` is keyed by `schema.table`; a conflict
 /// without an entry is renamed.
 pub fn plan(existing: &Schema, sql: &str, resolutions: &BTreeMap<String, Resolution>, placement: Option<&Placement>) -> Result<Plan, String> {
-    let lang = existing.dialect.language()?;
+    let lang = existing.dialect.script_language()?;
     let (stmts, _) = lang.parse(sql)?;
     let (imported, issues) = lang.assemble(vec![("import.sql".into(), stmts)]);
     if let Some(i) = issues.iter().find(|i| i.severity == crate::model::Severity::Error) {

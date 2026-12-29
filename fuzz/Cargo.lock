@@ -343,6 +343,7 @@ dependencies = [
  "serde_json",
  "serde_norway",
  "sqlparser",
+ "syntaqlite",
  "tempfile",
 ]
 
@@ -702,6 +703,31 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "syntaqlite"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23dfdfdcfe7d4838d0446a240a7259ecf19bfae3217759f1ea761b0bc0e8adc1"
+dependencies = [
+ "syntaqlite-common",
+ "syntaqlite-syntax",
+]
+
+[[package]]
+name = "syntaqlite-common"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a8583332abae9e139876c47207ccefda23074ddec471ed12a39105e11151bbe9"
+
+[[package]]
+name = "syntaqlite-syntax"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddcdb04ee831cdb873ba474822defff7dea8993aeab2bc3a8eed055c2c3a89f2"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

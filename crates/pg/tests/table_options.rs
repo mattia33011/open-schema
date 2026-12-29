@@ -30,7 +30,7 @@ fn read_again(pg: &Pg, name: &str) -> ReadSchema {
 
 /// The plan from one schema to the other, run on the database that has the first.
 fn run(pg: &Pg, name: &str, from: &Schema, to: &Schema) {
-    let plan = from.dialect.language().unwrap().migrate(from, to, &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
+    let plan = from.dialect.script_language().unwrap().migrate(from, to, &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
     assert_eq!(plan.excluded, []);
     pg.psql(name, &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
     assert_eq!(changes(pg, to, &read_again(pg, name).schema), []);
@@ -657,7 +657,7 @@ fn objects_that_need_each_other_come_and_go() {
         let (one, two) = (format!("one{i}"), format!("two{i}"));
         let a = read(&pg, &one, &format!("{from} {make}")).schema;
         let project = sch(&to);
-        let steps = project.dialect.language().unwrap().migrate(&a, &project, &Default::default(), &Default::default(), Some("18.1"), &|r| r.to_string()).steps;
+        let steps = project.dialect.script_language().unwrap().migrate(&a, &project, &Default::default(), &Default::default(), Some("18.1"), &|r| r.to_string()).steps;
         pg.psql(&one, &steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_else(|e| panic!("{to}: {e}"));
         // The full script makes the same.
         let script = open_schema_core::ddl::full_script(&project).unwrap().join("\n");
@@ -720,7 +720,7 @@ fn what_is_not_valid_stays_so() {
     };
     let alter = |to: Schema| {
         let from = without_domain(read_again(&pg, "one").schema);
-        let plan = from.dialect.language().unwrap().migrate(&from, &without_domain(to), &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
+        let plan = from.dialect.script_language().unwrap().migrate(&from, &without_domain(to), &Default::default(), &Default::default(), Some("18"), &|r| r.to_string());
         pg.psql("one", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
     };
     alter(valid.clone());
@@ -880,7 +880,7 @@ fn rare_statements_are_read_and_run_again() {
         let db = read(&pg, "four", stored).schema;
         assert_eq!(pg.value("four", storage), "e p e x p m", "{major}");
         read(&pg, "five", &open_schema_core::ddl::full_script(&db).unwrap().join("\n"));
-        let plan = db.dialect.language().unwrap().migrate(&Schema::default(), &db, &Default::default(), &Default::default(), Some(&format!("{major}.1")), &|r| r.to_string());
+        let plan = db.dialect.script_language().unwrap().migrate(&Schema::default(), &db, &Default::default(), &Default::default(), Some(&format!("{major}.1")), &|r| r.to_string());
         pg.psql("postgres", "CREATE DATABASE six").unwrap();
         pg.psql("six", &plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n")).unwrap();
         assert_eq!((pg.value("five", storage), pg.value("six", storage)), ("e p e x p m".into(), "e p e x p m".into()), "{major}");

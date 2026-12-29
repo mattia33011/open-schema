@@ -257,6 +257,6 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
     }
 }
 
-fn err(file: &str, line: u32, code: &str, message: String) -> Issue {
+pub(super) fn err(file: &str, line: u32, code: &str, message: String) -> Issue {
     Issue { severity: Severity::Error, code: code.into(), message, file: Some(file.into()), line: Some(line), object: None, fix: None }
 }

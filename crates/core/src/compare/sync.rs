@@ -4,7 +4,7 @@ use super::{group_kind, rename_column_in, rename_table_in, rename_table_only, Ba
 use crate::model::*;
 use crate::ops::ModelOp;
 use crate::sql::write::terminate;
-use crate::sql::Language;
+use crate::sql::ScriptLanguage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -204,7 +204,7 @@ fn keep_part(to: &mut PartValue, from: PartValue, comments: bool) {
 }
 
 /// Whether the statement gives an owner to a sequence of the Project that states none: it stays unmanaged.
-fn unmanaged_role(lang: &dyn Language, project: &Schema, o: &Opaque) -> bool {
+fn unmanaged_role(lang: &dyn ScriptLanguage, project: &Schema, o: &Opaque) -> bool {
     let mut mine = project.opaque.iter().filter(|x| x.kind == "sequence" && x.kind == o.kind && x.name == o.name).peekable();
     mine.peek().is_some() && lang.read_role(o).is_some() && !mine.any(|x| lang.read_role(x).is_some())
 }
@@ -213,7 +213,7 @@ fn unmanaged_role(lang: &dyn Language, project: &Schema, o: &Opaque) -> bool {
 /// `Session::apply`. `project` is the Project as loaded (annotations kept); `db` the prepared
 /// database side the comparison used.
 pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice) -> Result<Vec<ModelOp>, String> {
-    let lang = db.dialect.language()?;
+    let lang = db.dialect.script_language()?;
     let comments = db.dialect.capabilities()?.comments;
     let db = &with_declared(db, cmp);
     let mut ops = vec![];
@@ -320,7 +320,7 @@ pub fn follow_created_again(b: &mut Baseline, project: &Schema, db_after: &Schem
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
     set_part(into, k, get_part(from, k));
     // The owner of a sequence is stated apart, without a name.
-    if let (Some("sequence"), Ok(lang)) = (object_kind(k), from.dialect.language()) {
+    if let (Some("sequence"), Ok(lang)) = (object_kind(k), from.dialect.script_language()) {
         let its = |o: &Opaque| lang.read_sequence_owner(o).is_some_and(|(q, _)| q == k.name);
         into.opaque.retain(|o| !its(o));
         into.opaque.extend(from.opaque.iter().filter(|o| its(o)).cloned());

@@ -259,11 +259,11 @@ fn check_tree(v: &serde_json::Value, in_table: bool) -> Result<(), String> {
     }
 }
 
-fn issue(severity: Severity, code: &str, message: String, line: u32) -> Issue {
+pub(super) fn issue(severity: Severity, code: &str, message: String, line: u32) -> Issue {
     Issue { severity, code: code.into(), message, file: None, line: Some(line), object: None, fix: None }
 }
 
-fn line_of(text: &str, pos: usize) -> u32 {
+pub(super) fn line_of(text: &str, pos: usize) -> u32 {
     text[..pos.min(text.len())].matches('\n').count() as u32 + 1
 }
 
