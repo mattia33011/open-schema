@@ -1073,6 +1073,10 @@ fn the_role_that_owns_a_sequence_is_read_and_applied() {
             assert!(left(&pg, name, &new).is_empty(), "{name}");
         }
         assert_eq!((role("new"), role("new_apart"), role("moved")), ("keeper".into(), "keeper".into(), "other".into()));
+        // The Project names the sequence that a `serial` made: it stays the same one.
+        let spelled = "CREATE SEQUENCE public.t_id_seq AS integer; ALTER SEQUENCE public.t_id_seq OWNER TO keeper; CREATE TABLE public.t (id int DEFAULT nextval('public.t_id_seq') NOT NULL); ALTER TABLE public.t OWNER TO keeper; ALTER SEQUENCE public.t_id_seq OWNED BY public.t.id;";
+        assert!(apply_twice_with_data(&pg, "spelled", "CREATE TABLE public.t (id serial); ALTER TABLE public.t OWNER TO keeper;", "INSERT INTO public.t DEFAULT VALUES;", "", spelled).is_empty());
+        assert_eq!((pg.value("spelled", "SELECT nextval('public.t_id_seq')"), left(&pg, "spelled", spelled)), ("2".into(), vec![]));
         // The whole script, also of what is read from a database.
         for (db, schema) in [("script_inside", sch(&inside("keeper"))), ("script_apart", sch(&apart)), ("script_read", read(&pg, "new"))] {
             pg.psql("postgres", &format!("CREATE DATABASE {db}")).unwrap();
