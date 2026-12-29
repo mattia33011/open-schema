@@ -6,7 +6,7 @@ use super::language::{Domains, Sequence};
 use super::plan::{created, signature_type, text_of};
 use crate::model::*;
 use crate::sql::pg::{literal, quote_ident, quote_qname};
-use pg_query::protobuf::{a_const::Val, DefElem, DefElemAction, TypeName, ViewCheckOption, ViewStmt};
+use pg_query::protobuf::{a_const::Val, AlterTableType, DefElem, DefElemAction, ObjectType, TypeName, ViewCheckOption, ViewStmt};
 use pg_query::{Node, NodeEnum};
 
 /// The expression of a `SELECT` with that only.
@@ -302,6 +302,18 @@ fn attach(a: &mut pg_query::protobuf::AlterTableStmt) {
     }
 }
 
+/// `ALTER VIEW … OWNER TO` says the same as `ALTER TABLE`, which `pg_dump` writes, and `public` is implied.
+fn change_owner(a: &mut pg_query::protobuf::AlterTableStmt) {
+    let [Node { node: Some(NodeEnum::AlterTableCmd(c)) }] = a.cmds.as_slice() else { return };
+    if c.subtype != AlterTableType::AtChangeOwner as i32 {
+        return;
+    }
+    a.objtype = ObjectType::ObjectTable as i32;
+    for r in a.relation.iter_mut().filter(|r| r.schemaname.is_empty()) {
+        r.schemaname = "public".into();
+    }
+}
+
 /// Opaque statements compare by their deparsed form, so formatting does not count; nor do the
 /// qualifiers PostgreSQL adds to the columns of a view.
 pub(crate) fn normalize_stmt(sql: &str) -> String {
@@ -328,7 +340,10 @@ pub(crate) fn normalize_with(sql: &str, domains: &Domains) -> String {
                         }
                     }
                 }
-                Some(NodeEnum::AlterTableStmt(a)) => attach(a),
+                Some(NodeEnum::AlterTableStmt(a)) => {
+                    attach(a);
+                    change_owner(a);
+                }
                 _ => {}
             }
         }
