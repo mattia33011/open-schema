@@ -1751,3 +1751,85 @@ fn a_function_created_again_gets_back_its_owner_and_privileges() {
     // Nothing is given to a function that stays, and it is never a difference.
     assert_eq!(migrate(&from, &from, &Renames::default(), &PlanOptions::default(), &|r| r.to_string()).0, []);
 }
+
+/// The whole plan from a database to a Project: policies and row level security are parts of the table there.
+fn whole(db: &str, project: &str, d: &Datasource) -> Plan {
+    let mut p = plan_all(project, db, None, &opts(d));
+    p.steps.retain(|s| !s.sql.starts_with("SET "));
+    p
+}
+
+fn whole_sql(db: &str, project: &str) -> Vec<String> {
+    steps_sql(&whole(db, project, &ds("")).steps)
+}
+
+#[test]
+fn row_level_security_goes_on_and_off_word_by_word() {
+    let t = "CREATE TABLE s.t (a int);\n";
+    let on = format!("{t}ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;\nALTER TABLE s.t FORCE ROW LEVEL SECURITY;");
+    let enabled = format!("{t}ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;");
+    assert_eq!(whole_sql(&enabled, &on), ["ALTER TABLE s.t FORCE ROW LEVEL SECURITY;"]);
+    let steps = whole(&on, t, &ds("")).steps;
+    let off: Vec<_> = steps.iter().filter(|s| s.item.is_some()).map(|s| (s.sql.as_str(), s.destructive, s.note.is_some())).collect();
+    assert_eq!(off, [("ALTER TABLE s.t DISABLE ROW LEVEL SECURITY;", true, true), ("ALTER TABLE s.t NO FORCE ROW LEVEL SECURITY;", true, true)]);
+}
+
+#[test]
+fn a_policy_is_compared_by_what_it_says() {
+    let t = "CREATE TABLE s.t (a int);\n";
+    let same = |a: &str, b: &str| whole_sql(&format!("{t}{a};"), &format!("{t}{b};")).is_empty();
+    // What PostgreSQL gives when nothing is said, the name of the table before its columns, the order of the roles.
+    assert!(same("CREATE POLICY p ON s.t USING (a > 1)", "CREATE POLICY p ON s.t AS PERMISSIVE FOR ALL TO public USING (t.a > 1)"));
+    assert!(same("CREATE POLICY p ON s.t USING (s.t.a > 1)", "CREATE POLICY p ON s.t USING (a > 1)"));
+    assert!(same("CREATE POLICY p ON s.t TO x, y USING (true)", "CREATE POLICY p ON s.t TO y, x USING (true)"));
+    for other in ["AS RESTRICTIVE USING (a > 1)", "FOR SELECT USING (a > 1)", "TO CURRENT_ROLE USING (a > 1)", "TO CURRENT_USER USING (a > 1)", "TO SESSION_USER USING (a > 1)", "USING (a > 1) WITH CHECK (a > 2)", "USING (a > (SELECT 1))"] {
+        let new = format!("CREATE POLICY p ON s.t {other}");
+        assert_eq!(whole_sql(&format!("{t}CREATE POLICY p ON s.t USING (a > 1);"), &format!("{t}{new};")), ["DROP POLICY p ON s.t;".to_string(), format!("{new};")], "{other}");
+    }
+    // The one that goes is marked: who sees the rows changes.
+    let steps = whole(&format!("{t}CREATE POLICY p ON s.t USING (a > 1);"), t, &ds("")).steps;
+    let gone = steps.iter().find(|s| s.sql == "DROP POLICY p ON s.t;").unwrap();
+    assert!(gone.destructive && gone.note.is_some());
+}
+
+#[test]
+fn a_policy_is_created_with_the_roles_of_the_database() {
+    let t = "CREATE TABLE s.t (a int);\n";
+    let to = |sql: &str| whole(t, &format!("{t}{sql};"), &ds("  role_map: {app: app_dev}\n")).steps;
+    assert_eq!(steps_sql(&to("CREATE POLICY p ON s.t TO app USING (a > 1)")), ["CREATE POLICY p ON s.t TO app_dev USING (a > 1);"]);
+    // Without a role to change, the words of the Project.
+    assert_eq!(steps_sql(&to("CREATE POLICY p ON s.t   TO other USING (a > 1)")), ["CREATE POLICY p ON s.t   TO other USING (a > 1);"]);
+}
+
+#[test]
+fn a_policy_leaves_before_what_it_uses() {
+    let at = |steps: &[String], sql: &str| steps.iter().position(|s| s.starts_with(sql)).unwrap_or_else(|| panic!("{sql}: {steps:?}"));
+    let t = "CREATE TABLE s.t (a int);\n";
+    for (used, by, drop) in [
+        ("CREATE FUNCTION s.f(int) RETURNS boolean LANGUAGE sql AS 'SELECT true';", "s.f(a)", "DROP FUNCTION"),
+        ("CREATE TABLE s.u (b int);", "a IN (SELECT b FROM s.u)", "DROP TABLE"),
+        ("CREATE VIEW s.v AS SELECT 1 AS b;", "a IN (SELECT b FROM s.v)", "DROP VIEW"),
+        ("CREATE TYPE s.e AS ENUM ('x');", "'x'::s.e = 'x'::s.e", "DROP TYPE"),
+    ] {
+        let steps = whole_sql(&format!("{used}\n{t}CREATE POLICY p ON s.t USING ({by});"), t);
+        assert!(at(&steps, "DROP POLICY p ON s.t") < at(&steps, drop), "{steps:?}");
+    }
+    // It goes with its table, without a statement of its own.
+    let steps = whole_sql(&format!("{t}CREATE POLICY p ON s.t USING (a > 1);"), "");
+    assert_eq!(steps, ["DROP TABLE s.t;"]);
+    // Two tables that go, one named by the policy of the other: first the policy.
+    let steps = whole_sql(&format!("CREATE TABLE s.a (b int);\n{t}CREATE POLICY p ON s.t USING (a IN (SELECT b FROM s.a));"), "");
+    assert_eq!(at(&steps, "DROP POLICY p ON s.t"), 0, "{steps:?}");
+}
+
+#[test]
+fn a_function_that_a_policy_calls_stays() {
+    let t = "CREATE TABLE s.t (a int);\n";
+    let f = "CREATE FUNCTION s.f(int) RETURNS boolean LANGUAGE sql AS 'SELECT true';\n";
+    let p = "CREATE POLICY p ON s.t USING (s.f(a));";
+    let made = whole(&format!("{f}{t}{p}"), &format!("{t}{p}"), &ds(""));
+    let left = &made.excluded;
+    assert_eq!(steps_sql(&made.steps), Vec::<String>::new());
+    assert_eq!(left.len(), 1);
+    assert!(left[0].0.starts_with("function:s.f") && left[0].1.contains("policy p"), "{left:?}");
+}
