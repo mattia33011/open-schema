@@ -401,6 +401,16 @@ what: string,
  */
 message: string, };
 
+export type Rebuild = { 
+/**
+ * The item its steps have.
+ */
+item: string, table: string, 
+/**
+ * The chosen items it carries out: they have no step of their own.
+ */
+items: Array<string>, };
+
 export type Step = { 
 /**
  * One statement, ending with `;`.
@@ -424,7 +434,7 @@ export type Plan = { steps: Array<Step>,
 /**
  * Chosen items left out, with the reason.
  */
-excluded: Array<[string, string]>, verifications: Array<Verification>, 
+excluded: Array<[string, string]>, verifications: Array<Verification>, rebuilds: Array<Rebuild>, 
 /**
  * The database is copied first: without the copy nothing runs.
  */

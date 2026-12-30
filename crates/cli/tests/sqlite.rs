@@ -117,12 +117,13 @@ fn a_protected_file_is_changed_only_with_its_name() {
     std::fs::write(s.root().join("open-schema.yaml"), "name: library\ndialect: sqlite\nenvironments:\n- { name: dev, protected: true }\n").unwrap();
     let file = s.paths().into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("CREATE TABLE author")).unwrap();
     let text = std::fs::read_to_string(&file).unwrap();
-    // One change in place, and one that needs the table to be built again.
+    // One change SQLite makes in place, and one that needs the table to be made again.
     std::fs::write(&file, text.replace("  born int", "  -- @comment Not in the script.\n  email TEXT,\n  born TEXT")).unwrap();
 
     let (code, out, err) = s.run(&["plan", "--env", "dev"]);
-    assert!(code == 0 && out.contains("ALTER TABLE author ADD COLUMN email TEXT;") && !out.contains("@comment"), "{out}{err}");
-    assert!(out.contains("left out column:main.author.born: SQLite has to rebuild the table"), "{out}");
+    // Both are in the new table.
+    assert!(code == 0 && out.contains("  email TEXT,") && !out.contains("ADD COLUMN") && !out.contains("@comment"), "{out}{err}");
+    assert!(out.contains("-- VERIFICATION: Same number of rows in author. It must give 0, otherwise ROLLBACK"), "{out}");
     let (code, _, err) = s.run(&["apply", "--env", "dev", "--confirm", "other.db"]);
     assert!(code == 2 && !err.is_empty(), "{err}");
     let (code, out, err) = s.run(&["apply", "--env", "dev", "--confirm", "library.db"]);
@@ -130,7 +131,10 @@ fn a_protected_file_is_changed_only_with_its_name() {
     let ada = s.db.query_row("SELECT name, email FROM author", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
     assert_eq!(ada, ("Ada".into(), None));
     let (_, out, _) = s.run(&["diff", "--env", "dev"]);
-    assert!(out.contains("1 difference") && out.contains("column:main.author.born"), "{out}");
+    assert!(out.contains("0 differences"), "{out}");
+    // The baseline has the two columns: nothing looks changed in the database.
+    let (_, out, _) = s.run(&["sync", "--env", "dev"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap().matches("email").count(), 1, "{out}");
 }
 
 #[test]

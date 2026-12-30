@@ -235,7 +235,7 @@ pub async fn run_apply(conn: &Conn, project: &Project, c: &Compared, p: &Plan, o
         return Err(open_schema_core::lang::pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into());
     }
     let mut out = apply::execute(&mut *writer, &c.target.ds, c.target.protected, confirm, p, o).await?;
-    let ids = apply::applied_items(&out);
+    let ids = apply::applied_items(&out, p);
     // The database has changed: from here on a failure is a warning, never the loss of the outcome.
     if !ids.is_empty()
         && let Err(e) = baseline_after_apply(&mut *writer, project, c, p, &ids).await

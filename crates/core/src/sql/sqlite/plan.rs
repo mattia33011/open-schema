@@ -1,9 +1,10 @@
-//! The statements that bring a SQLite database to a schema, for what SQLite changes in place. What it can only do
-//! with a new table and a copy of the rows is left out, with the reason.
+//! The statements that bring a SQLite database to a schema: in place where SQLite can, otherwise with one rebuild
+//! of the table that has all its changes.
 
 use super::compare::uses_name;
 use super::names::quote;
 use super::read::made_name;
+use super::rebuild;
 use super::tokens::is_one_value;
 use super::write::{column_line, constraint_line, foreign_key_line, write_opaque, write_table};
 use super::Sqlite;
@@ -11,7 +12,7 @@ use crate::compare::sync::{get_part, set_part};
 use crate::compare::{parts, rename_column_in, rename_table_in, ItemKey, Part};
 use crate::lang::pick;
 use crate::model::*;
-use crate::plan::{Impact, Phase, Plan, Renames, Step};
+use crate::plan::{Impact, Phase, Plan, Rebuild, Renames, Step};
 use crate::sql::language::Domains;
 use crate::sql::{CompareLanguage, Language};
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,9 +25,14 @@ fn since(version: Option<&str>, first: (u32, u32)) -> bool {
     (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= first
 }
 
-fn rebuild() -> String {
-    pick("SQLite deve ricostruire la tabella per questa modifica: questa versione non lo fa ancora", "SQLite has to rebuild the table for this change: this version does not do it yet").into()
+/// Why `ALTER TABLE` cannot make a change.
+#[derive(PartialEq)]
+enum Obstacle {
+    /// A new table can.
+    Rebuild,
+    LeftOut(String),
 }
+use Obstacle::{LeftOut, Rebuild as Again};
 
 fn as_text() -> String {
     pick("Una tabella tenuta come testo, come quelle virtuali, si può solo creare o eliminare", "A table kept as text, such as a virtual one, can only be created or dropped").into()
@@ -45,36 +51,37 @@ fn no_default(c: &Column) -> bool {
     c.default.as_deref().is_none_or(|d| d.eq_ignore_ascii_case("NULL"))
 }
 
+fn still_used(by: impl std::fmt::Display) -> String {
+    crate::tr!("{by} la usa ancora", "{by} still uses it")
+}
+
 /// The foreign key written with a new column of its own: SQLite adds none to a column that is there.
 fn own_key<'a>(t: &'a Table, column: &str) -> Option<&'a ForeignKey> {
     t.foreign_keys.iter().find(|f| f.columns == [column])
 }
 
-/// Why a part of a table cannot become what it is in `to`. `left_out`: the new columns that are not added.
-fn problem(part: &Part, now: &Table, to: &Table, newer: bool, left_out: &[String]) -> Option<String> {
-    let needs = |uses: &dyn Fn(&str) -> bool| left_out.iter().find(|c| uses(c)).map(|c| depends_on(c));
+/// Why a part of a table cannot become in place what it is in `to`. `left_out`: the new columns that are not added.
+fn problem(part: &Part, now: &Table, to: &Table, newer: bool, left_out: &[String]) -> Option<Obstacle> {
+    let needs = |uses: &dyn Fn(&str) -> bool| left_out.iter().find(|c| uses(c)).map(|c| LeftOut(depends_on(c)));
     let was = |name: &str| now.columns.iter().find(|c| c.name == name);
     match part {
         Part::Column { name } => match (was(name), to.columns.iter().find(|c| &c.name == name)) {
             (None, Some(c)) => {
                 let made = c.generated.as_ref();
-                if made.is_some_and(|g| g.stored) || c.default.as_deref().is_some_and(|d| !is_constant(d)) {
-                    return Some(rebuild());
-                }
-                needs(&|x| made.is_some_and(|g| Sqlite.expr_uses_column(&g.expr, x)))
+                let hard = made.is_some_and(|g| g.stored) || c.default.as_deref().is_some_and(|d| !is_constant(d));
+                needs(&|x| made.is_some_and(|g| Sqlite.expr_uses_column(&g.expr, x))).or(hard.then_some(Again))
             }
             (Some(_), None) => {
-                let used = to.constraints.iter().any(|c| match &c.kind {
-                    ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => columns.contains(name),
-                    ConstraintKind::Check { expr } => Sqlite.expr_uses_column(expr, name),
-                });
-                let generated = to.columns.iter().filter_map(|c| c.generated.as_ref()).any(|g| Sqlite.expr_uses_column(&g.expr, name));
-                (used || generated || to.foreign_keys.iter().any(|f| f.columns.contains(name))).then(rebuild)
+                let constraint = to.constraints.iter().find(|c| constraint_uses(c, name)).map(|c| &c.name);
+                let generated = to.columns.iter().find(|c| c.generated.as_ref().is_some_and(|g| Sqlite.expr_uses_column(&g.expr, name))).map(|c| &c.name);
+                let key = to.foreign_keys.iter().find(|f| f.columns.contains(name)).map(|f| &f.name);
+                let index = to.indexes.iter().find(|i| Sqlite.index_uses_column(&i.definition, name)).map(|i| &i.name);
+                constraint.or(generated).or(key).or(index).map(|by| LeftOut(still_used(by)))
             }
             (Some(a), Some(b)) => {
                 let same = Column { not_null: a.not_null, native_options: a.native_options.clone(), ..b.clone() };
                 let one = |c: &Column| parts(&Sqlite, &Schema::default(), &Domains::new(), &Table { columns: vec![c.clone()], ..Table::new(now.name.clone()) }, false).remove(part).map(|t| t.norm);
-                (!newer || a.not_null == b.not_null || one(a) != one(&same)).then(rebuild)
+                (!newer || a.not_null == b.not_null || one(a) != one(&same)).then_some(Again)
             }
             _ => None,
         },
@@ -82,26 +89,38 @@ fn problem(part: &Part, now: &Table, to: &Table, newer: bool, left_out: &[String
             let find = |t: &Table| t.constraints.iter().find(|c| &c.name == name).cloned();
             let (a, b) = (find(now), find(to));
             let checks = [&a, &b].into_iter().flatten().all(|c| matches!(c.kind, ConstraintKind::Check { .. }));
-            if !newer || !checks || (a.is_some() && Sqlite.may_be_unnamed(name)) {
-                return Some(rebuild());
-            }
-            needs(&|x| matches!(&b, Some(Constraint { kind: ConstraintKind::Check { expr }, .. }) if Sqlite.expr_uses_column(expr, x)))
+            let hard = !newer || !checks || (a.is_some() && Sqlite.may_be_unnamed(name));
+            needs(&|x| b.as_ref().is_some_and(|c| constraint_uses(c, x))).or(hard.then_some(Again))
         }
         Part::ForeignKey { name } => {
             let had = now.foreign_keys.iter().any(|f| &f.name == name);
             let Some(f) = to.foreign_keys.iter().find(|f| &f.name == name) else {
-                return (!newer || Sqlite.may_be_unnamed(name)).then(rebuild);
+                return (!newer || Sqlite.may_be_unnamed(name)).then_some(Again);
             };
             let column = to.columns.iter().find(|c| f.columns == [c.name.as_str()] && was(&c.name).is_none());
             let alone = column.is_some_and(|c| no_default(c) && own_key(to, &c.name) == Some(f));
-            (had || !alone).then(rebuild)
+            needs(&|x| f.columns.iter().any(|c| c == x)).or((had || !alone).then_some(Again))
         }
         Part::Index { name } => {
             let index = to.indexes.iter().find(|i| &i.name == name);
             needs(&|x| index.is_some_and(|i| Sqlite.index_uses_column(&i.definition, x)))
         }
-        _ => Some(rebuild()),
+        _ => Some(Again),
     }
+}
+
+fn constraint_uses(c: &Constraint, column: &str) -> bool {
+    match &c.kind {
+        ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } => columns.iter().any(|c| c == column),
+        ConstraintKind::Check { expr } => Sqlite.expr_uses_column(expr, column),
+    }
+}
+
+/// The parts of a table that change.
+fn changed_parts(now: &Schema, was: &Table, to: &Schema, t: &Table) -> Vec<Part> {
+    let (before, after) = (parts(&Sqlite, now, &Domains::new(), was, false), parts(&Sqlite, to, &Domains::new(), t, false));
+    let all: BTreeSet<&Part> = before.keys().chain(after.keys()).collect();
+    all.into_iter().filter(|p| before.get(p).map(|t| &t.norm) != after.get(p).map(|t| &t.norm)).cloned().collect()
 }
 
 /// The objects kept as text by kind and name; an index of a table kept as text goes with it.
@@ -143,7 +162,7 @@ fn renamed(from: &Schema, renames: &Renames) -> Schema {
     now
 }
 
-/// Takes out of `to` what cannot be done in place, and says why.
+/// Takes out of `to` what cannot be done, not even with a new table, and says why.
 pub fn leave_out(from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(String, String)> {
     let (now, newer) = (&renamed(from, renames), since(version, CONSTRAINTS));
     let mut excluded = vec![];
@@ -155,18 +174,19 @@ pub fn leave_out(from: &Schema, to: &mut Schema, project: &Schema, renames: &Ren
     };
     let mut missing: Vec<(QName, Vec<String>)> = vec![];
     for (q, was) in &now.tables {
-        let before = parts(&Sqlite, now, &Domains::new(), was, false);
         // Some were left out before: a rename that is only guessed, or a column that was not chosen.
         let has = |t: Option<&Table>, c: &str| t.is_some_and(|t| t.columns.iter().any(|x| x.name == c));
         let ours = project.tables.get(q).into_iter().flat_map(|t| &t.columns);
         let mut left_out: Vec<String> = ours.filter(|c| !has(to.tables.get(q), &c.name) && !has(Some(was), &c.name)).map(|c| c.name.clone()).collect();
         // What is left out may be needed by something already looked at.
         while let Some(t) = to.tables.get(q) {
-            let after = parts(&Sqlite, to, &Domains::new(), t, false);
-            let changed = before.keys().chain(after.keys()).filter(|p| before.get(p).map(|t| &t.norm) != after.get(p).map(|t| &t.norm));
-            let Some((part, why)) = changed.filter_map(|p| Some((p.clone(), problem(p, was, t, newer, &left_out)?))).next() else { break };
+            let why = |p: Part| match problem(&p, was, t, newer, &left_out) {
+                Some(LeftOut(why)) => Some((p, why)),
+                _ => None,
+            };
+            let Some((part, why)) = changed_parts(now, was, to, t).into_iter().find_map(why) else { break };
             if let Part::Column { name } = &part
-                && !before.contains_key(&part)
+                && !was.columns.iter().any(|c| &c.name == name)
             {
                 left_out.push(name.clone());
             }
@@ -174,6 +194,15 @@ pub fn leave_out(from: &Schema, to: &mut Schema, project: &Schema, renames: &Ren
         }
         if !left_out.is_empty() {
             missing.push((q.clone(), left_out));
+        }
+    }
+    // A column that another table refers to.
+    let keys: Vec<(QName, ForeignKey)> = to.tables.values().flat_map(|t| t.foreign_keys.iter().map(|f| (t.name.clone(), f.clone()))).collect();
+    for (by, f) in keys {
+        let Some(was) = now.tables.get(&f.ref_table).filter(|_| by != f.ref_table) else { continue };
+        let gone = |t: &Table, c: &String| !t.columns.iter().any(|x| &x.name == c) && was.columns.iter().any(|x| &x.name == c);
+        while let Some(c) = to.tables.get(&f.ref_table).and_then(|t| f.ref_columns.iter().find(|c| gone(t, c))) {
+            keep(to, ItemKey::new(f.ref_table.clone(), Part::Column { name: c.clone() }), still_used(format!("{} ({by})", f.name)));
         }
     }
     let gone: Vec<QName> = now.tables.keys().filter(|q| !to.tables.contains_key(q)).cloned().collect();
@@ -203,7 +232,7 @@ pub fn leave_out(from: &Schema, to: &mut Schema, project: &Schema, renames: &Ren
     for ((_, by), v) in objects(&stay).into_iter().filter(|(k, v)| had.contains_key(k) && texts(Some(v)) == texts(had.get(k)) && texts(Some(v)) != texts(ours.get(k))) {
         let reads = |t: &QName| v.iter().any(|o| Sqlite.facts(&o.sql).relations.iter().chain([by]).any(|r| Sqlite.same_name(r, t)));
         for t in now.tables.values().filter(|t| reads(&t.name)) {
-            let why = || crate::tr!("{by} la usa ancora", "{by} still uses it");
+            let why = || still_used(by);
             let Some(new) = stay.tables.get(&t.name) else {
                 keep(to, ItemKey::new(t.name.clone(), Part::Table), why());
                 continue;
@@ -228,8 +257,13 @@ fn children_first(tables: Vec<&Table>) -> Vec<&Table> {
 }
 
 /// `to` has nothing that cannot be done in place: see [`leave_out`].
-pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
+pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Plan {
     let now = renamed(from, renames);
+    let newer = since(version, CONSTRAINTS);
+    let both = || now.tables.values().filter_map(|t| Some((t, to.tables.get(&t.name)?)));
+    let changes_of: Vec<(&Table, &Table, Vec<Part>)> = both().map(|(was, t)| (was, t, changed_parts(&now, was, to, t))).collect();
+    let rebuilt: BTreeSet<QName> = changes_of.iter().filter(|(was, t, parts)| parts.iter().any(|p| problem(p, was, t, newer, &[]) == Some(Again))).map(|(_, t, _)| t.name.clone()).collect();
+    let in_place = || both().filter(|(_, t)| !rebuilt.contains(&t.name));
     // The names of today, for what is counted before anything runs.
     let old_table = |q: &QName| quote(&renames.tables.iter().find(|(_, new)| new == q).map_or(q, |(old, _)| old).name);
     let old_column = |q: &QName, c: &str| quote(renames.columns.iter().find(|(t, _, new)| t == q && new == c).map_or(c, |(_, old, _)| old));
@@ -237,7 +271,8 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
     let mut steps = vec![];
     let (had, wanted) = (objects(&now), objects(to));
     // Triggers go before what they are on, and come back after everything they name.
-    let remade: BTreeSet<&QName> = had.iter().filter(|((k, q), v)| *k == "view" && texts(Some(v)) != texts(wanted.get(&(*k, *q)))).map(|((_, q), _)| *q).collect();
+    let views = had.iter().filter(|((k, q), v)| *k == "view" && texts(Some(v)) != texts(wanted.get(&(*k, *q)))).map(|((_, q), _)| *q);
+    let remade: BTreeSet<&QName> = views.chain(&rebuilt).collect();
     let changes = |a: &BTreeMap<(&str, &QName), Vec<&Opaque>>, b: &BTreeMap<(&str, &QName), Vec<&Opaque>>, kind: &str| -> Vec<(Opaque, ItemKey)> {
         let of = a.iter().filter(|((k, _), _)| *k == kind).flat_map(|((k, q), v)| v.iter().map(move |o| (*k, *q, *o)));
         of.filter(|(k, q, o)| (kind == "trigger" && remade.contains(q)) || !texts(b.get(&(*k, *q))).contains(&Sqlite.comparable_statement(&o.sql))).map(|(k, q, o)| (o.clone(), object_key(k, q))).collect()
@@ -258,7 +293,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
     }
     let same_index = |t: &Table, i: &Index| t.indexes.iter().any(|x| x.name == i.name && Sqlite.comparable_statement(&x.definition) == Sqlite.comparable_statement(&i.definition));
     let index_key = |t: &Table, i: &Index| ItemKey::new(t.name.clone(), Part::Index { name: i.name.clone() });
-    for (t, new) in now.tables.values().filter_map(|t| Some((t, to.tables.get(&t.name)?))) {
+    for (t, new) in in_place() {
         for i in t.indexes.iter().filter(|i| !same_index(new, i)) {
             steps.push(step(format!("DROP INDEX {};", quote(&i.name)), &index_key(t, i)));
         }
@@ -284,7 +319,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
         steps.push(step(format!("ALTER TABLE {} RENAME COLUMN {} TO {};", quote(&t.name), quote(a), quote(b)), &key));
     }
 
-    for (was, t) in now.tables.values().filter_map(|t| Some((t, to.tables.get(&t.name)?))) {
+    for (was, t) in in_place() {
         let alter = |sql: String, part: Part| step(format!("ALTER TABLE {} {sql};", quote(&t.name.name)), &ItemKey::new(t.name.clone(), part));
         let text = |c: &Constraint| parts(&Sqlite, to, &Domains::new(), &Table { constraints: vec![c.clone()], ..Table::new(t.name.clone()) }, false).into_values().map(|t| t.norm).collect::<String>();
         let has = |t: &Table, c: &Constraint| t.constraints.iter().any(|x| x.name == c.name && text(x) == text(c));
@@ -329,13 +364,33 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
         }
     }
 
+    let mut rebuilds = vec![];
+    if !rebuilt.is_empty() {
+        steps.extend(rebuild::remember(&now, to, &rebuilt));
+    }
+    for (was, t, parts) in changes_of.iter().filter(|(_, t, _)| rebuilt.contains(&t.name)) {
+        let key = ItemKey::new(t.name.clone(), Part::Table);
+        let lost = rebuild::lost(was, t);
+        for (sql, loses) in rebuild::statements_of(was, t, [&now, to]) {
+            let mut s = step(sql, &key);
+            if loses {
+                let any = lost.iter().map(|c| format!("{} IS NOT NULL", old_column(&t.name, c))).collect::<Vec<_>>().join(" OR ");
+                let note = crate::tr!("Senza le colonne {}: i loro dati si perdono", "Without the columns {}: their data is lost", lost.join(", "));
+                s = destructive(s, &note, format!("SELECT count(*) FROM {} WHERE {any}", old_table(&t.name)), pick("Elimina i dati di {n} righe", "Deletes the data of {n} rows"));
+            }
+            steps.push(s);
+        }
+        let items = parts.iter().map(|p| ItemKey::new(t.name.clone(), p.clone()).id()).collect();
+        rebuilds.push(Rebuild { item: key.id(), table: t.name.to_string(), items });
+    }
+
     for t in to.tables.values().filter(|t| !now.tables.contains_key(&t.name)) {
         let mut alone = t.clone();
         alone.indexes.clear();
         steps.push(step(write_table(&alone).trim_end().into(), &ItemKey::new(t.name.clone(), Part::Table)));
         steps.extend(t.indexes.iter().map(|i| step(format!("{};", i.definition), &ItemKey::new(t.name.clone(), Part::Table))));
     }
-    for (was, t) in now.tables.values().filter_map(|t| Some((t, to.tables.get(&t.name)?))) {
+    for (was, t) in in_place() {
         steps.extend(t.indexes.iter().filter(|i| !same_index(was, i)).map(|i| step(format!("{};", i.definition), &index_key(t, i))));
     }
     for ((kind, q), v) in wanted.iter().filter(|(k, _)| k.0 == "table" && !had.contains_key(k)) {
@@ -344,11 +399,15 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames) -> Plan {
     for kind in ["view", "trigger"] {
         steps.extend(changes(&wanted, &had, kind).iter().map(|(o, key)| text_step(o, key)));
     }
+    let verifications = if rebuilt.is_empty() { vec![] } else { rebuild::verifications(&now, to, &rebuilt) };
+    if !rebuilt.is_empty() {
+        steps.extend(rebuild::forget());
+    }
     // Dropping a table deletes its rows first, and with them the ones that refer to it.
     if steps.iter().any(|s: &Step| s.sql.starts_with("DROP TABLE ")) {
         let set = |on: &str, phase, restores| Step { sql: format!("PRAGMA foreign_keys = {on};"), item: None, destructive: false, note: None, phase, restores, impact: None };
         steps.insert(0, set("OFF", Phase::Before, false));
         steps.push(set("ON", Phase::After, true));
     }
-    Plan { steps, ..Plan::default() }
+    Plan { steps, verifications, rebuilds, ..Plan::default() }
 }
