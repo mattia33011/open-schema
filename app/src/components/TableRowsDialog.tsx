@@ -8,8 +8,8 @@ import { shown } from '../lib/names';
 export const DEFAULT_LIMIT = 5;
 
 /** Reads some rows of a table from the database (READ ONLY): an optional SQL condition and a row limit (5 by default). */
-export function TableRowsDialog({ id, schema, name, onClose }: { id: string; schema: string; name: string; onClose: () => void }) {
-  const [filter, setFilter] = useState('');
+export function TableRowsDialog({ id, schema, name, where = '', onClose }: { id: string; schema: string; name: string; /** The condition it starts with. */ where?: string; onClose: () => void }) {
+  const [filter, setFilter] = useState(where);
   const [limit, setLimit] = useState(String(DEFAULT_LIMIT));
   const [data, setData] = useState<RowsView>();
   const [error, setError] = useState<string>();

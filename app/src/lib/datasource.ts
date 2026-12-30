@@ -1,7 +1,8 @@
 // Pure logic of the datasource screens (Sync, Applica, Diff, configuration). No React, no IPC.
-import type { CompareChange, Datasource, Dialect, Plan, PlanOptions, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
+import type { Check, CompareChange, Datasource, Dialect, Plan, PlanOptions, Rebuild, CompareSide as Side, SslMode, Step, SyncChoice } from '../api/bindings';
 import type { EnvView, Outcome, Status, StepOutcome } from '../api/core';
 import { decimal, tr } from './lang';
+import { shown } from './names';
 
 /** Which way the arrows point: `db` = Sync (database → Project), `project` = Applica (Project → database). */
 export type Source = 'db' | 'project';
@@ -36,17 +37,17 @@ export function counters(changes: CompareChange[], s: Source) {
 
 /** `full`: with the table name (lists that are not grouped by table). */
 export function label(c: CompareChange, full = true): string {
-  const p = c.key.part, t = table(c);
+  const p = c.key.part, t = shown(table(c));
   const prefix = full ? `${t} · ` : '';
   switch (p.kind) {
-    case 'Table': return c.rename ? `${c.rename.from} → ${t}` : t;
+    case 'Table': return c.rename ? `${shown(c.rename.from)} → ${t}` : t;
     case 'Column': return tr('{0}colonna {1}{2}', '{0}column {1}{2}', prefix, c.rename ? `${c.rename.from} → ` : '', p.name);
     case 'Constraint': return tr('{0}vincolo {1}', '{0}constraint {1}', prefix, p.name);
     case 'ForeignKey': return tr('{0}chiave esterna {1}', '{0}foreign key {1}', prefix, p.name);
     case 'Index': return tr('{0}indice {1}', '{0}index {1}', prefix, p.name);
     case 'Props': return tr('{0}commento e proprietario', '{0}comment and owner', prefix);
     case 'Grants': return tr('{0}permessi', '{0}permissions', prefix);
-    case 'Object': return `${p.object} ${qname(c)}`;
+    case 'Object': return `${p.object} ${shown(qname(c))}`;
   }
 }
 
@@ -66,7 +67,7 @@ export function groups(changes: CompareChange[], s: Source): Group[] {
   ];
   const perTable = new Map<string, CompareChange[]>();
   for (const c of list) if (!['Table', 'Object'].includes(c.key.part.kind)) perTable.set(table(c), [...(perTable.get(table(c)) ?? []), c]);
-  for (const [t, cs] of perTable) out.push({ key: `table:${t}`, title: t, changes: cs });
+  for (const [t, cs] of perTable) out.push({ key: `table:${t}`, title: shown(t), changes: cs });
   out.push({ key: 'objects', title: tr('Altri oggetti', 'Other objects'), changes: list.filter((c) => c.key.part.kind === 'Object') });
   return out.filter((g) => g.changes.length);
 }
@@ -118,8 +119,75 @@ export function planSelection(changes: CompareChange[], selected: Set<string>, p
 }
 
 export const destructiveSteps = (plan: Plan): Step[] => plan.steps.filter((s) => s.destructive);
-/** Items that own a destructive step. */
-export const destructiveItems = (plan: Plan): string[] => [...new Set(destructiveSteps(plan).flatMap((s) => (s.item ? [s.item] : [])))];
+/** Items that lose data. A table made again has one step for many of them: only the ones to blame. */
+export const destructiveItems = (plan: Plan): string[] => {
+  const again = new Set(plan.rebuilds.map((r) => r.item));
+  const own = destructiveSteps(plan).flatMap((s) => (s.item && !again.has(s.item) ? [s.item] : []));
+  return [...new Set([...own, ...plan.rebuilds.flatMap((r) => r.loses), ...plan.checks.filter((c) => !c.blocks && c.rows !== 0).map((c) => c.item)])];
+};
+
+/** The checks that stop Apply: rows to correct first. */
+export const blocking = (plan: Plan): Check[] => plan.checks.filter((c) => c.blocks && c.rows !== 0);
+
+/** `kind:schema.name` as it is shown: the change when there is one, or else its own name. */
+export function itemLabel(id: string, changes: CompareChange[], full = true): string {
+  const c = changes.find((x) => x.id === id);
+  if (c) return label(c, full);
+  const [kind, ...name] = id.split(':');
+  return kind === 'table' ? shown(name.join(':')) : `${kind} ${shown(name.join(':'))}`;
+}
+
+/** `item`: the id of the table, which is also the key of its group. */
+export interface TableNotes { item: string; rebuild?: Rebuild; checks: Check[] }
+
+/** What the plan says of each table: why it is made again, and its rows to correct. */
+export function tableNotes(plan: Plan, changes: CompareChange[]): TableNotes[] {
+  const out = new Map<string, TableNotes>();
+  const of = (item: string) => out.get(item) ?? out.set(item, { item, checks: [] }).get(item)!;
+  for (const r of plan.rebuilds) of(r.item).rebuild = r;
+  for (const c of blocking(plan)) {
+    const change = changes.find((x) => x.id === c.item);
+    of(`table:${change ? table(change) : `${c.table.schema}.${c.table.name}`}`).checks.push(c);
+  }
+  return [...out.values()];
+}
+
+/** Where the backup will be: beside the database, with the date in its name. */
+export const backupPath = (path: string): string => path.replace(/([^\\/]+?)(\.[^.\\/]*)?$/, '$1.backup-…$2');
+
+/** `38 MB` */
+export function size(bytes: number): string {
+  const units = ['B', 'kB', 'MB', 'GB', 'TB'];
+  const n = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(bytes, 1)) / 3));
+  const v = bytes / 1000 ** n;
+  return `${decimal(v < 10 && n ? v.toFixed(1) : v.toFixed(0))} ${units[n]}`;
+}
+
+export interface OutcomeRow { name: string; rebuilt: boolean; changes: number; status: Status; ms: number; rows: number | null; errors: string[] }
+
+/** The outcome by table, for a database where everything is done or nothing is. The steps of the plan itself are left out, unless they fail. */
+export function outcomeRows(o: Outcome, plan: Plan, changes: CompareChange[]): OutcomeRow[] {
+  const out = new Map<string, OutcomeRow & { items: Set<string> }>();
+  const order: Status[] = ['Ok', 'RolledBack', 'Skipped', 'Failed'];
+  for (const s of o.steps) {
+    if (!s.item && s.status !== 'Failed') continue;
+    const again = plan.rebuilds.find((r) => r.item === s.item);
+    const change = changes.find((c) => c.id === s.item);
+    const name = !s.item ? s.sql.split('\n')[0] : again ? again.table : change && change.key.part.kind !== 'Object' ? shown(table(change)) : itemLabel(s.item, changes);
+    const row = out.get(name) ?? { name, rebuilt: false, changes: 0, status: 'Ok' as Status, ms: 0, rows: null, errors: [], items: new Set<string>() };
+    out.set(name, row);
+    if (again) { row.rebuilt = true; row.rows = again.rows; }
+    for (const i of again ? again.items : s.item ? [s.item] : []) row.items.add(i);
+    row.changes = row.items.size;
+    if (order.indexOf(s.status) > order.indexOf(row.status)) row.status = s.status;
+    row.ms += s.ms;
+    if (s.error) row.errors.push(s.error);
+  }
+  return [...out.values()].map(({ name, rebuilt, changes: n, status, ms, rows, errors }) => ({ name, rebuilt, changes: n, status, ms, rows, errors }));
+}
+
+/** Whether nothing of the plan stayed in the database. */
+export const undone = (o: Outcome): boolean => !o.ok && !o.steps.some((s) => s.phase === 'inside' && s.status === 'Ok');
 
 export interface ScriptLine { n: number; text: string; mark?: 'destructive' }
 
@@ -143,8 +211,8 @@ export function inputsKey(selected: Set<string>, picks: Record<string, Pick>, op
   return JSON.stringify([[...selected].sort(), Object.entries(picks).sort(), options]);
 }
 
-export function canRun(p: { steps: number; readOnly: boolean; protected: boolean; typed: string; database: string; destructive: boolean; confirmed: boolean }): boolean {
-  return p.steps > 0 && !p.readOnly && (!p.protected || confirmOk(p.typed, p.database)) && (!p.destructive || p.confirmed);
+export function canRun(p: { steps: number; readOnly: boolean; protected: boolean; typed: string; database: string; destructive: boolean; confirmed: boolean; blocked?: boolean }): boolean {
+  return p.steps > 0 && !p.blocked && !p.readOnly && (!p.protected || confirmOk(p.typed, p.database)) && (!p.destructive || p.confirmed);
 }
 
 export const STATUS_LABEL = (): Record<Status, string> => ({ Ok: tr('Eseguita', 'Done'), Failed: tr('Fallita', 'Failed'), Skipped: tr('Non eseguita', 'Not run'), RolledBack: tr('Annullata (rollback)', 'Rolled back') });

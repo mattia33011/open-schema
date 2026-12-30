@@ -20,6 +20,8 @@ export interface TestReport { version: string; latency_ms: number; database: str
 export interface CompareView {
   id: string; name: string; env: string | null; protected: boolean; read_only: boolean; database: string; version: string; ms: number; first: boolean; synced_at: string | null;
   changes: CompareChange[]; ignored: number; unnamed: number; warnings: string[]; uncommitted: string[];
+  /** Of a database in a file: where it is, its size in bytes, how many of the tables that differ have `--` comments. */
+  path?: string | null; size?: number | null; commented?: number;
 }
 /** A schema Sync can read: tables in the database and in the Project. */
 /** Rows of a table, every value as text (`null` = NULL). */

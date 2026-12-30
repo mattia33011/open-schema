@@ -153,7 +153,7 @@ fn rows_that_do_not_fit_stop_apply_and_the_copy_can_be_left_out() {
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, text.replace("a INT", "a TEXT NOT NULL")).unwrap();
     let (code, out, _) = s.run(&["plan", "--env", "dev"]);
-    assert!(code == 0 && out.contains("-- REBUILD of the table main.t, rows to copy: 1, -- comments that disappear from the database: 2\n"), "{out}");
+    assert!(code == 0 && out.contains("-- REBUILD of the table t, rows to copy: 1, -- comments that disappear from the database: 2\n"), "{out}");
     assert!(out.contains("-- First of all make a copy of the database") && out.contains("-- 1 row of t with NULL in a\n"), "{out}");
     let (code, _, err) = s.run(&["apply", "--env", "dev", "--allow-destructive"]);
     assert!(code == 2 && err.contains("Rows to correct before applying:\n1 row of t with NULL in a"), "{err}");

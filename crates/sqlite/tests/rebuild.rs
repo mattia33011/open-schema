@@ -91,7 +91,7 @@ fn shop() -> (Case, String) {
 async fn everything_around_a_rebuilt_table_stays() {
     let (c, project) = shop();
     let p = c.works(&project).await;
-    assert_eq!(p.rebuilds.iter().map(|r| r.table.as_str()).collect::<Vec<_>>(), ["main.customer"]);
+    assert_eq!(p.rebuilds.iter().map(|r| r.table.as_str()).collect::<Vec<_>>(), ["customer"]);
     // Dropping the old table with foreign keys on would delete every order.
     assert_eq!(c.text("SELECT * FROM \"order\""), "1 1, 2 7, 3 7");
     assert_eq!(c.text("SELECT * FROM customer"), "1 'a' 'n1', 7 'b' 'n1'");

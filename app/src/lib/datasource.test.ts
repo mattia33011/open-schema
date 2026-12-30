@@ -1,10 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import type { CompareChange, Datasource, Part, Plan, CompareSide as Side, Step } from '../api/bindings';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Check, CompareChange, Datasource, Part, Plan, CompareSide as Side, Step } from '../api/bindings';
 import type { EnvView, Outcome, StepOutcome } from '../api/core';
 import {
-  bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
-  items, label, outcomeSummary, parseRoles, phaseLabel, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, STATUS_LABEL, syncChoice,
+  backupPath, blocking, bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
+  itemLabel, items, label, outcomeRows, outcomeSummary, parseRoles, phaseLabel, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, size, STATUS_LABEL, syncChoice, tableNotes, undone,
 } from './datasource';
+import { showSchemas } from './names';
+import real from '../e2e/sqlite_apply.json';
 
 const ch = (id: string, part: Part, side: Side, project: string | null, db: string | null, extra: Partial<CompareChange> = {}, name = { schema: 'shop', name: 'orders' }): CompareChange =>
   ({ id, key: { name, part }, side, project, db, rename: null, blocked: null, maybe_same: false, ...extra });
@@ -134,7 +136,7 @@ describe('selection and choices', () => {
 
 describe('plans', () => {
   const step = (item: string | null, destructive: boolean, sql = 'x;'): Step => ({ sql, item, destructive, note: null, phase: 'inside', restores: false, impact: null });
-  const plan: Plan = { steps: [step('a', true), step(null, true), step('a', true), step('b', false)], excluded: [] };
+  const plan: Plan = { steps: [step('a', true), step(null, true), step('a', true), step('b', false)], excluded: [], verifications: [], rebuilds: [], checks: [], backup: false };
   it('finds destructive steps and their items', () => {
     expect(destructiveSteps(plan)).toHaveLength(3);
     expect(destructiveItems(plan)).toEqual(['a']);
@@ -260,5 +262,57 @@ describe('inputsKey', () => {
     expect(inputsKey(new Set(['a']), {}, o)).not.toBe(inputsKey(new Set(['a', 'b']), {}, o));
     expect(inputsKey(new Set(), {}, o)).not.toBe(inputsKey(new Set(), {}, { ...o, concurrently: true }));
     expect(inputsKey(new Set(), { x: 'project' }, o)).not.toBe(inputsKey(new Set(), {}, o));
+  });
+});
+
+// The changes, the plans and the outcome are the ones of a real file: crates/sqlite/tests/app.rs.
+describe('a database in a file', () => {
+  const changes = real.changes as CompareChange[], outcome = real.outcome as Outcome;
+  const every = changes.map((c) => c.id).sort();
+  const planOf = (...out: string[]) => (real.plans as unknown as Record<string, { plan: Plan }>)[every.filter((i) => !out.some((o) => i.endsWith(o))).join(' ')].plan;
+  beforeEach(() => showSchemas(false));
+  afterEach(() => showSchemas(true));
+
+  it('names are without the schema', () => {
+    expect(changes.map((c) => label(c))).toEqual(['customer · colonna email', 'customer · colonna phone', 'customer · colonna points', 'order · colonna note', 'coupon']);
+    expect(groups(changes, 'project').map((g) => g.title)).toEqual(['Tabelle da creare nel database', 'customer', 'order']);
+    expect(itemLabel('table:main.customer', [])).toBe('customer');
+    expect(itemLabel('trigger:main.customer', [])).toBe('trigger customer');
+    expect(itemLabel(changes[0].id, changes)).toBe('customer · colonna email');
+  });
+  it('of a table made again only what loses data is left out', () => {
+    expect(destructiveItems(planOf())).toEqual(['column:main.customer.phone']);
+    expect(destructiveItems(planOf('phone'))).toEqual([]);
+    const check: Check = { ...planOf('phone').checks[1], rows: 2 };
+    expect(destructiveItems({ ...planOf('phone'), checks: [check] })).toEqual(['column:main.customer.points']);
+  });
+  it('the rows to correct are under their table, and stop Apply', () => {
+    const [n, ...others] = tableNotes(planOf(), changes);
+    expect(others).toEqual([]);
+    expect([n.item, n.rebuild?.rows, n.checks.map((c) => c.message)]).toEqual(['table:main.customer', 3, ['2 righe di customer con NULL in email']]);
+    expect(blocking(planOf('email', 'phone'))).toEqual([]);
+    // Not counted is not known.
+    expect(blocking({ ...planOf(), checks: [{ ...n.checks[0], rows: null }] })).toHaveLength(1);
+    expect(tableNotes({ ...planOf(), rebuilds: [] }, []).map((t) => t.item)).toEqual(['table:main.customer']);
+    expect(canRun({ steps: 1, readOnly: false, protected: false, typed: '', database: 'shop.db', destructive: false, confirmed: false, blocked: true })).toBe(false);
+  });
+  it('the outcome has one row for each table', () => {
+    const rows = outcomeRows(outcome, planOf('email', 'phone'), changes);
+    expect(rows).toEqual([
+      { name: 'order', rebuilt: false, changes: 1, status: 'Ok', ms: 1, rows: null, errors: [] },
+      { name: 'customer', rebuilt: true, changes: 1, status: 'Ok', ms: 6, rows: 3, errors: [] },
+      { name: 'coupon', rebuilt: false, changes: 1, status: 'Ok', ms: 1, rows: null, errors: [] },
+    ]);
+    expect(undone(outcome)).toBe(false);
+    const steps = outcome.steps.map((s, i) => ({ ...s, status: i === 0 ? 'Failed' as const : 'Skipped' as const, error: i === 0 ? 'boom' : null }));
+    const failed = { ...outcome, ok: false, steps };
+    expect(undone(failed)).toBe(true);
+    expect(outcomeRows(failed, planOf('email', 'phone'), changes)[0]).toMatchObject({ name: 'PRAGMA foreign_keys = OFF;', changes: 0, status: 'Failed', errors: ['boom'] });
+    const view: StepOutcome = { ...outcome.steps[1], item: 'view:main.v' };
+    expect(outcomeRows({ ...outcome, steps: [view] }, planOf(), changes)[0].name).toBe('view v');
+  });
+  it('the backup is beside the database, with its size', () => {
+    expect(['/data/shop.db', 'C:\\data\\shop.db', '/data.d/shop', '/d/a.b.db', '/d/.shop'].map(backupPath)).toEqual(['/data/shop.backup-….db', 'C:\\data\\shop.backup-….db', '/data.d/shop.backup-…', '/d/a.b.backup-….db', '/d/.shop.backup-…']);
+    expect([0, 999, 4096, 38_200_000, 1_500_000_000].map(size)).toEqual(['0 B', '999 B', '4,1 kB', '38 MB', '1,5 GB']);
   });
 });

@@ -44,6 +44,10 @@ export interface E2EState {
   /** What `schemas_list` returns (default: the schemas of `compare`). */
   schemas?: SchemaView[];
   steps?: Step[];
+  /** The plan and its script by selected items, sorted and separated by spaces: in place of `steps`. */
+  plans?: Record<string, { plan: Plan; script: string }>;
+  /** Errors `apply_run` fails with before it changes anything, one for each time. */
+  refusals?: string[];
   /** Milliseconds `plan_build` takes, and an error it fails with. */
   planDelay?: number;
   planError?: string;
@@ -259,7 +263,13 @@ export function installMock() {
       case 'sync_import': return { patch: { ...empty(), tables: (args as { choice: SyncChoice }).choice.import.length ? [state.view.tables[0]] : [] }, can_undo: true, can_redo: false } satisfies ApplyResult;
       case 'plan_build': {
         if (state.planError) throw state.planError;
-        const { selected } = args as { selected: string[]; options: PlanOptions };
+        const { selected, options } = args as { selected: string[]; options: PlanOptions };
+        if (state.plans) {
+          const c = state.compare as CompareView;
+          const real = state.plans[[...selected].sort().join(' ')] ?? { plan: { steps: [], excluded: [], verifications: [], rebuilds: [], checks: [], backup: false }, script: '' };
+          planned = { ...real.plan, backup: real.plan.backup && options.backup };
+          return { token: ++token, plan: planned, script: real.script, database: c.database, protected: c.protected, read_only: c.read_only };
+        }
         const steps = (state.steps ?? []).filter((x) => x.item && selected.includes(x.item));
         planned = { steps, excluded: [], verifications: [], rebuilds: [], checks: [], backup: false };
         const body = steps.map((x) => `${x.note ? `\n-- ${x.destructive ? 'DISTRUTTIVA: ' : ''}${x.note}` : ''}\n${x.sql}\n`).join('');
@@ -270,6 +280,8 @@ export function installMock() {
       case 'apply_run': {
         const c = state.compare as CompareView, a = args as { token: number; confirm: string | null; destructive: boolean };
         if (a.token !== token) throw 'Il piano è cambiato: controllalo di nuovo prima di eseguire';
+        const refusal = state.refusals?.shift();
+        if (refusal) { token++; throw refusal; } // the plan is used up
         if (planned.steps.some((x) => x.destructive) && !a.destructive) throw 'Il piano contiene operazioni distruttive non confermate';
         if (c.protected && a.confirm !== c.database) throw 'Ambiente protetto: digita il nome del database per confermare';
         const failed = planned.steps.findIndex((x) => x.item === state.failAt);

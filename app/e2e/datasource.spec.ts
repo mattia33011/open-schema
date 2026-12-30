@@ -3,6 +3,7 @@ import { viaMore, viaSync } from './menus';
 import type { CompareChange, Datasource, ProjectView, Step } from '../src/api/bindings';
 import type { CompareView, DatasourcesView, Outcome } from '../src/api/core';
 import { POSTGRES, SQLITE } from '../src/e2e/dialects';
+import real from '../src/e2e/sqlite_apply.json' with { type: 'json' };
 
 const customers = { name: { schema: 'shop', name: 'customers' }, columns: [{ name: 'id', data_type: 'bigint', not_null: true, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] }], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [] };
 const VIEW: ProjectView = { root: '/tmp/progetto', name: 'progetto', tables: [customers], objects: [], diagrams: {}, issues: [], can_undo: false, can_redo: false };
@@ -567,5 +568,101 @@ test.describe('a database in a file, without schemas, roles and Apply options', 
     await expect(apply).toContainText('Script DDL · SQLite 16.4');
     await expect(apply.getByRole('group', { name: 'Opzioni' })).toHaveCount(0);
     await expect(apply.locator('.schema-h')).toHaveCount(0);
+  });
+
+  // The changes, the plans and the outcome of a real file: crates/sqlite/tests/app.rs.
+  const cmp = { ...CMP, id: 'local', database: 'shop.db', version: '3.51.0', first: false, changes: real.changes as unknown as CompareChange[], path: '/data/prod/shop.db', size: 38_200_000, commented: 1 };
+  const applying = { ...extra, compare: cmp, plans: real.plans, outcome: real.outcome };
+  const toApply = async (page: Page) => {
+    await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+    await dialog(page, 'Sincronizza').getByRole('button', { name: 'Importa nel database dal Progetto' }).click();
+    return dialog(page, 'Applica al database');
+  };
+
+  test('Sync says once that the comments of the text are not imported', async ({ page }) => {
+    await boot(page, { ...extra, compare: { ...cmp, first: true } });
+    await page.getByRole('button', { name: 'Sincronizza', exact: true }).click();
+    await dialog(page, 'Sincronizza').getByRole('button', { name: 'Importa nel Progetto dal database' }).click();
+    const d = dialog(page, 'Sincronizza dal datasource');
+    await expect(d.getByRole('note')).toContainText('Tabelle con commenti -- nel testo del database: 1.');
+    await expect(d).not.toContainText('main.');
+  });
+
+  test('Apply says why a table is rebuilt, and stops at the rows to correct', async ({ page }) => {
+    await boot(page, applying);
+    const d = await toApply(page);
+    const customer = d.getByRole('region', { name: 'customer', exact: true });
+    await expect(customer.getByRole('note')).toContainText('SQLite non può cambiare in una tabella che esiste già: colonna points.');
+    await expect(customer.getByRole('note')).toContainText('Righe da copiare: 3');
+    await expect(customer.getByRole('note')).toContainText('spariscono dal database e restano nel backup: 2');
+    // The column whose data would go is left out, the others stay.
+    await expect(customer.getByLabel('Seleziona colonna phone')).not.toBeChecked();
+    await expect(customer.getByLabel('Seleziona colonna points')).toBeChecked();
+    await expect(d).not.toContainText('main.');
+    // The rows to correct are opened, and Apply is still there afterwards.
+    await expect(customer.getByRole('alert')).toContainText('2 righe di customer con NULL in email');
+    const run = d.getByRole('button', { name: 'Esegui', exact: true });
+    await expect(run).toBeDisabled();
+    await customer.getByRole('button', { name: 'Mostra le righe' }).click();
+    await expect(dialog(page, 'Dati di customer').getByLabel('Filtro', { exact: true })).toHaveValue('email IS NULL');
+    expect(await last(page, 'table_read')).toMatchObject({ schema: 'main', name: 'customer', filter: 'email IS NULL' });
+    await dialog(page, 'Dati di customer').getByRole('button', { name: 'Chiudi' }).last().click();
+    await expect(customer.getByLabel('Seleziona colonna phone')).not.toBeChecked();
+    const plans = async () => (await calls(page)).filter((c) => c.cmd === 'plan_build').length;
+    const before = await plans();
+    await customer.getByRole('button', { name: 'Controlla di nuovo' }).click();
+    await expect.poll(plans).toBe(before + 1);
+    await customer.getByLabel('Seleziona colonna email').uncheck();
+    await expect(customer.getByRole('alert')).toHaveCount(0);
+    await expect(run).toBeEnabled();
+  });
+
+  test('Apply loses data only when it is chosen and confirmed, with or without the backup', async ({ page }) => {
+    await boot(page, applying);
+    const d = await toApply(page);
+    await d.getByLabel('Seleziona colonna email').uncheck();
+    await d.getByLabel('Seleziona colonna phone').check();
+    await expect(d.locator('.banner-red')).toContainText('customer · Senza le colonne phone: i loro dati si perdono — Elimina i dati di 2 righe');
+    const run = d.getByRole('button', { name: 'Esegui', exact: true });
+    await expect(run).toBeDisabled();
+    await d.getByLabel('Confermo le operazioni distruttive').check();
+    await expect(run).toBeEnabled();
+    await expect(d).toContainText('/data/prod/shop.backup-….db · 38 MB');
+    await d.getByLabel('Backup del database prima di iniziare').uncheck();
+    await expect(d).toContainText('Nessun backup');
+    await expect(d.getByRole('note')).toContainText('Commenti -- che spariscono dal database: 2');
+    await expect(d.getByRole('note')).not.toContainText('backup');
+    expect((await last(page, 'plan_build'))?.options).toMatchObject({ backup: false });
+  });
+
+  test('Apply: a file in use changes nothing and can be tried again, then each table has its row', async ({ page }) => {
+    await boot(page, { ...applying, compare: { ...cmp, protected: true }, refusals: ['Il file /data/prod/shop.db è in uso da un altro programma: non è stato modificato niente'] });
+    const d = await toApply(page);
+    await d.getByLabel('Seleziona colonna email').uncheck();
+    await expect(d).toContainText('/data/prod/shop.db');
+    const run = d.getByRole('button', { name: 'Esegui', exact: true });
+    await expect(run).toBeDisabled();
+    await d.getByLabel('Digita shop.db per confermare').fill('shop.db');
+    await run.click();
+    await expect(d.getByRole('alert')).toContainText('è in uso da un altro programma');
+    await expect(run).toBeEnabled();
+    await run.click();
+    const o = dialog(page, 'Script applicato a shop.db');
+    await expect(o).toContainText('Completato in 1,9 s');
+    await expect(o.locator('.out-row')).toHaveText(['Eseguitaordermodifiche: 1 · 1 ms', 'Eseguitacustomerricostruitamodifiche: 1 · 3 righe · 6 ms', 'Eseguitacouponmodifiche: 1 · 1 ms', /^SuperataStesso numero di righe in customer/]);
+    await expect(o).toContainText('Backup: /data/shop.backup-2026-12-30-101500.db');
+  });
+
+  test('Apply: a verification that fails undoes everything and says why', async ({ page }) => {
+    const steps = real.outcome.steps.map((s) => ({ ...s, status: s.phase === 'inside' ? 'RolledBack' : s.status }));
+    const verifications = [{ ...real.outcome.verifications[0], status: 'Failed', error: 'Righe di differenza in customer: 1' }];
+    await boot(page, { ...applying, outcome: { ...real.outcome, ok: false, steps, verifications } });
+    const d = await toApply(page);
+    await d.getByLabel('Seleziona colonna email').uncheck();
+    await d.getByRole('button', { name: 'Esegui', exact: true }).click();
+    const o = dialog(page, 'Esecuzione non riuscita su shop.db');
+    await expect(o).toContainText('Tutto è stato annullato: il database è com’era prima.');
+    await expect(o.locator('.out-row[data-status="RolledBack"]')).toHaveCount(3);
+    await expect(o.getByRole('region', { name: 'Verifiche' }).getByRole('alert')).toHaveText('Righe di differenza in customer: 1');
   });
 });

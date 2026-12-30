@@ -58,7 +58,7 @@ async fn rows_that_do_not_fit_stop_everything_before_it_starts() {
     assert!(others(&path).is_empty() && std::fs::read(&path).unwrap() == before, "not even the copy is made");
     assert_eq!(p.rebuilds[0].rows, Some(3));
     let text = script(&p, "x", &PlanOptions::default());
-    assert!(text.contains("-- REBUILD of the table main.t, rows to copy: 3\n") && text.contains("-- 2 rows of t with NULL in b — 2 rows of t with repeated values in a\nINSERT OR ABORT"), "{text}");
+    assert!(text.contains("-- REBUILD of the table t, rows to copy: 3\n") && text.contains("-- 2 rows of t with NULL in b — 2 rows of t with repeated values in a\nINSERT OR ABORT"), "{text}");
 }
 
 #[tokio::test]

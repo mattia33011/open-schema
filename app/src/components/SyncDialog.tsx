@@ -71,6 +71,7 @@ export function SyncDialog({ id, dialect, schemas, project, onClose, onImported 
             <button className="link" onClick={() => setSelected(allOn ? new Set() : new Set(list.filter((c) => !ignored.has(c.id)).map((c) => c.id)))}>{allOn ? tr('Deseleziona tutto', 'Deselect all') : tr('Seleziona tutto', 'Select all')}</button>
           </div>
           {cv.first && <div className="banner">{tr('Prima sincronizzazione: non c’è ancora una base di confronto. Le rimozioni non sono preselezionate.', 'First synchronization: there is no baseline to compare with yet. Removals are not preselected.')}</div>}
+          {cv.first && !!cv.commented && <div className="banner" role="note">{tr('Tabelle con commenti -- nel testo del database: {0}. Non vengono importati: i commenti del Progetto si scrivono qui.', 'Tables with -- comments in the text of the database: {0}. They are not imported: the comments of the Project are written here.', cv.commented)}</div>}
           {cv.warnings.map((w) => <div key={w} className="banner" role="status">{w}</div>)}
           <div className="dlg-body">
             {!list.length && !clashes.length && <div className="muted">{tr('Il Progetto e il database coincidono.', 'The Project and the database match.')}</div>}
