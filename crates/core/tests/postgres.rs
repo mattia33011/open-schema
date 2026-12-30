@@ -1,10 +1,12 @@
 //! The full script of each fixture applies cleanly to an empty Postgres 18 (SPEC §12, milestone 1).
 //! Needs Docker; set OPEN_SCHEMA_SKIP_DOCKER=1 to skip where Docker is unavailable.
 
+#[path = "../../pg/tests/common/docker.rs"]
+mod docker;
+
+use docker::docker;
 use open_schema_core::ddl::full_script;
 use open_schema_core::project::Project;
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 struct Pg(String);
@@ -15,10 +17,7 @@ impl Pg {
         if std::env::var("OPEN_SCHEMA_SKIP_DOCKER").is_ok_and(|v| !v.is_empty()) {
             return None;
         }
-        let out = Command::new("docker")
-            .args(["run", "-d", "--rm", "-e", "POSTGRES_PASSWORD=x", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18-alpine"])
-            .output()
-            .expect("docker is required for this test (set OPEN_SCHEMA_SKIP_DOCKER=1 to skip)");
+        let out = docker(&["run", "-d", "--rm", "-e", "POSTGRES_PASSWORD=x", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18-alpine"], "");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let pg = Pg(String::from_utf8(out.stdout).unwrap().trim().to_string());
         let start = Instant::now();
@@ -31,22 +30,14 @@ impl Pg {
     }
 
     fn psql(&self, script: &str) -> Result<String, String> {
-        let mut child = Command::new("docker")
-            .args(["exec", "-i", &self.0, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-X", "-At", "-h", "127.0.0.1"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
+        let out = docker(&["exec", "-i", &self.0, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q", "-X", "-At", "-h", "127.0.0.1"], script);
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into()) } else { Err(String::from_utf8_lossy(&out.stderr).into()) }
     }
 }
 
 impl Drop for Pg {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", "-v", &self.0]).output();
+        docker::remove(&self.0);
     }
 }
 

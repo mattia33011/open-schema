@@ -1,6 +1,10 @@
 //! Imports every `.dbs` in `$OPEN_SCHEMA_PRIVATE_DBS` (a local folder, never committed): no error
 //! on opening, a second save writes nothing, and the full script applies to Postgres when Docker
 //! is available and `OPEN_SCHEMA_APPLY` is set. Skipped when the variable is not set.
+#[path = "../../pg/tests/common/docker.rs"]
+mod docker;
+
+use docker::docker;
 use open_schema_core::import::{dbs::import_dbs, Level};
 use open_schema_core::model::Severity;
 use open_schema_core::project::Project;
@@ -54,15 +58,11 @@ fn private_models_import_cleanly() {
 
 /// Applies a script to a throwaway Postgres 18, creating the roles it assigns ownership to.
 fn apply(what: &str, script: &str) {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
     let roles: std::collections::BTreeSet<&str> = script.lines().filter_map(|l| l.split(" OWNER TO ").nth(1)).map(|r| r.trim_end_matches(';')).collect();
     let pre: String = roles.iter().map(|r| format!("CREATE ROLE {r};\n")).collect();
-    let id = String::from_utf8(Command::new("docker").args(["run", "-d", "--rm", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18-alpine"]).output().unwrap().stdout).unwrap().trim().to_string();
+    let id = String::from_utf8(docker(&["run", "-d", "--rm", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:18-alpine"], "").stdout).unwrap().trim().to_string();
     let psql = |sql: &str| {
-        let mut c = Command::new("docker").args(["exec", "-i", &id, "psql", "-U", "postgres", "-v", if std::env::var("OPEN_SCHEMA_ALL_ERRORS").is_ok() { "ON_ERROR_STOP=0" } else { "ON_ERROR_STOP=1" }, "-q", "-X", "-h", "127.0.0.1"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        c.stdin.take().unwrap().write_all(sql.as_bytes()).unwrap();
-        let o = c.wait_with_output().unwrap();
+        let o = docker(&["exec", "-i", &id, "psql", "-U", "postgres", "-v", if std::env::var("OPEN_SCHEMA_ALL_ERRORS").is_ok() { "ON_ERROR_STOP=0" } else { "ON_ERROR_STOP=1" }, "-q", "-X", "-h", "127.0.0.1"], sql);
         (o.status.success(), String::from_utf8_lossy(&o.stderr).to_string())
     };
     let start = std::time::Instant::now();
@@ -71,7 +71,7 @@ fn apply(what: &str, script: &str) {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
     let (ok, err) = psql(&format!("{pre}{script}"));
-    let _ = Command::new("docker").args(["rm", "-f", "-v", &id]).output();
+    docker::remove(&id);
     if std::env::var("OPEN_SCHEMA_ALL_ERRORS").is_ok() {
         eprintln!("{err}");
     }

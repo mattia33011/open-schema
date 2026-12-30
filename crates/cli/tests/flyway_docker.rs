@@ -4,7 +4,7 @@
 #[path = "../../pg/tests/common/mod.rs"]
 mod common;
 
-use common::{copy_dir, Pg, Setup};
+use common::{copy_dir, docker::docker, Pg, Setup};
 use open_schema_core::compare::{compare, CompareOptions};
 use open_schema_core::ddl::full_script;
 use open_schema_core::model::Schema;
@@ -104,12 +104,10 @@ fn flyway(pg: &Pg, root: &Path, db: &str, extra: &[&str]) -> (bool, String) {
     let name = format!("os-flyway-test-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let sql = format!("{}:/flyway/sql:ro", root.join("migrations").display());
     let url = format!("-url=jdbc:postgresql://127.0.0.1:{}/{db}", pg.port);
-    let o = Command::new("docker")
-        .args(["run", "--rm", "--name", &name, "--network", "host", "-v", &sql, IMAGE, &url, "-user=postgres", "-password=x", "-connectRetries=5", "-postgresql.transactional.lock=false"])
-        .args(extra)
-        .arg("migrate")
-        .output()
-        .expect("docker");
+    let mut args = vec!["run", "--rm", "--name", &name, "--network", "host", "-v", &sql, IMAGE, &url, "-user=postgres", "-password=x", "-connectRetries=5", "-postgresql.transactional.lock=false"];
+    args.extend(extra);
+    args.push("migrate");
+    let o = docker(&args, "");
     (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
 }
 

@@ -2,10 +2,12 @@
 //! Project plus config folder pointing at it. Set OPEN_SCHEMA_SKIP_DOCKER=1 to skip them.
 #![allow(dead_code)]
 
+#[path = "docker.rs"]
+pub mod docker;
+
+use docker::docker;
 use open_schema_core::datasource::{datasources_path, Datasource, Datasources, Targets};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub struct Pg {
@@ -29,13 +31,10 @@ impl Pg {
             Some(p) => (p, "scram-sha-256"),
             None => ("x", "trust"),
         };
-        let out = Command::new("docker")
-            .args(["run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", &format!("POSTGRES_PASSWORD={pw}"), "-e", &format!("POSTGRES_HOST_AUTH_METHOD={method}"), &format!("postgres:{major}-alpine")])
-            .output()
-            .expect("docker is required for this test (set OPEN_SCHEMA_SKIP_DOCKER=1 to skip)");
+        let out = docker(&["run", "-d", "--rm", "-p", "127.0.0.1::5432", "-e", &format!("POSTGRES_PASSWORD={pw}"), "-e", &format!("POSTGRES_HOST_AUTH_METHOD={method}"), &format!("postgres:{major}-alpine")], "");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let id = String::from_utf8(out.stdout).unwrap().trim().to_string();
-        let mapped = Command::new("docker").args(["port", &id, "5432/tcp"]).output().unwrap();
+        let mapped = docker(&["port", &id, "5432/tcp"], "");
         let text = String::from_utf8(mapped.stdout).unwrap();
         let port = text.lines().next().and_then(|l| l.rsplit(':').next()).and_then(|p| p.trim().parse().ok()).expect("published port");
         let pg = Pg { id, port, password: password.map(String::from) };
@@ -49,20 +48,11 @@ impl Pg {
     }
 
     pub fn psql(&self, db: &str, script: &str) -> Result<String, String> {
-        let mut cmd = Command::new("docker");
-        cmd.args(["exec", "-i"]);
-        if let Some(p) = &self.password {
-            cmd.args(["-e", &format!("PGPASSWORD={p}")]);
-        }
-        let mut child = cmd
-            .args([&self.id, "psql", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", "-X", "-At", "-h", "127.0.0.1"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
+        let password = self.password.as_ref().map(|p| format!("PGPASSWORD={p}"));
+        let mut args = vec!["exec", "-i"];
+        args.extend(password.iter().flat_map(|p| ["-e", p]));
+        args.extend([&self.id, "psql", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "-q", "-X", "-At", "-h", "127.0.0.1"]);
+        let out = docker(&args, script);
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into()) } else { Err(String::from_utf8_lossy(&out.stderr).into()) }
     }
 
@@ -80,7 +70,7 @@ impl Pg {
 
 impl Drop for Pg {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", "-v", &self.id]).output();
+        docker::remove(&self.id);
     }
 }
 
