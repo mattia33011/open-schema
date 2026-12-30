@@ -108,8 +108,11 @@ pub struct SyncChoice {
     pub split: Vec<String>,
 }
 
+/// Tables first: the parts of a renamed one are of the table under its new name.
 fn chosen<'a>(cmp: &'a Comparison, ids: &[String]) -> Vec<&'a Change> {
-    cmp.changes.iter().filter(|c| ids.contains(&c.id)).collect()
+    let mut v: Vec<&Change> = cmp.changes.iter().filter(|c| ids.contains(&c.id)).collect();
+    v.sort_by_key(|c| c.key.part != Part::Table);
+    v
 }
 
 /// Old key of a renamed item.
