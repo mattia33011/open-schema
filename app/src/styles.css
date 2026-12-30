@@ -101,9 +101,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .ds-row { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 10px; border: none; background: none; text-align: left; color: var(--muted); }
 .ds-row:hover { background: var(--panel-2); }
 .ds-row.on { background: var(--accent-soft); color: var(--text); }
-.ds-row .name { font: 12px var(--mono); flex: 1; }
-.conn { width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--faint); flex: none; }
-.conn.on { background: var(--green); border-color: var(--green); }
+.btn.ds-row { display: grid; gap: 2px; justify-items: start; align-content: center; height: 46px; border-radius: var(--r-field); }
+.ds-name, .ds-where { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ds-where { font: 11px var(--mono); color: var(--faint); }
+.ds-where .dot { display: inline-block; margin-right: 5px; }
 .add-conn { width: 100%; height: 28px; border: 1px dashed var(--border-strong); border-radius: var(--r-field); background: transparent; color: var(--muted); font-size: 12px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .hsep { height: 1px; background: var(--border); flex: none; }
 .search { display: flex; gap: 6px; padding: 0 12px 8px; }
@@ -499,8 +500,16 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .apply-grid .code { padding: 8px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--panel-2); }
 .ds-grid { display: grid; grid-template-columns: 200px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); flex: 1 1 auto; min-height: 0; }
 .ds-list { border-right: 1px solid var(--border); padding: 10px; overflow: auto; min-height: 0; display: grid; align-content: start; gap: 4px; }
-.ds-form { padding: 12px 20px; overflow: auto; min-height: 0; display: grid; gap: 10px; align-content: start; }
+.ds-form { padding: 16px 20px 20px; overflow: auto; min-height: 0; display: grid; gap: 12px; align-content: start; }
 .ds-form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ds-form .group-h { margin: 0; font-size: 13px; color: var(--text); }
+.ds-form section { margin-top: 12px; display: grid; gap: 8px; }
+.ds-flags { display: grid; gap: 10px; }
+.ds-form .ds-more { margin: 0; padding-top: 4px; border-top: 1px solid var(--border); }
+.ds-more-h { display: flex; align-items: center; gap: 8px; width: 100%; height: 36px; padding: 0; border: none; background: none; color: var(--text); font: 600 13px var(--sans); text-align: left; cursor: pointer; }
+.ds-more-h .muted { margin-left: auto; font: 11.5px var(--sans); }
+.ds-more-h svg { transition: transform .15s; } .ds-more-h[aria-expanded='true'] svg { transform: rotate(90deg); }
+.ds-more-b { display: grid; gap: 12px; padding-bottom: 8px; }
 .ds-form textarea.input { height: 64px; padding: 6px 10px; resize: vertical; }
 .ds-form label.row { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
 .ds-form .hint { font-size: 11.5px; color: var(--muted); line-height: 1.5; }
@@ -527,7 +536,10 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .topbar .proj-name { display: inline-block; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .topbar .env-name { display: inline-block; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .env-ds { display: inline-block; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 1620px) { .topbar .env-ds, .topbar .saved { display: none; } }
+@media (max-width: 1620px) { .topbar .saved { display: none; } }
+@media (max-width: 1400px) { .topbar .env-ds { display: none; } }
+.env-chip.todo { border-color: var(--accent); }
+.menu-ds { margin-left: auto; padding-left: 16px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 @media (max-width: 1310px) { .topbar .brand-t { display: none; } .topbar .proj-name { max-width: 100px; } .topbar .env-name { max-width: 80px; } }
 @media (max-width: 1190px) { .topbar { gap: 8px; } .topbar .agent-t { display: none; } .topbar .proj-name { max-width: 80px; } .topbar .env-name { max-width: 60px; } }
 .drag-ghost { position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; padding: 4px 10px; border-radius: 6px; font: 12px var(--mono, monospace); color: var(--text); background: var(--raised); border: 1px solid var(--accent); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
