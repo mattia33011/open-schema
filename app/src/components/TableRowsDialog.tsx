@@ -3,6 +3,7 @@ import { core, errorText, type RowsView } from '../api/core';
 import { csv } from '../lib/csv';
 import { Dialog } from './ui';
 import { tr } from '../lib/lang';
+import { shown } from '../lib/names';
 
 export const DEFAULT_LIMIT = 5;
 
@@ -27,7 +28,7 @@ export function TableRowsDialog({ id, schema, name, onClose }: { id: string; sch
   // eslint-disable-next-line react-hooks/set-state-in-effect, react-hooks/exhaustive-deps
   useEffect(() => { void read(); }, []);
   return (
-    <Dialog width={960} title={<>{tr('Dati di ', 'Data of ')}<span className="mono">{schema}.{name}</span></>} sub={tr('Lettura dal database dell\'ambiente, in sola lettura: niente viene modificato.', 'Read from the environment\'s database, in read-only mode: nothing is changed.')} onClose={onClose}
+    <Dialog width={960} title={<>{tr('Dati di ', 'Data of ')}<span className="mono">{shown(`${schema}.${name}`)}</span></>} sub={tr('Lettura dal database dell\'ambiente, in sola lettura: niente viene modificato.', 'Read from the environment\'s database, in read-only mode: nothing is changed.')} onClose={onClose}
       footer={<>
         <span className="muted" role="status">{busy ? tr('Lettura…', 'Reading…') : data ? tr('{0} righe{1}', '{0} rows{1}', data.rows.length, data.rows.length === n ? tr(' (limite {0})', ' (limit {0})', n) : '') : ''}</span>
         <span className="spacer" />

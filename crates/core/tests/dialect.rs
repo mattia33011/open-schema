@@ -104,6 +104,13 @@ fn a_dialect_declares_what_its_database_can_do() {
     assert!(c.source == Source::File && !c.schemas && !c.roles && !c.comments && c.transactional_ddl);
     assert!(!c.apply.single_transaction && !c.apply.concurrently && !c.apply.not_valid);
     assert_eq!(c.objects, ["view", "trigger"]);
+    // The end-to-end tests of the app are told the same (`UPDATE=1` writes the file again).
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src/e2e/dialects.json");
+    let declared = serde_json::to_string_pretty(&Dialect::offered_in(true)).unwrap() + "\n";
+    if std::env::var_os("UPDATE").is_some() {
+        std::fs::write(path, &declared).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"), declared);
     // Every dialect that is released declares them.
     for d in Dialect::ALL {
         assert!(d.capabilities().is_ok() || !d.released(), "{d}");

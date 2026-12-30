@@ -28,6 +28,10 @@ pub struct ExportDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts", ts(optional))]
     pub single: Option<String>,
+    /// The database has no schemas: names are shown without one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts", ts(optional, as = "Option<bool>"))]
+    pub plain_names: bool,
 }
 
 /// The Project as the export shows it.
@@ -61,7 +65,7 @@ pub fn doc(p: &Project) -> ExportDoc {
             views.insert(t.name.to_string(), names);
         }
     }
-    ExportDoc { name: p.config.name.clone(), lang: crate::lang::current().code().into(), tables, diagrams, views, single: None }
+    ExportDoc { name: p.config.name.clone(), lang: crate::lang::current().code().into(), tables, diagrams, views, single: None, plain_names: p.schema.dialect.capabilities().is_ok_and(|c| !c.schemas) }
 }
 
 /// The export reduced to one diagram and the tables it shows. The main diagram without a file

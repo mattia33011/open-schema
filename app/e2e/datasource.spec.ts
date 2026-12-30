@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { viaMore, viaSync } from './menus';
 import type { CompareChange, Datasource, ProjectView, Step } from '../src/api/bindings';
 import type { CompareView, DatasourcesView, Outcome } from '../src/api/core';
+import { POSTGRES, SQLITE } from '../src/e2e/dialects';
 
 const customers = { name: { schema: 'shop', name: 'customers' }, columns: [{ name: 'id', data_type: 'bigint', not_null: true, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] }], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [] };
 const VIEW: ProjectView = { root: '/tmp/progetto', name: 'progetto', tables: [customers], objects: [], diagrams: {}, issues: [], can_undo: false, can_redo: false };
@@ -475,9 +476,7 @@ test('Apply: when the first plan fails the selection can still change', async ({
 });
 
 test.describe('a database in a file, without schemas, roles and Apply options', () => {
-  const server = { source: 'server', schemas: true, roles: true, comments: true, transactional_ddl: true, apply: { single_transaction: true, concurrently: true, not_valid: true }, objects: [] };
-  const file = { source: 'file', schemas: false, roles: false, comments: false, transactional_ddl: true, apply: { single_transaction: false, concurrently: false, not_valid: false }, objects: [] };
-  const dialects = [{ id: 'postgres', label: 'PostgreSQL', capabilities: server }, { id: 'sqlite', label: 'SQLite', capabilities: file }];
+  const dialects = [POSTGRES, SQLITE];
   const environments = [{ name: 'dev', color: null, protected: false, datasource: 'local' }, { name: 'staging', color: null, protected: false, datasource: null }];
   const extra = { dialects, view: { ...VIEW, dialect: 'sqlite' }, ds: { ...DS, datasources: [shop('local', { dialect: 'sqlite' }), shop('shop-dev')], environments } };
 

@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { newDiagramMenu, viaExport, viaMore, viaSync } from './menus';
 import type { ProjectView, Table } from '../src/api/bindings';
 import { bigView } from './perf-data';
+import { POSTGRES, SQLITE } from '../src/e2e/dialects';
 
 const col = (name: string, data_type: string, not_null = false) => ({ name, data_type, not_null, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [] });
 const customer: Table = {
@@ -1427,8 +1428,7 @@ test('New Project asks for the database: PostgreSQL is already selected and the 
 });
 
 test('a Project is created for the chosen database, which is then shown', async ({ page }) => {
-  const capabilities = { source: 'file', schemas: false, roles: false, comments: false, transactional_ddl: true, apply: { single_transaction: false, concurrently: false, not_valid: false }, objects: ['view', 'trigger'] };
-  await boot(page, { view: { ...VIEW, dialect: 'sqlite' }, dialects: [{ id: 'postgres', label: 'PostgreSQL', capabilities: { ...capabilities, source: 'server' } }, { id: 'sqlite', label: 'SQLite', capabilities }] });
+  await boot(page, { view: { ...VIEW, dialect: 'sqlite' }, dialects: [POSTGRES, SQLITE] });
   await page.getByRole('button', { name: /Nuovo Progetto/ }).click();
   await page.getByRole('radio', { name: 'SQLite' }).check();
   await page.getByRole('button', { name: 'Scegli la cartella…' }).click();

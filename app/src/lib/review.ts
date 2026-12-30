@@ -1,21 +1,25 @@
 // Changes to review (SPEC §7.4): labels for the "Attività dell'agente" feed and the canvas badges.
 import type { ReviewItem, Target } from '../api/bindings';
 import { tr } from './lang';
+import { shown } from './names';
 
 const q = (n: { schema: string; name: string }) => `${n.schema}.${n.name}`;
 const diagramName = (path: string) => path.replace(/^diagrams\//, '').replace(/\.yaml$/, '');
 
+/** A table or an object, as it is shown. */
+const name = (n: Parameters<typeof q>[0]) => shown(q(n));
+
 /** What the change is about, e.g. `public.orders.coupon_code` or `Diagramma sales: public.orders`. */
 export function targetLabel(t: Target): string {
   switch (t.kind) {
-    case 'Table': return q(t.table);
-    case 'Object': return `${t.object} ${q(t.name)}`;
+    case 'Table': return name(t.table);
+    case 'Object': return `${t.object} ${name(t.name)}`;
     case 'Diagram': return tr('diagramma {0}', 'diagram {0}', diagramName(t.path));
-    case 'Column': return `${q(t.table)}.${t.name}`;
-    case 'Constraint': return tr('{0} vincolo {1}', '{0} constraint {1}', q(t.table), t.name);
-    case 'ForeignKey': return `${q(t.table)} FK ${t.name}`;
-    case 'Index': return tr('{0} indice {1}', '{0} index {1}', q(t.table), t.name);
-    case 'Entity': return `${diagramName(t.path)}: ${t.table}`;
+    case 'Column': return `${name(t.table)}.${t.name}`;
+    case 'Constraint': return tr('{0} vincolo {1}', '{0} constraint {1}', name(t.table), t.name);
+    case 'ForeignKey': return `${name(t.table)} FK ${t.name}`;
+    case 'Index': return tr('{0} indice {1}', '{0} index {1}', name(t.table), t.name);
+    case 'Entity': return `${diagramName(t.path)}: ${shown(t.table)}`;
     case 'Area': return `${diagramName(t.path)}: area ${t.name}`;
     case 'Note': return tr('{0}: nota «{1}»', '{0}: note “{1}”', diagramName(t.path), t.text);
   }
@@ -53,7 +57,7 @@ export function reviewGroups(items: ReviewItem[]): ReviewGroup[] {
   for (const i of byTime(items)) {
     const t = i.target;
     const table = 'table' in t && typeof t.table === 'object' ? q(t.table) : undefined;
-    const label = table ?? ('path' in t ? tr('diagramma {0}', 'diagram {0}', diagramName(t.path)) : targetLabel(t));
+    const label = table !== undefined ? shown(table) : ('path' in t ? tr('diagramma {0}', 'diagram {0}', diagramName(t.path)) : targetLabel(t));
     const key = `${table ? 'table' : 'other'}:${label}`;
     const g = out.get(key) ?? { key, label, table, kind: 'changed', note: '', items: [] };
     g.items.push(i);

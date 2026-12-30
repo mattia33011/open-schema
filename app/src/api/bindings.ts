@@ -34,7 +34,28 @@ transactional_ddl: boolean, apply: ApplyChoices,
 /**
  * Kinds of object, as [`crate::model::Opaque::kind`] names them; every database has tables.
  */
-objects: Array<string>, };
+objects: Array<string>, 
+/**
+ * The types offered for a column; the first is for the key of a new table. An empty one says that
+ * a column may have none.
+ */
+types: Array<string>, 
+/**
+ * Bytes a name can have, when there is a limit.
+ */
+max_name: number | null, 
+/**
+ * Whether a column can number itself, with a sequence behind it.
+ */
+identity: boolean, 
+/**
+ * Options of its own on tables, columns and constraints: shown, not edited.
+ */
+native_options: boolean, 
+/**
+ * Whether SQL of other databases is converted into it.
+ */
+import: boolean, };
 
 export type DialectInfo = { id: Dialect, label: string, capabilities: Capabilities, };
 
@@ -498,7 +519,11 @@ views: { [key in string]: Array<string> },
 /**
  * Set when the page is one diagram with the documentation of its tables (the diagram's path).
  */
-single?: string, };
+single?: string, 
+/**
+ * The database has no schemas: names are shown without one.
+ */
+plain_names?: boolean, };
 
 export type Conflict = { 
 /**

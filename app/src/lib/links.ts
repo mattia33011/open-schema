@@ -2,6 +2,7 @@
 import type { ForeignKey, Op, ProjectView, Table } from '../api/bindings';
 import { column, freeName, pkColumns, qkey, refColumns, tkey } from './model';
 import { tr } from './lang';
+import { shown } from './names';
 
 export type Cardinality = '1:1' | 'N:1';
 export type LinkKind = 'N:1' | '1:1' | '1:N';
@@ -40,7 +41,7 @@ export function cardinalityOps(tables: Table[], child: Table, fk: ForeignKey, wa
   const drop = child.constraints.flatMap((c) => ('Unique' in c.kind && covers(c.kind.Unique.columns, fk.columns) ? [{ name: c.name, cols: c.kind.Unique.columns }] : []));
   for (const c of drop) {
     const cols = c.cols;
-    const user = tables.flatMap((t) => t.foreign_keys.filter((f) => qkey(f.ref_table) === tkey(child) && sameSet(refColumns(f.ref_columns, child), cols)).map((f) => `${tkey(t)}.${f.name}`));
+    const user = tables.flatMap((t) => t.foreign_keys.filter((f) => qkey(f.ref_table) === tkey(child) && sameSet(refColumns(f.ref_columns, child), cols)).map((f) => `${shown(tkey(t))}.${f.name}`));
     if (user.length) return { error: tr('Il vincolo {0} è usato da {1}: non si può togliere.', 'The constraint {0} is used by {1}: it cannot be removed.', c.name, user.join(', ')) };
   }
   return { ops: drop.map((c) => ({ kind: 'Model', op: 'DropConstraint', table: child.name, name: c.name })) };
@@ -66,11 +67,11 @@ export function linkOps(view: ProjectView, from: string, fromCol: string, to: st
   let parentCol = kind === '1:N' ? fromCol : toCol;
   if (parentCol === undefined) {
     const pk = pkColumns(parent);
-    if (pk.length !== 1) return { error: tr('{0} non ha una chiave primaria a colonna singola: trascina colonna su colonna.', '{0} has no single-column primary key: drag column onto column.', tkey(parent)) };
+    if (pk.length !== 1) return { error: tr('{0} non ha una chiave primaria a colonna singola: trascina colonna su colonna.', '{0} has no single-column primary key: drag column onto column.', shown(tkey(parent))) };
     parentCol = pk[0];
   }
   const unique = sameSet(pkColumns(parent), [parentCol]) || parent.constraints.some((c) => 'Unique' in c.kind && sameSet(c.kind.Unique.columns, [parentCol]));
-  if (!unique) return { error: tr('{0}.{1} non è chiave primaria né UNIQUE: una chiave esterna deve puntare a una colonna unica.', '{0}.{1} is neither a primary key nor UNIQUE: a foreign key must point to a unique column.', tkey(parent), parentCol) };
+  if (!unique) return { error: tr('{0}.{1} non è chiave primaria né UNIQUE: una chiave esterna deve puntare a una colonna unica.', '{0}.{1} is neither a primary key nor UNIQUE: a foreign key must point to a unique column.', shown(tkey(parent)), parentCol) };
   if (child === parent && childCol === parentCol) return { error: tr('Una colonna non può fare riferimento a sé stessa.', 'A column cannot reference itself.') };
   const ops: Op[] = [];
   const taken = names(child);
@@ -82,7 +83,7 @@ export function linkOps(view: ProjectView, from: string, fromCol: string, to: st
     const existing = child.foreign_keys.find((f) => f.columns.length === 1 && f.columns[0] === childCol && qkey(f.ref_table) === tkey(parent));
     // Already linked: 1:1 on an N:1 link only adds the UNIQUE (as the arc menu does).
     if (existing && kind === '1:1' && cardinality(child, existing) === 'N:1') return cardinalityOps([child, parent], child, existing, '1:1');
-    if (existing) return { error: tr('{0}.{1} punta già a {2}.', '{0}.{1} already points to {2}.', tkey(child), childCol, tkey(parent)) };
+    if (existing) return { error: tr('{0}.{1} punta già a {2}.', '{0}.{1} already points to {2}.', shown(tkey(child)), childCol, shown(tkey(parent))) };
   }
   const name = freeName(`${child.name.name}_${childCol}_fkey`, taken);
   taken.push(name);
