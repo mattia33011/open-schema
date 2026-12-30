@@ -108,7 +108,6 @@ fn copy_of_books() -> tempfile::TempDir {
     dir
 }
 
-#[cfg(debug_assertions)] // unreleased dialects open only in development builds
 #[test]
 fn a_project_keeps_its_files_byte_for_byte() {
     let dir = copy_of_books();
@@ -127,7 +126,6 @@ fn a_project_keeps_its_files_byte_for_byte() {
     assert_eq!(files(dir.path()), before);
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn an_edited_project_is_still_one_for_sqlite() {
     let dir = copy_of_books();
@@ -160,7 +158,6 @@ fn an_edited_project_is_still_one_for_sqlite() {
 }
 
 /// Every edit here reads back well: SQLite is the one that would refuse the table.
-#[cfg(debug_assertions)]
 #[test]
 fn edits_that_sqlite_refuses_are_refused() {
     let set = |kind: &str, value: &str| ColumnUpdate { data_type: (kind == "type").then(|| value.into()), default: (kind == "default").then(|| Edit::Set(value.into())), ..Default::default() };
@@ -231,7 +228,6 @@ fn edits_that_sqlite_refuses_are_refused() {
 }
 
 /// The edits an end-to-end test of the app sends (`app/e2e/sqlite.spec.ts`), on real files.
-#[cfg(debug_assertions)]
 #[test]
 fn the_edits_of_the_app_are_saved_and_reopened() {
     let dir = tempfile::tempdir().unwrap();
@@ -266,7 +262,6 @@ CREATE TABLE Author (
     assert_eq!(db.query_row("SELECT max(id) || ' ' || max(\"Birth Year\") FROM Author", [], |r| r.get::<_, String>(0)).unwrap(), "2 1.5");
 }
 
-#[cfg(debug_assertions)]
 #[test]
 fn files_that_are_not_valid_are_left_alone() {
     let dir = copy_of_books();

@@ -1,7 +1,9 @@
-Avant une mise à jour, l'application affiche maintenant les nouveautés dans votre langue.
+L'application fonctionne maintenant aussi avec SQLite, en plus de PostgreSQL.
 
-- Les nouveautés suivent la langue choisie dans l'application : anglais, italien, espagnol, français, allemand ou néerlandais.
-- Elles sont présentées dans une liste que vous pouvez faire défiler, et non plus en texte brut.
-- Dans une page exportée, un lien cliqué pendant que la page défile encore n'est plus ignoré.
+- *Nouveau Projet* demande la base de données. Un Projet SQLite a les diagrammes, la documentation, la synchronisation, l'application des changements et la revue des agents.
+- Avant de reconstruire une table SQLite, l'application vérifie les lignes, copie la base et montre ce qui sera perdu.
+- Un Projet SQLite demande cette version : les précédentes, jusqu'à la 0.1.4, l'ouvrent comme PostgreSQL.
+- PostgreSQL : synchroniser et appliquer comprennent beaucoup plus de cas, avec moins de fausses différences.
+- *Analyser* demande à l'agent le rapport dans votre langue.
 
 Début de développement : gardez votre Projet dans Git.

@@ -7,7 +7,7 @@ import type { AgentsStatus, ApplyView, Outcome, CloneScan, CompareView, Datasour
 
 export interface E2EState {
   view: ProjectView;
-  /** The databases a Project can be for (default: PostgreSQL alone, as in the released app). */
+  /** The databases a Project can be for (default: PostgreSQL alone). */
   dialects?: DialectInfo[];
   calls: { cmd: string; args: unknown }[];
   update?: { version: string; notes: Record<string, string> };

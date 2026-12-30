@@ -163,7 +163,7 @@ fn files_named_after_a_dialect_are_read_like_any_other() {
 
 #[test]
 fn fixtures_are_already_canonical() {
-    for (dir, name) in [("fixtures", "shop"), ("fixtures", "pagila"), ("fixtures", "adventureworks"), ("examples", "library"), ("examples", "clinic"), ("examples", "school")] {
+    for (dir, name) in [("fixtures", "shop"), ("fixtures", "pagila"), ("fixtures", "adventureworks"), ("examples", "library"), ("examples", "clinic"), ("examples", "school"), ("examples", "recipes")] {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(dir).join(name);
         let p = Project::open(&root).unwrap();
         assert!(p.issues.iter().all(|i| i.severity != Severity::Error), "{name}: {:?}", p.issues);

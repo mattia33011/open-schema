@@ -216,7 +216,6 @@ mod tests {
         assert!(issues.is_empty() && schema.tables.len() == 2 && schema.table_sources.len() == 2 && schema.opaque.len() == 3, "{schema:?}");
         let plain = vec![PlainTable { table: schema.tables.values().next().unwrap().clone(), options: vec!["fillfactor=50".into()], attached: None }];
         same(ReadSchema { schema, plain, warnings: vec!["w".into()], commented: vec![] });
-        #[cfg(debug_assertions)] // Other dialects are read only in development builds.
         same(ReadSchema { schema: Schema { dialect: open_schema_core::dialect::Dialect::Sqlite, ..Schema::default() }, plain: vec![], warnings: vec![], commented: vec![] });
         same(Server { version: "18.1".into(), database: "shop".into() });
         same(vec![Ran { result: Ok(Some(3)), ms: 2, notices: vec!["NOTICE: n".into()] }, Ran { result: Err("boom".into()), ms: 0, notices: vec![] }]);

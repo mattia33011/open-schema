@@ -32,7 +32,7 @@ impl Dialect {
 
     /// Whether distributed builds open it.
     pub fn released(self) -> bool {
-        self == Self::Postgres
+        matches!(self, Self::Postgres | Self::Sqlite)
     }
 
     /// Whether this build opens it: unreleased dialects open in tests and development builds

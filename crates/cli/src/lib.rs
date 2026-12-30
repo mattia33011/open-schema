@@ -28,12 +28,12 @@ Commands:
   mcp                      MCP server on stdio, for coding agents
   agent-setup              how to connect a coding agent (Markdown)
   lint [--strict]          problems of the Project (exit 1 if errors, or warnings with --strict)
-  ddl [--dialect postgres] the whole schema as a SQL script
+  ddl                      the whole schema as a SQL script, in the SQL of the Project
   diff --env <env>         differences with the environment's database (exit 1 if any)
   sync --env <env>         import the database's changes into the Project (exit 1 if conflicts remain)
   plan --env <env>         the migration script Applica would run [--concurrently] [--not-valid]
-  apply --env <env>        run it [--confirm <database>] [--allow-destructive] [--concurrently] [--not-valid]
-  migrate                  Flyway migrations [--baseline] [--force] [--from <ref>] [--from-env <env>] [--allow-destructive] [--desc <text>]
+  apply --env <env>        run it [--confirm <database>] [--allow-destructive] [--no-backup] [--concurrently] [--not-valid]
+  migrate                  Flyway migrations, for PostgreSQL [--baseline] [--force] [--from <ref>] [--from-env <env>] [--allow-destructive] [--desc <text>]
   docs --out <file.html>   the documentation as one offline HTML file
   version                  the version
 ";

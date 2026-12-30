@@ -2,23 +2,23 @@
 
 # open-schema
 
-A visual PostgreSQL schema modeller: ER diagrams over plain, reviewable SQL files in Git. Coding agents
+A visual schema modeller for PostgreSQL and SQLite: ER diagrams over plain, reviewable SQL files in Git. Coding agents
 can propose changes to the model; you accept or reject each one.
 
 <p align="center"><a href="https://mattia33011.github.io/open-schema/"><b>Website</b></a> · <a href="https://mattia33011.github.io/open-schema/docs/"><b>Documentation</b></a> · <a href="#install"><b>Install</b></a> · <a href="https://github.com/mattia33011/open-schema/releases/latest"><b>Download</b></a></p>
 
 <p align="center"><a href="https://mattia33011.github.io/open-schema/"><img src="site/app-en.png" width="880" alt="The open-schema window: an ER diagram of six PostgreSQL tables, two of them changed by a coding agent and waiting for Accept or Reject"></a></p>
 
-- **Schema as SQL.** Every table is a canonical PostgreSQL file (`schema/<schema>/<table>.sql`),
+- **Schema as SQL.** Every table is a canonical file in the SQL of your database (`schema/<schema>/<table>.sql`),
   readable and diff-friendly. Views, functions and anything the editor does not model are kept
   exactly as written.
 - **Diagrams as YAML.** Each diagram (`diagrams/*.yaml`) is a view over some of the tables:
   positions, colours, notes.
 - **Desktop app.** Tauri 2 + React, with a Rust core that reads, edits and writes the Project.
 
-> **Status:** early development. PostgreSQL datasources (sync, apply), coding agents (MCP), HTML
-> export, Git and Flyway migrations (`open-schema migrate`) are available. MySQL/MariaDB output is
-> planned. The interface is in English, Italian, Spanish, French, German and Dutch: it starts in
+> **Status:** early development. PostgreSQL and SQLite datasources (sync, apply), coding agents (MCP), HTML
+> export, Git and Flyway migrations for PostgreSQL (`open-schema migrate`) are available. [SQLite](#sqlite)
+> needs version 0.1.5. MySQL/MariaDB output is planned. The interface is in English, Italian, Spanish, French, German and Dutch: it starts in
 > English, and the language you choose stays ([names in Italian](#interface-names)).
 
 ## Install
@@ -124,6 +124,30 @@ does the same on request. Only packages signed with the project's key are instal
   Without it they are never a difference, and a view that Apply has to create again gets its own back.
   `open-schema migrate` cannot know them: its file says which views lose them.
 
+## SQLite
+
+From version 0.1.5. Up to 0.1.4 the app opens a SQLite Project as if it were PostgreSQL: update before you
+share one.
+
+- **A Project for SQLite.** *New Project* asks for the database. The files are written in SQLite's own SQL, in
+  `schema/main/`: `STRICT`, `WITHOUT ROWID`, `AUTOINCREMENT`, `COLLATE` and `ON CONFLICT` are kept, compared and
+  shown. They are changed in the SQL file. Virtual tables are kept as text.
+- **Comments.** SQLite has none, so they stay in the Project, on the line above the table or the column:
+  `-- @comment As on the cover.` The `--` comments in the text of the database are not imported.
+- **Datasources** have a `path`, absolute or starting with `~/`, in place of host, user and password. The app
+  makes a new, empty file only when you ask: a path that does not exist is an error.
+- **Apply** always runs in one transaction. What SQLite cannot change in place is done by making the table again
+  with its rows, indexes and triggers. Before that you see why, how many rows are copied, and how many `--`
+  comments leave the database.
+- **Rows first.** Rows that break a new rule (a `NOT NULL`, a unique key, a foreign key) stop Apply before it
+  starts, and you can open them. Values that would change with a new type are counted and confirmed.
+- **Backup.** Before a table is made again or data is lost, the database is copied beside itself, as
+  `shop.backup-<date>.db`. You can turn it off (`--no-backup` on the command line). Backups are never deleted.
+- **Checks before the commit.** The rows are as many as before, no foreign key is newly broken, views and
+  triggers still work. If one fails, everything is undone.
+- **Not available:** Flyway migrations, the conversion of DDL from other databases, usage statistics, and
+  what SQLite does not have (schemas, owners, privileges).
+
 ## Coding agents
 
 - **Connect coding agent** adds an `open-schema` MCP server entry to the Project's own config for
@@ -184,7 +208,7 @@ The app binary is also the `open-schema` command (the app can install it on the 
 
 ```sh
 open-schema lint [--strict]          # exit 1 on errors (or warnings with --strict)
-open-schema ddl --dialect postgres   # the whole schema, dependency-ordered
+open-schema ddl                      # the whole schema, dependency-ordered
 open-schema diff --env dev           # differences with the environment's database (exit 1 if any)
 open-schema sync --env dev           # import the database's changes into the Project
 open-schema plan --env test          # the migration script that apply would run
@@ -199,11 +223,12 @@ open-schema version
 `--json` prints machine-readable output, `--project <dir>` picks the Project (default: the nearest
 folder upwards with `open-schema.yaml`). Exit codes: 0 ok, 1 something found, 2 wrong usage,
 3 runtime or connection error. `apply` refuses `read_only` datasources and, without
-`--allow-destructive`, any plan that drops data.
+`--allow-destructive`, any plan that drops data. On SQLite it makes a backup first, unless you pass
+`--no-backup`.
 
 ## Flyway migrations
 
-`open-schema migrate` writes Flyway migration files from the Project. It only writes files, except
+`open-schema migrate` writes Flyway migration files from a PostgreSQL Project. It only writes files, except
 that `--from-env` reads the database of that environment.
 
 - **Files.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` for each change. Views, functions and triggers
@@ -267,7 +292,7 @@ diagrams/<diagram>.yaml
 ```
 
 `dialect` is the SQL the schema files are written in, fixed when the Project is created; a Project
-without it is PostgreSQL, the only dialect supported for now. Any other value is refused.
+without it is PostgreSQL. The values are `postgres` and `sqlite`; any other is refused.
 
 You can write SQL by hand or paste a `pg_dump` into any file under `schema/`: when the app saves,
 each object moves to its canonical file. Metadata that SQL cannot express goes in annotations on
@@ -325,7 +350,7 @@ cd app && npx vitest run --coverage && npm run e2e       # UI unit and end-to-en
 
 The fixtures in `fixtures/` (a synthetic `shop` schema, Pagila, AdventureWorks) are opened,
 checked to be canonical, and applied to an empty PostgreSQL 18 in Docker.
-`examples/` holds three small Projects (`library`, `clinic`, `school`) to open in the app; they are
+`examples/` holds four small Projects (`library`, `clinic`, `school`, and `recipes` for SQLite) to open in the app; they are
 checked to be canonical too.
 
 ## Releasing
