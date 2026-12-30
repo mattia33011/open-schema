@@ -1,0 +1,84 @@
+[
+  {
+    "id": "postgres",
+    "label": "PostgreSQL",
+    "capabilities": {
+      "source": "server",
+      "schemas": true,
+      "roles": true,
+      "comments": true,
+      "transactional_ddl": true,
+      "apply": {
+        "single_transaction": true,
+        "concurrently": true,
+        "not_valid": true
+      },
+      "objects": [
+        "extension",
+        "schema",
+        "type",
+        "sequence",
+        "function",
+        "view",
+        "trigger"
+      ],
+      "types": [
+        "bigint",
+        "integer",
+        "smallint",
+        "numeric",
+        "real",
+        "double precision",
+        "varchar(255)",
+        "char(1)",
+        "text",
+        "boolean",
+        "date",
+        "time",
+        "timestamp",
+        "timestamptz",
+        "interval",
+        "uuid",
+        "jsonb",
+        "bytea",
+        "text[]"
+      ],
+      "max_name": 63,
+      "identity": true,
+      "native_options": false,
+      "import": true
+    }
+  },
+  {
+    "id": "sqlite",
+    "label": "SQLite",
+    "capabilities": {
+      "source": "file",
+      "schemas": false,
+      "roles": false,
+      "comments": false,
+      "transactional_ddl": true,
+      "apply": {
+        "single_transaction": false,
+        "concurrently": false,
+        "not_valid": false
+      },
+      "objects": [
+        "view",
+        "trigger"
+      ],
+      "types": [
+        "INTEGER",
+        "TEXT",
+        "REAL",
+        "BLOB",
+        "NUMERIC",
+        ""
+      ],
+      "max_name": null,
+      "identity": false,
+      "native_options": true,
+      "import": false
+    }
+  }
+]

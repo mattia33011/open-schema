@@ -1,6 +1,9 @@
-import { describe, expect, it, test } from 'vitest';
+import { afterEach, describe, expect, it, test } from 'vitest';
 import type { ProjectView, Table } from '../api/bindings';
-import { diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
+import { textType, diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
+import { defaultSchema, hasSchemas, showSchemas, shown } from './names';
+import { SQLITE } from '../e2e/dialects';
+import { targetLabel } from './review';
 
 const table = (schema: string, name: string, extra: Partial<Table> = {}): Table => ({
   name: { schema, name }, columns: [column('id', 'bigint', { not_null: true })], constraints: [], foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [], ...extra,
@@ -253,5 +256,23 @@ describe('tables with errors', () => {
     expect(bad({ object: 'store.order' })).toEqual(['store.order']);
     expect(bad({ object: 'store.order.id', file: 'schema/all.sql' })).toEqual(['store.order']);
     expect(bad({ object: 'store.order', severity: 'Warning' })).toEqual([]);
+  });
+});
+
+describe('a database without schemas', () => {
+  afterEach(() => showSchemas(true));
+  it('shows names alone, and only there', () => {
+    expect([shown('main.orders'), defaultSchema()]).toEqual(['main.orders', 'public']);
+    showSchemas(false);
+    expect(hasSchemas()).toBe(false);
+    expect([shown('main.orders'), shown('main.a.b'), shown('v_x'), defaultSchema()]).toEqual(['orders', 'a.b', 'v_x', 'main']);
+    expect(targetLabel({ kind: 'Column', table: { schema: 'main', name: 'orders' }, name: 'id' })).toBe('orders.id');
+  });
+  it('a new table has the key of the database, and names as long as it takes', () => {
+    const caps = SQLITE.capabilities;
+    const v = { tables: [], objects: [] } as unknown as Parameters<typeof newTable>[0];
+    expect(newTable(v, 'main', caps).columns).toEqual([column('id', 'INTEGER')]);
+    expect([textType(caps), textType()]).toEqual(['TEXT', 'text']);
+    expect(nameError('à'.repeat(32), [], caps.max_name)).toBeUndefined();
   });
 });

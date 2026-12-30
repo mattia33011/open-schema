@@ -1,10 +1,11 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
 import { Braces, Check, ChevronDown, ChevronRight, Eye, FolderOutput, FolderPlus, FunctionSquare, LayoutGrid, List, Network, Pencil, Plus, Search, Table2, Trash2, TriangleAlert, X } from 'lucide-react';
 import type { ProjectView } from '../api/bindings';
 import { startDrag, startTableDrag } from '../lib/tableDrag';
 import { diagramList, MAIN_DIAGRAM, schemaColor, schemasOf, tkey } from '../lib/model';
 import { ContextMenu, Menu, Resizer } from './ui';
 import { tr } from '../lib/lang';
+import { hasSchemas } from '../lib/names';
 
 interface Props {
   view: ProjectView;
@@ -125,6 +126,7 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
   const diagOpen = !folded.includes('diagrams'), schemaOpen = !folded.includes('schema');
   const match = (s: string) => s.toLowerCase().includes(q.toLowerCase());
   const schemas = schemasOf(view);
+  const plain = !hasSchemas();
   const anyMatch = view.tables.some((t) => match(t.name.name)) || view.objects.some((o) => o.name && match(o.name.name));
   return (
     <aside className="sidebar">
@@ -148,8 +150,17 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
           const tables = view.tables.filter((t) => t.name.schema === s && match(t.name.name));
           const objects = view.objects.filter((o) => o.name?.schema === s && match(o.name.name));
           if (q && !tables.length && !objects.length) return null;
+          const others = (indent: number) => KINDS().map(([kind, label, icon]) => {
+            const list = objects.filter((o) => o.kind === kind);
+            if (!list.length) return null;
+            return (
+              <Group key={kind} label={label} count={list.length} indent={indent} force={!!q}>
+                {list.map((o) => <div key={`${kind}:${o.name!.name}`} className="tree-row" style={{ paddingLeft: indent + 18 }} title={o.file ?? undefined}>{icon}<span className="grow mono">{o.name!.name}</span></div>)}
+              </Group>
+            );
+          });
           return (
-            <Group key={s} label={s} dot={schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={tr('Nuova tabella in {0}', 'New table in {0}', s)}>
+            <Fragment key={s}><Group label={plain ? tr('Tabelle', 'Tables') : s} dot={plain ? undefined : schemaColor(s)} count={tables.length} indent={8} open={s === schemas[0] || schemas.length < 4} force={!!q} action={() => onAddTable(s)} actionLabel={plain ? tr('Nuova tabella', 'New table') : tr('Nuova tabella in {0}', 'New table in {0}', s)}>
               {tables.map((t) => {
                 const k = tkey(t);
                 return (
@@ -161,16 +172,8 @@ export function Sidebar({ view, selected, bad, onSelect, onAddTable, diagramsHei
                   </button>
                 );
               })}
-              {KINDS().map(([kind, label, icon]) => {
-                const list = objects.filter((o) => o.kind === kind);
-                if (!list.length) return null;
-                return (
-                  <Group key={kind} label={label} count={list.length} indent={24} force={!!q}>
-                    {list.map((o) => <div key={`${kind}:${o.name!.name}`} className="tree-row" style={{ paddingLeft: 42 }} title={o.file ?? undefined}>{icon}<span className="grow mono">{o.name!.name}</span></div>)}
-                  </Group>
-                );
-              })}
-            </Group>
+              {!plain && others(24)}
+            </Group>{plain && others(8)}</Fragment>
           );
         })}
       </div>

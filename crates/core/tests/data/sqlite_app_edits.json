@@ -1,0 +1,11 @@
+[
+  {"kind": "Model", "op": "CreateTable", "table": {"name": {"schema": "main", "name": "nuova_tabella"}, "columns": [{"name": "id", "data_type": "INTEGER", "not_null": false, "default": null, "identity": null, "generated": null, "collation": null, "comment": null, "annotations": []}], "constraints": [{"name": "nuova_tabella_pkey", "kind": {"PrimaryKey": {"columns": ["id"]}}, "annotations": []}], "foreign_keys": [], "indexes": [], "comment": null, "owner": null, "annotations": []}},
+  {"kind": "Model", "op": "RenameTable", "table": {"schema": "main", "name": "nuova_tabella"}, "new_name": {"schema": "main", "name": "a name that is longer than the 63 bytes of PostgreSQL, which SQLite takes"}},
+  {"kind": "Model", "op": "RenameTable", "table": {"schema": "main", "name": "a name that is longer than the 63 bytes of PostgreSQL, which SQLite takes"}, "new_name": {"schema": "main", "name": "Author"}},
+  {"kind": "Model", "op": "SetComment", "table": {"schema": "main", "name": "Author"}, "column": null, "comment": "Who writes"},
+  {"kind": "Model", "op": "AddColumn", "table": {"schema": "main", "name": "Author"}, "column": {"name": "colonna", "data_type": "TEXT", "not_null": false, "default": null, "identity": null, "generated": null, "collation": null, "comment": null, "annotations": []}, "position": null},
+  {"kind": "Model", "op": "AlterColumn", "table": {"schema": "main", "name": "Author"}, "column": "colonna", "update": {"data_type": "REAL", "not_null": null, "default": null, "identity": null, "comment": null}},
+  {"kind": "Model", "op": "AlterColumn", "table": {"schema": "main", "name": "Author"}, "column": "colonna", "update": {"data_type": null, "not_null": null, "default": {"kind": "Set", "value": "1.5"}, "identity": null, "comment": null}},
+  {"kind": "Model", "op": "RenameColumn", "table": {"schema": "main", "name": "Author"}, "column": "colonna", "new_name": "Birth Year"},
+  {"kind": "Model", "op": "SetComment", "table": {"schema": "main", "name": "Author"}, "column": "id", "comment": "Given by SQLite"}
+]

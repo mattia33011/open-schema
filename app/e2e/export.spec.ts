@@ -94,3 +94,12 @@ test('one diagram exported alone: explorable on top, the documentation of its ta
   await expect.poll(async () => (await page.locator('.tnode').first().boundingBox())!.y).toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });
+
+test('the page of a database without schemas shows names alone', async ({ page }) => {
+  const inMain = <T extends Table>(t: T): T => ({ ...t, name: { ...t.name, schema: 'main' }, foreign_keys: t.foreign_keys.map((f) => ({ ...f, ref_table: { ...f.ref_table, schema: 'main' } })) });
+  await load(page, { ...DOC, plain_names: true, tables: [inMain(users), inMain(orders)], views: { 'main.users': ['main.v_users'] }, diagrams: {} });
+  await expect(page.getByRole('article', { name: 'Documentazione users' })).toContainText('v_users');
+  await page.getByRole('button', { name: 'orders', exact: true }).first().click();
+  await expect(page.getByRole('article', { name: 'Documentazione orders' })).toContainText('→ users');
+  await expect(page.locator('#root')).not.toContainText(/\bmain\b/);
+});

@@ -37,6 +37,7 @@ import { DiffDialog } from './components/DiffDialog';
 import { TableRowsDialog } from './components/TableRowsDialog';
 import { SchemaPickDialog } from './components/SchemaPickDialog';
 import { SyncChoiceDialog } from './components/SyncChoiceDialog';
+import { defaultSchema, showSchemas, shown as named } from './lib/names';
 import { lang as currentLang, setLang, tr, useLang, type Lang } from './lib/lang';
 
 /** DDL from another dialect waiting to be imported: pasted on the canvas, or in the Importa dialog. */
@@ -60,6 +61,7 @@ export default function App() {
   const [dialects, setDialects] = useState<DialectInfo[]>([]);
   const [creating, setCreating] = useState(false);
   const dialect = dialects.find((d) => d.id === view?.dialect);
+  showSchemas(dialect?.capabilities.schemas ?? true);
   const [selected, setSelected] = useState<string>();
   const [justAdded, setJustAdded] = useState<string>();
   const [error, setError] = useState<string>();
@@ -231,7 +233,7 @@ export default function App() {
   };
   // The labels are part of the groups: a new language makes them again.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const groups = useMemo(() => reviewGroups(review), [review, lang]);
+  const groups = useMemo(() => reviewGroups(review), [review, lang, dialect]);
   const marks = useMemo(() => reviewMarks(groups), [groups]);
   const hasPanel = running || review.length > 0, panelOn = hasPanel && !panelHidden;
   if (!hasPanel && panelHidden) setPanelHidden(false); // hidden once, not for the next agent or the next changes
@@ -271,7 +273,7 @@ export default function App() {
 
   const addTable = async (schema: string, at?: Pos) => {
     if (!view) return;
-    const t = newTable(view, schema);
+    const t = newTable(view, schema, dialect?.capabilities);
     const placed = shown.map((x) => ({ ...(layout.get(tkey(x)) ?? { x: 0, y: 0 }), ...nodeSize(x) }));
     const pos = freeSpot(placed, nodeSize(t), at ?? { x: 40, y: 40 });
     const err = await apply([{ kind: 'Model', op: 'CreateTable', table: t }, ...placeOps(view, tkey(t), pos, diagramPath, layout)]);
@@ -288,7 +290,7 @@ export default function App() {
   const usagesOf = (key: string) => (usages?.key === key ? usages.list : undefined);
   /** Views, functions and triggers keep their text: after a rename or drop they must be fixed by hand. */
   const byHand = (key: string) => (usagesOf(key) ?? []).filter((u) => ['view', 'function', 'trigger'].includes(u.kind));
-  const handList = (list: Usage[]) => (list.length ? <><br /><br />{tr('Da aggiornare a mano: ', 'To update by hand: ')}<span className="mono">{list.map((u) => u.object).join(', ')}</span>.</> : null);
+  const handList = (list: Usage[]) => (list.length ? <><br /><br />{tr('Da aggiornare a mano: ', 'To update by hand: ')}<span className="mono">{list.map((u) => named(u.object)).join(', ')}</span>.</> : null);
 
   /** Renames (or moves to another schema). When views, functions or triggers use the table, the user
    * confirms first; the promise resolves once the answer is in (an error text when cancelled). */
@@ -305,7 +307,7 @@ export default function App() {
     return new Promise((resolve) => {
       let answered = false;
       setConfirm({
-        title: tr('Rinominare {0} in {1}?', 'Rename {0} to {1}?', key, dest), confirmLabel: tr('Rinomina', 'Rename'),
+        title: tr('Rinominare {0} in {1}?', 'Rename {0} to {1}?', named(key), named(dest)), confirmLabel: tr('Rinomina', 'Rename'),
         body: <>{tr('Chiavi esterne, indici e diagrammi si aggiornano da soli; il nome precedente resta come ', 'Foreign keys, indexes and diagrams update by themselves; the previous name stays as ')}<span className="mono">@prior</span>.{handList(hand)}{tr(' Saranno segnalati come riferimenti da aggiornare.', ' They will be reported as references to update.')}</>,
         onConfirm: () => { answered = true; void go().then(resolve); },
         onCancel: () => { if (!answered) resolve(tr('Rinomina annullata', 'Rename cancelled')); },
@@ -316,8 +318,8 @@ export default function App() {
   const askDeleteTable = (key: string) => {
     const refs = tables.filter((t) => tkey(t) !== key && t.foreign_keys.some((f) => `${f.ref_table.schema}.${f.ref_table.name}` === key)).map(tkey);
     setConfirm({
-      title: tr('Eliminare {0}?', 'Delete {0}?', key), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
-      body: <>{tr('Il file della tabella viene rimosso dal Progetto', 'The table\'s file is removed from the Project')}{refs.length ? <>{tr(', insieme alle chiavi esterne di ', ', together with the foreign keys of ')}<span className="mono">{refs.join(', ')}</span></> : ''}{tr('. Puoi annullare con Ctrl+Z.', '. You can undo it with Ctrl+Z.')}{handList(byHand(key))}</>,
+      title: tr('Eliminare {0}?', 'Delete {0}?', named(key)), confirmLabel: tr('Elimina tabella', 'Delete table'), danger: true,
+      body: <>{tr('Il file della tabella viene rimosso dal Progetto', 'The table\'s file is removed from the Project')}{refs.length ? <>{tr(', insieme alle chiavi esterne di ', ', together with the foreign keys of ')}<span className="mono">{refs.map(named).join(', ')}</span></> : ''}{tr('. Puoi annullare con Ctrl+Z.', '. You can undo it with Ctrl+Z.')}{handList(byHand(key))}</>,
       onConfirm: async () => { if (!(await apply([{ kind: 'Model', op: 'DropTable', table: parseKey(key, tables) }]))) setSelected(undefined); },
     });
   };
@@ -517,7 +519,7 @@ export default function App() {
       if (mod && k === 'z') { e.preventDefault(); travel(e.shiftKey ? 'redo' : 'undo'); }
       else if (mod && k === 'y') { e.preventDefault(); travel('redo'); }
       else if (!mod && (e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); askDeleteTable(selected); }
-      else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); addTable(selected ? parseKey(selected, tables).schema : 'public'); }
+      else if (!mod && !e.altKey && k === 'n') { e.preventDefault(); addTable(selected ? parseKey(selected, tables).schema : defaultSchema()); }
       else if (e.key === 'Escape') setSelected(undefined);
     };
   });
@@ -557,7 +559,7 @@ export default function App() {
         <TopBar
           projectName={view?.name} saving={saving} canUndo={!!view?.can_undo} canRedo={!!view?.can_redo}
           onUndo={() => travel('undo')} onRedo={() => travel('redo')} onDdl={showDdl}
-          onImport={() => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
+          onImport={dialect?.capabilities.import === false ? undefined : () => startImport({ mode: 'dialog', source: '', at: null, dialect: null, review: null })}
           mode={mode} onMode={setMode}
           onOpenOther={openProject} onCloseProject={view ? closeProject : undefined}
           theme={theme} onTheme={setTheme} lang={lang} onLang={changeLang} onUpdates={update.open}
@@ -588,8 +590,8 @@ export default function App() {
               <Canvas tables={shown} layout={layout} bad={bad} review={marks} reading={agentReading} reviewAt={groups.find((g) => g.key === reviewKey)?.table}
                 reviewBar={groups.length > 0 && !pending && <ReviewBar groups={groups} at={reviewKey} onGo={(g) => showChange(g.key)} onAccept={(g) => void answer(g, 'Accept')} onReject={(g) => void answer(g, 'Reject')} />}
                 selected={selected} onSelect={setSelected}
-                onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected, tables).schema : 'public', at)}
-                ghosts={ghosts} onDdl={pending?.mode === 'dialog' ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
+                onMoved={(k, p) => apply(placeOps(view, k, p, diagramPath, layout), `move:${k}`)} onAddTable={(at) => addTable(selected ? parseKey(selected, tables).schema : defaultSchema(), at)}
+                ghosts={ghosts} onDdl={pending?.mode === 'dialog' || dialect?.capabilities.import === false ? undefined : (source, at) => startImport({ mode: 'canvas', source, at, dialect: null, review: null })}
                 diagram={diagram} path={diagramPath}
                 onDiagramOps={(ops, key) => apply([...(diagram ? [] : createOps(diagramPath, layout)), ...ops], key)}
                 onAskName={(title, initial, done) => setPrompt({ title, label: tr('Nome', 'Name'), initial, confirmLabel: 'OK', onConfirm: done, onClose: () => setPrompt(null) })}
@@ -604,8 +606,8 @@ export default function App() {
                 <ImportPanel state={pending.review} conflicts={importConflicts} busy={importing || converting}
                   onChange={(review) => setPending({ ...pending, review })} onDialect={setDialect} style={nameStyle} onStyle={changeStyle} onImport={doImport} onCancel={() => setPending(null)} />
               )}
-              {selTable && !pending && (
-                <Inspector key={selected} floating={floating} table={selTable} onReadData={readData && (() => readData(selected!))} tables={tables} schemas={schemasOf(view)} autoFocusName={justAdded === selected}
+              {selTable && dialect && !pending && (
+                <Inspector key={selected} floating={floating} table={selTable} onReadData={readData && (() => readData(selected!))} tables={tables} schemas={schemasOf(view)} caps={dialect.capabilities} autoFocusName={justAdded === selected}
                   onOps={async (ops, key) => {
                     const err = await apply(ops, key);
                     // A rename changes the key: follow the table.

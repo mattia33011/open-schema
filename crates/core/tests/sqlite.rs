@@ -159,6 +159,42 @@ fn an_edited_project_is_still_one_for_sqlite() {
     made_by(&tables.join("\n")).unwrap();
 }
 
+/// The edits an end-to-end test of the app sends (`app/e2e/sqlite.spec.ts`), on real files.
+#[cfg(debug_assertions)]
+#[test]
+fn the_edits_of_the_app_are_saved_and_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::new(Project::create_for(Dialect::Sqlite, dir.path(), "books").unwrap());
+    let edits: Vec<Op> = serde_json::from_str(include_str!("data/sqlite_app_edits.json")).unwrap();
+    for op in edits {
+        s.apply(vec![op], None).unwrap();
+    }
+    s.save().unwrap();
+    let sql = fs::read_to_string(dir.path().join("schema/main/Author.sql")).unwrap();
+    let expected = "-- @comment Who writes
+-- @prior a name that is longer than the 63 bytes of PostgreSQL, which SQLite takes
+-- @prior nuova_tabella
+CREATE TABLE Author (
+  -- @comment Given by SQLite
+  id INTEGER,
+  -- @prior colonna
+  \"Birth Year\" REAL DEFAULT 1.5,
+  CONSTRAINT nuova_tabella_pkey PRIMARY KEY (id)
+);
+";
+    assert_eq!(sql, expected);
+    let p = Project::open(dir.path()).unwrap();
+    assert!(p.issues.is_empty() && p.schema.tables == s.state().tables, "{:?}", p.issues);
+    // The exported page has no schema to show; that of PostgreSQL does not say it.
+    let page = |p: &Project| open_schema_core::export::embed_json(&open_schema_core::export::doc(p));
+    assert!(page(&p).contains("\"plain_names\":true") && !page(&Project::create(tempfile::tempdir().unwrap().path(), "x").unwrap()).contains("plain_names"));
+    // The key numbers itself, as an identity does in PostgreSQL.
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(&sql).unwrap();
+    db.execute_batch("INSERT INTO Author DEFAULT VALUES; INSERT INTO Author DEFAULT VALUES;").unwrap();
+    assert_eq!(db.query_row("SELECT max(id) || ' ' || max(\"Birth Year\") FROM Author", [], |r| r.get::<_, String>(0)).unwrap(), "2 1.5");
+}
+
 #[cfg(debug_assertions)]
 #[test]
 fn files_that_are_not_valid_are_left_alone() {

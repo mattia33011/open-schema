@@ -2,6 +2,7 @@
 // test sets `window.__OPEN_SCHEMA_E2E__`; never part of a production build path.
 import { mockIPC, mockWindows } from '@tauri-apps/api/mocks';
 import type { ApplyResult, Datasource, DialectInfo, Plan, PlanOptions, Step, SyncChoice, Conversion, DbsImport, Diagram, DiagramOp, ImportApplied, Op, ProjectView, ReviewItem, Table, Usage, CommitDraft, GitInfo, PullOutcome, PushOutcome, RefInfo } from '../api/bindings';
+import { POSTGRES } from './dialects';
 import type { AgentsStatus, ApplyView, Outcome, CloneScan, CompareView, DatasourcesView, FileChange, SchemaView, TestReport } from '../api/core';
 
 export interface E2EState {
@@ -54,10 +55,6 @@ export interface E2EState {
   git?: { info: GitInfo; pulls?: PullOutcome[]; pushes?: PushOutcome[]; draft?: CommitDraft; refs?: RefInfo[]; diff?: ReviewItem[] };
 }
 
-const POSTGRES: DialectInfo = {
-  id: 'postgres', label: 'PostgreSQL',
-  capabilities: { source: 'server', schemas: true, roles: true, comments: true, transactional_ddl: true, apply: { single_transaction: true, concurrently: true, not_valid: true }, objects: ['extension', 'schema', 'type', 'sequence', 'function', 'view', 'trigger'] },
-};
 const empty = (): ApplyResult['patch'] => ({ tables: [], removed_tables: [], objects: null, issues: null, diagrams: {}, removed_diagrams: [], review: null });
 
 /** Just enough of the core's diagram operations for the UI flows under test. */
@@ -192,7 +189,7 @@ export function installMock() {
             continue;
           }
           const same = (q: { schema: string; name: string }) => (x: Table) => x.name.schema === q.schema && x.name.name === q.name;
-          if (o.op === 'CreateTable') { tables.push(o.table); patch.tables.push(o.table); continue; }
+          if (o.op === 'CreateTable') { tables.push(structuredClone(o.table)); patch.tables.push(o.table); continue; }
           if (o.op === 'DropTable') { tables = tables.filter((x) => !same(o.table)(x)); patch.removed_tables.push(o.table); continue; }
           if (o.op === 'RenameTable') {
             const t = tables.find(same(o.table));

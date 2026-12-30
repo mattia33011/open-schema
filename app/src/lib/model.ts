@@ -1,7 +1,8 @@
 // Pure helpers over the core types (bindings.ts). No state, no IPC: covered by unit tests.
 import dagre from '@dagrejs/dagre';
-import type { Area, Column, Diagram, Entity, Issue, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
+import type { Area, Capabilities, Column, Diagram, Entity, Issue, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
 import { tr } from './lang';
+import { defaultSchema, shown } from './names';
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
 
@@ -59,11 +60,11 @@ export function applyPatch(view: ProjectView, patch: Patch, flags?: { can_undo: 
   return { ...view, tables, diagrams, objects: patch.objects ?? view.objects, issues: patch.issues ?? view.issues, review: patch.review ?? view.review, ...(flags ?? {}) };
 }
 
-/** Error message for a new identifier, or undefined when valid. `taken` = names in the same scope. */
-export function nameError(name: string, taken: string[]): string | undefined {
+/** Error message for a new identifier, or undefined when valid. `taken` = names in the same scope, `max` = bytes a name can have. */
+export function nameError(name: string, taken: string[], max: number | null = 63): string | undefined {
   if (!name.trim()) return tr('Il nome non può essere vuoto.', 'The name cannot be empty.');
   if (name !== name.trim()) return tr('Niente spazi all’inizio o alla fine.', 'No spaces at the start or at the end.');
-  if (new TextEncoder().encode(name).length > 63) return tr('Massimo 63 byte in PostgreSQL.', '63 bytes at most in PostgreSQL.');
+  if (max !== null && new TextEncoder().encode(name).length > max) return tr('Massimo 63 byte in PostgreSQL.', '63 bytes at most in PostgreSQL.');
   if (taken.includes(name)) return tr('Nome già usato.', 'Name already used.');
   return undefined;
 }
@@ -80,12 +81,16 @@ export const column = (name: string, data_type: string, extra: Partial<Column> =
   name, data_type, not_null: false, default: null, identity: null, generated: null, collation: null, comment: null, annotations: [], ...extra,
 });
 
-/** A new table with an identity primary key, named `nuova_tabella[_N]`. */
-export function newTable(view: ProjectView, schema: string): Table {
+/** The type of a new column that does not ask for another one. */
+export const textType = (caps?: Capabilities): string => caps?.types.find((t) => t.toLowerCase() === 'text') ?? 'text';
+
+/** A new table with a primary key that numbers itself, named `nuova_tabella[_N]`. */
+export function newTable(view: ProjectView, schema: string, caps?: Capabilities): Table {
   const name = freeName(tr('nuova_tabella', 'new_table'), view.tables.filter((t) => t.name.schema === schema).map((t) => t.name.name));
   return {
     name: { schema, name },
-    columns: [column('id', 'bigint', { not_null: true, identity: 'ByDefault' })],
+    // Without an identity the key is written alone: in SQLite an INTEGER key numbers itself.
+    columns: [column('id', caps?.types[0] ?? 'bigint', caps?.identity === false ? {} : { not_null: true, identity: 'ByDefault' })],
     constraints: [{ name: `${name}_pkey`, kind: { PrimaryKey: { columns: ['id'] } }, annotations: [] }],
     foreign_keys: [], indexes: [], comment: null, owner: null, annotations: [],
   };
@@ -93,7 +98,7 @@ export function newTable(view: ProjectView, schema: string): Table {
 
 /** Schemas in use: from tables and from opaque objects. */
 export function schemasOf(view: Pick<ProjectView, 'tables' | 'objects'>): string[] {
-  const s = new Set<string>(['public']);
+  const s = new Set<string>([defaultSchema()]);
   view.tables.forEach((t) => s.add(t.name.schema));
   view.objects.forEach((o) => o.name && o.kind !== 'extension' && s.add(o.name.schema));
   return [...s].sort();
@@ -279,10 +284,10 @@ export function searchTables(tables: Table[], q: string, limit = 20): Hit[] {
   const hits: (Hit & { rank: number })[] = [];
   for (const t of tables) {
     const r = score(t.name.name);
-    if (r >= 0) hits.push({ table: tkey(t), label: tkey(t), rank: r });
+    if (r >= 0) hits.push({ table: tkey(t), label: shown(tkey(t)), rank: r });
     for (const c of t.columns) {
       const rc = score(c.name);
-      if (rc >= 0) hits.push({ table: tkey(t), column: c.name, label: `${tkey(t)}.${c.name}`, rank: 2 + rc });
+      if (rc >= 0) hits.push({ table: tkey(t), column: c.name, label: `${shown(tkey(t))}.${c.name}`, rank: 2 + rc });
     }
   }
   return hits.sort((a, b) => a.rank - b.rank || a.label.localeCompare(b.label)).slice(0, limit).map((h) => ({ table: h.table, column: h.column, label: h.label }));

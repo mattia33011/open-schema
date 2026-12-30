@@ -86,6 +86,18 @@ pub struct Capabilities {
     /// Kinds of object, as [`crate::model::Opaque::kind`] names them; every database has tables.
     #[cfg_attr(feature = "ts", ts(type = "Array<string>"))]
     pub objects: &'static [&'static str],
+    /// The types offered for a column; the first is for the key of a new table. An empty one says that
+    /// a column may have none.
+    #[cfg_attr(feature = "ts", ts(type = "Array<string>"))]
+    pub types: &'static [&'static str],
+    /// Bytes a name can have, when there is a limit.
+    pub max_name: Option<u32>,
+    /// Whether a column can number itself, with a sequence behind it.
+    pub identity: bool,
+    /// Options of its own on tables, columns and constraints: shown, not edited.
+    pub native_options: bool,
+    /// Whether SQL of other databases is converted into it.
+    pub import: bool,
 }
 
 /// A dialect as the interface sees it: what to call it and what to show for it.
@@ -120,6 +132,14 @@ impl Dialect {
                 transactional_ddl: true,
                 apply: ApplyChoices { single_transaction: true, concurrently: true, not_valid: true },
                 objects: &["extension", "schema", "type", "sequence", "function", "view", "trigger"],
+                types: &[
+                    "bigint", "integer", "smallint", "numeric", "real", "double precision", "varchar(255)", "char(1)", "text", "boolean", "date", "time", "timestamp",
+                    "timestamptz", "interval", "uuid", "jsonb", "bytea", "text[]",
+                ],
+                max_name: Some(63),
+                identity: true,
+                native_options: false,
+                import: true,
             }),
             Self::Sqlite => Ok(Capabilities {
                 source: Source::File,
@@ -129,6 +149,11 @@ impl Dialect {
                 transactional_ddl: true,
                 apply: ApplyChoices { single_transaction: false, concurrently: false, not_valid: false },
                 objects: &["view", "trigger"],
+                types: &["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", ""],
+                max_name: None,
+                identity: false,
+                native_options: true,
+                import: false,
             }),
             Self::Mysql | Self::Mariadb | Self::Mssql => Err(self.not_read()),
         }

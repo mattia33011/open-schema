@@ -4,6 +4,7 @@ import { DocsView, TableDoc } from '../components/Docs';
 import { autoLayout, MAIN_DIAGRAM, tkey } from '../lib/model';
 import { ExportDiagram } from './ExportDiagram';
 import { tr } from '../lib/lang';
+import { shown } from '../lib/names';
 
 /** "Tutte le tabelle" when the Project has no main diagram file: every table, laid out like the app does. */
 const allTables = (doc: ExportDoc): Diagram => ({
@@ -51,7 +52,7 @@ function SingleDiagram({ doc }: { doc: ExportDoc }) {
         {tables.map((t) => {
           const k = tkey(t);
           return (
-            <section key={k} id={`doc:${k}`} aria-label={tr('Tabella {0}', 'Table {0}', k)} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
+            <section key={k} id={`doc:${k}`} aria-label={tr('Tabella {0}', 'Table {0}', shown(k))} className={lit === k ? 'doc-lit' : undefined} style={{ scrollMarginTop: 12, marginBottom: 40 }}>
               <TableDoc table={t} tables={doc.tables} usages={usagesOf(k)} onGo={goDoc} />
               <a className="btn" href="#diagram" onClick={(e) => { e.preventDefault(); scroller.current?.scrollTo({ top: 0, behavior: 'smooth' }); }}>{tr('↑ Torna al diagramma', '↑ Back to the diagram')}</a>
             </section>
