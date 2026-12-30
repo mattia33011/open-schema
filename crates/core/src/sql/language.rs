@@ -116,6 +116,10 @@ pub trait Language: Sync {
     fn same_name(&self, a: &QName, b: &QName) -> bool {
         a == b
     }
+    /// What the database would refuse in tables and objects that read well: one message each.
+    fn refused(&self, _tables: &BTreeMap<QName, Table>, _texts: &[Opaque]) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
     /// The name, quoted only when it needs to be.
     fn quote(&self, name: &str) -> String;
     /// The canonical spelling of a type. An error means it is not a type.
