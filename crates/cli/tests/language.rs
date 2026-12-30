@@ -1,5 +1,6 @@
 //! The messages in every language. In its own process, and only one test changes the language: it is one for all.
 
+use open_schema_cli::guide::analyze_prompt;
 use open_schema_core::lang::{self, Lang};
 use open_schema_core::tr;
 
@@ -37,17 +38,18 @@ fn messages_follow_the_language() {
         open_schema_cli::run(&["frobnicate".into()], std::path::Path::new("/"), &mut out, &mut err);
         String::from_utf8(err).unwrap()
     };
-    for (l, rows, command) in [
-        (Lang::En, " · 3 rows", "unknown command"),
-        (Lang::It, " · 3 righe", "comando sconosciuto"),
-        (Lang::Es, " · 3 filas", "comando desconocido"),
-        (Lang::Fr, " · 3 lignes", "commande inconnue"),
-        (Lang::De, " · 3 Zeilen", "unbekannter Befehl"),
-        (Lang::Nl, " · 3 rijen", "onbekend commando"),
+    for (l, rows, command, report) in [
+        (Lang::En, " · 3 rows", "unknown command", "English"),
+        (Lang::It, " · 3 righe", "comando sconosciuto", "Italian"),
+        (Lang::Es, " · 3 filas", "comando desconocido", "Spanish"),
+        (Lang::Fr, " · 3 lignes", "commande inconnue", "French"),
+        (Lang::De, " · 3 Zeilen", "unbekannter Befehl", "German"),
+        (Lang::Nl, " · 3 rijen", "onbekend commando", "Dutch"),
     ] {
         lang::set(l);
         assert_eq!(tr!(" · {r} righe", " · {r} rows", r = n), rows);
         assert!(unknown().contains(command), "{l:?}: {}", unknown());
+        assert!(analyze_prompt(&[]).ends_with(&format!(" Write the report in {report}.")), "{l:?}");
     }
 }
 
