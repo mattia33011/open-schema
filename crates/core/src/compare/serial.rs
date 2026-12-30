@@ -19,7 +19,7 @@ fn in_project<'a>(project: &'a Schema, q: &QName, name: &str) -> Option<&'a Colu
 /// Writes as `serial` the columns of `db` that are so in the Project, or in the baseline when the Project
 /// changed them, and takes their sequences away. Returns a warning for each sequence with options of its own.
 pub fn follow_serials(project: &Schema, base: Option<&Baseline>, db: &mut Schema) -> Vec<String> {
-    let Ok(lang) = db.dialect.script_language() else { return vec![] };
+    let Ok(lang) = db.dialect.compare_language() else { return vec![] };
     let wanted = |q: &QName, c: &Column| match in_project(project, q, &c.name) {
         Some(p) if lang.is_serial(&p.data_type) => true,
         // It says which sequence it reads: compared as it is.

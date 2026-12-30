@@ -23,7 +23,7 @@ use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource
 use crate::model::*;
 use crate::sql::write::terminate;
 use crate::sql::language::Domains;
-use crate::sql::ScriptLanguage;
+use crate::sql::CompareLanguage;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -119,7 +119,7 @@ impl CompareOptions<'_> {
     }
 }
 
-fn strip_table(t: &mut Table) {
+pub(crate) fn strip_table(t: &mut Table) {
     t.annotations.clear();
     t.columns.iter_mut().for_each(|c| c.annotations.clear());
     t.constraints.iter_mut().for_each(|c| c.annotations.clear());
@@ -148,6 +148,7 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
     let mut out = Schema { dialect: s.dialect, function_rights: s.function_rights.clone(), type_owners: s.type_owners.clone(), ..Schema::default() };
     // What the database cannot have is never a difference: only the Project has it.
     let (comments, roles) = s.dialect.capabilities().map_or((true, true), |c| (c.comments, c.roles));
+    let key_is_not_null = s.dialect.compare_language().map_or(true, |l| l.key_is_not_null());
     for (q, t) in s.tables.iter().filter(|(q, _)| keep(q)) {
         let mut t = t.clone();
         strip_table(&mut t);
@@ -156,24 +157,24 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
             t.comment = None;
             t.columns.iter_mut().for_each(|c| c.comment = None);
         }
-        let serial = |c: &Column| s.dialect.script_language().is_ok_and(|l| l.is_serial(&c.data_type));
+        let serial = |c: &Column| s.dialect.compare_language().is_ok_and(|l| l.is_serial(&c.data_type));
         // Primary key, identity and serial columns are NOT NULL whether the text says it or not.
         let pk: Vec<String> = t.constraints.iter().filter_map(|c| match &c.kind {
             ConstraintKind::PrimaryKey { columns } => Some(columns.clone()),
             _ => None,
         }).flatten().collect();
         for c in &mut t.columns {
-            c.not_null |= c.identity.is_some() || pk.contains(&c.name) || serial(c);
+            c.not_null |= c.identity.is_some() || (key_is_not_null && pk.contains(&c.name)) || serial(c);
         }
         out.tables.insert(q.clone(), t);
     }
     let kept = s.opaque.iter().filter(|o| opaque_kept(o, keep, scoped));
     let (gr, rest): (Vec<&Opaque>, Vec<&Opaque>) = kept.partition(|o| o.kind == "grant");
     out.opaque = rest.into_iter().map(|o| Opaque { annotations: vec![], source: None, ..o.clone() }).collect();
-    if let (true, Ok(lang)) = (grants && roles, s.dialect.script_language()) {
+    if let (true, Ok(lang)) = (grants && roles, s.dialect.compare_language()) {
         out.opaque.extend(grants::normalize_all(lang, &gr, role));
     }
-    if let Ok(lang) = s.dialect.script_language() {
+    if let Ok(lang) = s.dialect.compare_language() {
         lang.settle(&mut out);
     }
     out
@@ -205,7 +206,7 @@ impl Text {
     }
 }
 
-fn column_text(lang: &dyn ScriptLanguage, q: &QName, c: &Column) -> String {
+fn column_text(lang: &dyn CompareLanguage, q: &QName, c: &Column) -> String {
     let mut s = lang.write_column(c);
     if let Some(cm) = c.comment.as_ref().filter(|c| !c.is_empty()) {
         s.push_str(&format!("\n{}", lang.write_comment(q, Some(&c.name), cm)));
@@ -213,7 +214,7 @@ fn column_text(lang: &dyn ScriptLanguage, q: &QName, c: &Column) -> String {
     s
 }
 
-fn props_text(lang: &dyn ScriptLanguage, t: &Table, owner: bool) -> Option<String> {
+fn props_text(lang: &dyn CompareLanguage, t: &Table, owner: bool) -> Option<String> {
     let mut lines = vec![];
     if let Some(c) = t.comment.as_ref().filter(|c| !c.is_empty()) {
         lines.push(lang.write_comment(&t.name, None, c));
@@ -225,7 +226,7 @@ fn props_text(lang: &dyn ScriptLanguage, t: &Table, owner: bool) -> Option<Strin
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
-fn table_text(lang: &dyn ScriptLanguage, t: &Table, owner: bool) -> String {
+fn table_text(lang: &dyn CompareLanguage, t: &Table, owner: bool) -> String {
     let mut t = t.clone();
     if !owner {
         t.owner = None;
@@ -234,7 +235,7 @@ fn table_text(lang: &dyn ScriptLanguage, t: &Table, owner: bool) -> String {
 }
 
 /// The columns of the primary key; empty when it has none.
-fn primary_key(lang: &dyn ScriptLanguage, s: &Schema, table: &QName) -> Vec<String> {
+fn primary_key(lang: &dyn CompareLanguage, s: &Schema, table: &QName) -> Vec<String> {
     if !s.tables.contains_key(table) {
         let stmts: Vec<&Opaque> = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(table)).collect();
         return lang.text_primary_key(&stmts);
@@ -244,7 +245,7 @@ fn primary_key(lang: &dyn ScriptLanguage, s: &Schema, table: &QName) -> Vec<Stri
 }
 
 /// The parts of one table present on both sides; `s` is the schema it belongs to.
-fn parts(lang: &dyn ScriptLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
+fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
     let k = lang.comparable_table(t, domains);
     for (c, k) in t.columns.iter().zip(&k.columns) {
@@ -278,7 +279,7 @@ struct Owners {
 }
 
 /// A sequence with every option written out.
-fn sequence_as_text(lang: &dyn ScriptLanguage, q: &QName, stmts: &[&Opaque], owners: &Owners) -> Option<Text> {
+fn sequence_as_text(lang: &dyn CompareLanguage, q: &QName, stmts: &[&Opaque], owners: &Owners) -> Option<Text> {
     let (role, rest): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| lang.read_role(o).is_some());
     let mut s = lang.read_sequence(&rest, owners.stated_apart.get(q))?;
     let mut show = terminate(&rest[0].sql);
@@ -297,7 +298,7 @@ fn sequence_as_text(lang: &dyn ScriptLanguage, q: &QName, stmts: &[&Opaque], own
 }
 
 /// The owning columns stated apart from the sequences.
-pub(crate) fn sequence_owners(lang: &dyn ScriptLanguage, s: &Schema) -> BTreeMap<QName, String> {
+pub(crate) fn sequence_owners(lang: &dyn CompareLanguage, s: &Schema) -> BTreeMap<QName, String> {
     let mut m = BTreeMap::new();
     for (q, column) in s.opaque.iter().filter_map(|o| lang.read_sequence_owner(o)) {
         match column {
@@ -309,7 +310,7 @@ pub(crate) fn sequence_owners(lang: &dyn ScriptLanguage, s: &Schema) -> BTreeMap
 }
 
 /// Groups of opaque statements (and GRANTs per object) by key.
-fn objects(lang: &dyn ScriptLanguage, s: &Schema, domains: &Domains, owners: &Owners) -> BTreeMap<ItemKey, Text> {
+fn objects(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, owners: &Owners) -> BTreeMap<ItemKey, Text> {
     let mut groups: BTreeMap<ItemKey, Vec<&Opaque>> = BTreeMap::new();
     for o in &s.opaque {
         let Some(n) = &o.name else { continue };
@@ -343,7 +344,7 @@ fn priors(anns: &[Annotation]) -> impl Iterator<Item = &str> {
 
 /// A rename declared in the Project, as Postgres does it: the table's triggers move with it.
 pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
-    if let (true, Ok(lang)) = (s.tables.contains_key(from), s.dialect.script_language()) {
+    if let (true, Ok(lang)) = (s.tables.contains_key(from), s.dialect.compare_language()) {
         for o in s.opaque.iter_mut().filter(|o| o.kind == "trigger") {
             if let Ok(sql) = lang.rename_table_in_trigger(&o.sql, from, to) {
                 o.sql = sql;
@@ -359,7 +360,7 @@ pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
 /// Renames a table as `RenameTable` does: its indexes and the foreign keys pointing at it follow.
 /// Triggers, kept as text, stay: a rename only guessed leaves their difference to Sync.
 pub(crate) fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
-    let Ok(lang) = s.dialect.script_language() else { return };
+    let Ok(lang) = s.dialect.compare_language() else { return };
     if let Some(mut t) = s.tables.remove(from) {
         t.name = to.clone();
         for i in &mut t.indexes {
@@ -377,7 +378,7 @@ pub(crate) fn rename_table_only(s: &mut Schema, from: &QName, to: &QName) {
 /// Renames a column as `RenameColumn` does: keys, checks, indexes and foreign keys follow.
 pub(crate) fn rename_column_in(s: &mut Schema, q: &QName, from: &str, to: &str) {
     let rename = |cols: &mut Vec<String>| cols.iter_mut().filter(|c| *c == from).for_each(|c| *c = to.to_string());
-    let Ok(lang) = s.dialect.script_language() else { return };
+    let Ok(lang) = s.dialect.compare_language() else { return };
     let Some(t) = s.tables.get_mut(q) else { return };
     let Some(c) = t.columns.iter_mut().find(|c| c.name == from) else { return };
     c.name = to.to_string();
@@ -409,11 +410,11 @@ pub(crate) fn rename_column_in(s: &mut Schema, q: &QName, from: &str, to: &str) 
 }
 
 /// Columns that identify a table for a rename guess: names and definitions, not comments.
-fn shape(lang: &dyn ScriptLanguage, t: &Table) -> BTreeSet<String> {
+fn shape(lang: &dyn CompareLanguage, t: &Table) -> BTreeSet<String> {
     t.columns.iter().map(|c| lang.write_column(c)).collect()
 }
 
-fn column_shape(lang: &dyn ScriptLanguage, c: &Column) -> String {
+fn column_shape(lang: &dyn CompareLanguage, c: &Column) -> String {
     lang.write_column(&Column { name: String::new(), ..c.clone() })
 }
 
@@ -442,7 +443,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     if project.dialect != db.dialect {
         return Err(crate::tr!("Schemi di due dialetti ({} e {}): non si possono confrontare", "Schemas of two dialects ({} and {}) cannot be compared", project.dialect, db.dialect));
     }
-    let lang = project.dialect.script_language()?;
+    let lang = project.dialect.compare_language()?;
     let mut s = Sides { p: prepare_project(project, o), d: prepare_db(db, o), bp: Schema::default(), bd: Schema::default() };
     if let Some(b) = base {
         s.bp = b.project.clone();
@@ -537,7 +538,8 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
         }
     }
     // `OWNER TO` of objects kept as text counts only where the Project states one, as for tables.
-    let owner_stmt = |o: &Opaque| lang.comparable_statement(&o.sql).contains(" OWNER TO ");
+    let roles = project.dialect.capabilities()?.roles;
+    let owner_stmt = |o: &Opaque| roles && lang.comparable_statement(&o.sql).contains(" OWNER TO ");
     let stated: BTreeSet<(String, QName)> = s.p.opaque.iter().filter(|x| owner_stmt(x)).filter_map(|o| o.name.clone().map(|n| (group_kind(&o.kind).to_string(), n))).collect();
     for side in [&mut s.p, &mut s.d, &mut s.bp, &mut s.bd] {
         side.opaque.retain(|x| !owner_stmt(x) || (!o.ds.ignore_owner && x.name.as_ref().is_some_and(|n| stated.contains(&(group_kind(&x.kind).to_string(), n.clone())))));

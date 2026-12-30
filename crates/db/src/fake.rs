@@ -38,7 +38,7 @@ impl Fake {
     }
 
     fn read_schema(&self) -> ReadSchema {
-        ReadSchema { schema: self.state.lock().unwrap().schema.clone(), plain: vec![], warnings: vec![] }
+        ReadSchema { schema: self.state.lock().unwrap().schema.clone(), plain: vec![], warnings: vec![], commented: vec![] }
     }
 }
 

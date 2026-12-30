@@ -863,7 +863,7 @@ pub(crate) async fn read_schema(c: &mut Link, ds: &Datasource, grants: bool) -> 
     schema.type_owners = cat.type_owners.iter().cloned().collect();
     schema.function_rights = cat.functions.iter().zip(&cat.function_rights).filter_map(|((_, def), r)| Some((lang.function_signature(def)?, r.clone()))).collect();
     warnings.extend(issues.into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message));
-    Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings })
+    Ok(ReadSchema { schema, plain: plain_tables(&cat), warnings, commented: vec![] })
 }
 
 /// The statements of a partition as a table by itself, when it is text then too, with the name of what belongs to its parent.

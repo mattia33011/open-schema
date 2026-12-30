@@ -16,7 +16,7 @@ use open_schema_core::project::Project;
 use open_schema_core::reading;
 use open_schema_core::review::{self, agent_origin, AiMark, Change};
 use open_schema_core::session::{Op, Session};
-use open_schema_core::sql::{assemble, parse_file, write_opaque, write_table};
+use open_schema_core::sql::{assemble, parse_file};
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -42,7 +42,7 @@ pub struct Server {
     prompt_router: PromptRouter<Self>,
 }
 
-/// `schema.name`, or `name` in `public`.
+/// `schema.name`, or `name` in `public`; where there are no schemas, the only one there is.
 fn qname(schema: &Schema, s: &str) -> QName {
     // Names can have dots: one that exists is not split.
     if let Some(q) = schema.named(s).find(|q| q.to_string() == s) {
@@ -50,7 +50,10 @@ fn qname(schema: &Schema, s: &str) -> QName {
     }
     match s.split_once('.') {
         Some((a, b)) => QName::new(a, b),
-        None => QName::new("public", s),
+        None => match schema.dialect.capabilities() {
+            Ok(c) if !c.schemas => QName::new("main", s),
+            _ => QName::new("public", s),
+        },
     }
 }
 
@@ -113,7 +116,7 @@ pub struct ValidateParams {
 pub struct DdlParams {
     /// Only these tables (`schema.table`); the whole schema, dependency-ordered, if absent.
     pub tables: Option<Vec<String>>,
-    /// `postgres` (the default and, for now, the only one).
+    /// The dialect of the Project (the default and, for now, the only one).
     #[schemars(with = "Option<String>")]
     pub dialect: Option<Dialect>,
 }
@@ -453,17 +456,18 @@ impl Server {
     pub async fn describe(&self, Parameters(p): Parameters<NamesParams>) -> Result<Json<Description>, String> {
         let s = self.open()?;
         let schema = &s.project.schema;
+        let lang = schema.dialect.language()?;
         self.reading(p.names.iter().map(|n| qname(schema, n)).filter(|q| schema.tables.contains_key(q)).collect::<Vec<_>>().iter());
         let (mut items, mut missing) = (vec![], vec![]);
         for n in p.names {
             let q = qname(schema, &n);
             if let Some(t) = schema.tables.get(&q) {
-                items.push(Described { name: q.to_string(), kind: "table".into(), sql: write_table(t), table: Some(t.clone()) });
+                items.push(Described { name: q.to_string(), kind: "table".into(), sql: lang.write_table(t), table: Some(t.clone()) });
                 continue;
             }
             let parts: Vec<_> = schema.opaque.iter().filter(|o| o.name.as_ref() == Some(&q)).collect();
             match parts.iter().find(|o| stmt_rank(&o.sql) == 0).or(parts.first()) {
-                Some(main) => items.push(Described { name: q.to_string(), kind: main.kind.clone(), sql: parts.iter().map(|o| write_opaque(o)).collect::<Vec<_>>().join("\n"), table: None }),
+                Some(main) => items.push(Described { name: q.to_string(), kind: main.kind.clone(), sql: parts.iter().map(|o| lang.write_opaque(o)).collect::<Vec<_>>().join("\n"), table: None }),
                 None => missing.push(n),
             }
         }
@@ -521,8 +525,9 @@ impl Server {
 
     #[tool(description = "DDL script: the whole schema in dependency order, or the Schema SQL of some tables.", annotations(read_only_hint = true))]
     pub async fn ddl(&self, Parameters(p): Parameters<DdlParams>) -> Result<Json<Ddl>, String> {
-        let dialect = crate::only_postgres(p.dialect.unwrap_or_default())?;
         let s = self.open()?;
+        let dialect = crate::own_dialect(&s.project, p.dialect)?;
+        let lang = dialect.language()?;
         let schema = &s.project.schema;
         let sql = match p.tables {
             None => {
@@ -532,7 +537,7 @@ impl Server {
             Some(names) => {
                 let tables = names.iter().map(|n| schema.tables.get(&qname(schema, n)).ok_or_else(|| open_schema_core::tr!("Tabella {} inesistente", "Table {} does not exist", qname(schema, n)))).collect::<Result<Vec<_>, _>>()?;
                 self.reading(tables.iter().map(|t| &t.name));
-                tables.into_iter().map(write_table).collect::<Vec<_>>().join("\n")
+                tables.into_iter().map(|t| lang.write_table(t)).collect::<Vec<_>>().join("\n")
             }
         };
         Ok(Json(Ddl { dialect, sql }))

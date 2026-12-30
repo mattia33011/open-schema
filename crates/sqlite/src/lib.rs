@@ -7,6 +7,7 @@ use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::dialect::Dialect;
 use open_schema_core::lang::pick;
 use open_schema_core::model::{QName, Severity};
+use open_schema_core::sql::read::Item;
 use open_schema_core::tr;
 use open_schema_db::driver::{Answer, Driver, ReadSchema, Reader, Server, TableRows, TestReport, Writer};
 use open_schema_db::secret::Password;
@@ -166,7 +167,7 @@ fn writable(path: &Path) -> bool {
 
 /// SQLite keeps the text of what was created: the dialect reads it as it reads a file.
 fn read_schema(c: &Connection, ds: &Datasource) -> Result<ReadSchema, String> {
-    let language = Dialect::Sqlite.language()?;
+    let language = Dialect::Sqlite.compare_language()?;
     // Indexes and triggers go with their table. The tables a virtual table keeps for itself are not the user's.
     let sql = "SELECT tbl_name, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
                AND tbl_name NOT IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow') ORDER BY rowid";
@@ -174,20 +175,26 @@ fn read_schema(c: &Connection, ds: &Datasource) -> Result<ReadSchema, String> {
     let objects = read().map_err(|e| text(&e))?;
     // An index or a trigger may write the name of its table in another case.
     let names: BTreeMap<String, &str> = objects.iter().filter(|(table, name, _)| table == name).map(|(_, name, _)| (name.to_ascii_lowercase(), name.as_str())).collect();
-    let (mut stmts, mut warnings) = (vec![], vec![]);
+    let (mut stmts, mut warnings, mut commented) = (vec![], vec![], vec![]);
     for (table, label, sql) in &objects {
         let table = names.get(&table.to_ascii_lowercase()).copied().unwrap_or(table);
-        if !included(ds, &QName::new("main", table)) {
+        let owner = QName::new("main", table);
+        if !included(ds, &owner) {
             continue;
         }
         match language.parse(sql) {
-            Ok((s, _)) => stmts.extend(s),
+            Ok((s, _)) => {
+                if s.iter().any(|s| matches!(s.item, Item::Table(_))) && language.leaves_out_comments(sql) {
+                    commented.push(owner);
+                }
+                stmts.extend(s);
+            }
             Err(e) => warnings.push(tr!("{label}: istruzione non leggibile, saltata ({e})", "{label}: statement not readable, skipped ({e})")),
         }
     }
     let (schema, issues) = language.assemble(vec![("schema/db.sql".into(), stmts)]);
     warnings.extend(issues.into_iter().filter(|i| i.severity == Severity::Error).map(|i| i.message));
-    Ok(ReadSchema { schema, plain: vec![], warnings })
+    Ok(ReadSchema { schema, plain: vec![], warnings, commented })
 }
 
 fn rows(c: &Connection, table: &QName, filter: &str, limit: u32) -> Result<TableRows, String> {

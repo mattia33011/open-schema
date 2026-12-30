@@ -112,6 +112,10 @@ pub trait Language: Sync {
     /// Whether an object may have this name: the error says what is allowed.
     fn check_name(&self, name: &str) -> Result<(), String>;
 
+    /// Whether two names are of the same object.
+    fn same_name(&self, a: &QName, b: &QName) -> bool {
+        a == b
+    }
     /// The name, quoted only when it needs to be.
     fn quote(&self, name: &str) -> String;
     /// The canonical spelling of a type. An error means it is not a type.
@@ -135,85 +139,134 @@ pub trait Language: Sync {
     }
 }
 
-/// What comparing a schema with a database, checking it and writing its scripts need, beyond its files.
-pub trait ScriptLanguage: Language {
+/// What comparing a schema with a database, checking it and writing it whole need, beyond its files. The
+/// answers given here are those of a database that has no such thing: no sequences, owners or privileges,
+/// and that gives texts back as they were.
+pub trait CompareLanguage: Language {
     /// What lint says of a name that is too long; `what` it names, if it is a table or a column.
-    fn long_name(&self, name: &str, what: Option<&str>) -> Option<String>;
+    fn long_name(&self, _name: &str, _what: Option<&str>) -> Option<String> {
+        None
+    }
     /// A plain name that must be quoted only because the language reserves it.
-    fn is_reserved(&self, name: &str) -> bool;
+    fn is_reserved(&self, _name: &str) -> bool {
+        false
+    }
     /// What is wrong with the type of a column.
-    fn type_issue(&self, data_type: &str, user: &UserTypes) -> Option<TypeIssue>;
+    fn type_issue(&self, _data_type: &str, _user: &UserTypes) -> Option<TypeIssue> {
+        None
+    }
     /// Types of one family can be joined by a foreign key.
-    fn type_family(&self, data_type: &str, user: &UserTypes) -> String;
+    fn type_family(&self, _data_type: &str, _user: &UserTypes) -> String {
+        String::new()
+    }
     /// `COMMENT ON`, for the table or one of its columns.
-    fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String;
-    fn write_owner(&self, table: &QName, owner: &str) -> String;
+    fn write_comment(&self, _table: &QName, _column: Option<&str>, _comment: &str) -> String {
+        String::new()
+    }
+    fn write_owner(&self, _table: &QName, _owner: &str) -> String {
+        String::new()
+    }
     /// The statement that gives a sequence to the column that owns it.
-    fn write_sequence_owner(&self, sequence: &QName, column: &str) -> String;
+    fn write_sequence_owner(&self, _sequence: &QName, _column: &str) -> String {
+        String::new()
+    }
     /// A `GRANT` with these privileges to one role ([`crate::compare::grants::PUBLIC`] for everyone).
-    fn write_grant(&self, object: &QName, privileges: &BTreeSet<String>, role: &str) -> String;
+    fn write_grant(&self, _object: &QName, _privileges: &BTreeSet<String>, _role: &str) -> String {
+        String::new()
+    }
     /// Whether an index is just its columns: not unique, no condition, order or expression.
     fn is_plain_index(&self, index: &Index) -> bool;
-    /// The same index under another name.
-    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
-    /// An object kept as text, with every mention of the renamed tables changed.
-    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
     /// The trigger with every mention of the table `from` changed to `to`.
     fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String>;
-
     /// Whether the database writes the object again in its own words instead of keeping the text it was given.
-    fn rewrites(&self, kind: &str, sql: &str) -> bool;
+    fn rewrites(&self, _kind: &str, _sql: &str) -> bool {
+        false
+    }
     /// A statement as compared: how it is laid out does not count.
     fn comparable_statement(&self, sql: &str) -> String;
-    /// The key of a function in [`Schema::function_rights`]: its name and the types of its parameters.
-    fn function_signature(&self, sql: &str) -> Option<String>;
     /// The domains of a schema, which the comparison needs to know a cast that says nothing.
-    fn domains(&self, s: &Schema) -> Domains;
+    fn domains(&self, _s: &Schema) -> Domains {
+        Domains::new()
+    }
     /// Writes as one what a schema says in more statements than it needs, before it is compared.
     fn settle(&self, _s: &mut Schema) {}
     /// A type, a function or another object as compared.
     fn comparable_object(&self, sql: &str, domains: &Domains) -> String;
+    /// The table with the texts of its parts as compared: what the database writes in its own words when
+    /// it gives them back does not count. Such a text is a key, not to be shown or run.
+    fn comparable_table(&self, t: &Table, domains: &Domains) -> Table;
+    /// The columns of the primary key of a table kept as text, from its statements.
+    fn text_primary_key(&self, _stmts: &[&Opaque]) -> Vec<String> {
+        vec![]
+    }
+    /// The key of a table kept as text, from its statements. `primary_key` gives the columns of the primary key
+    /// of another table. `None`: its statements are compared one by one.
+    fn comparable_text_table(&self, _stmts: &[&Opaque], _primary_key: &dyn Fn(&QName) -> Vec<String>, _domains: &Domains) -> Option<String> {
+        None
+    }
+    /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
+    fn read_sequence(&self, _stmts: &[&Opaque], _owner: Option<&String>) -> Option<Sequence> {
+        None
+    }
+    /// The role that an `OWNER TO` gives an object kept as text to.
+    fn read_role(&self, _o: &Opaque) -> Option<String> {
+        None
+    }
+    /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
+    fn read_sequence_owner(&self, _o: &Opaque) -> Option<(QName, Option<String>)> {
+        None
+    }
+    /// Whether the type is only a short form for an integer column with a sequence of its own.
+    fn is_serial(&self, _data_type: &str) -> bool {
+        false
+    }
+    /// A column of the database in that short form, with its sequence. `owner` gives the column that owns a sequence.
+    fn as_serial(&self, _table: &QName, _c: &Column, _owner: &dyn Fn(&QName) -> Option<String>) -> Option<(Column, QName)> {
+        None
+    }
+    /// Whether the sequence is the one that short form makes.
+    fn is_serial_sequence(&self, _o: &Opaque, _data_type: &str) -> bool {
+        false
+    }
+    /// The whole schema as an ordered list of statements, each ending with `;`.
+    fn full_script(&self, schema: &Schema) -> Vec<String>;
+    /// An index with the place of its data, as the definition without it and that place.
+    fn index_place(&self, _definition: &str) -> Option<(String, String)> {
+        None
+    }
+    /// Whether the text that made a table has comments, which reading it from the database leaves out.
+    fn leaves_out_comments(&self, _sql: &str) -> bool {
+        false
+    }
+    /// Whether the columns of a primary key are `NOT NULL` even when the text does not say it.
+    fn key_is_not_null(&self) -> bool {
+        true
+    }
+}
+
+/// What writing the scripts that change a database needs, beyond comparing it.
+pub trait ScriptLanguage: CompareLanguage {
+    /// The same index under another name.
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
+    /// An object kept as text, with every mention of the renamed tables changed.
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
+    /// The key of a function in [`Schema::function_rights`]: its name and the types of its parameters.
+    fn function_signature(&self, sql: &str) -> Option<String>;
     /// The columns of `from` whose change cannot run because something that stays uses them, with the reason.
     fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
     /// Gives `to` the words of the Project for what reads a column that takes a type the old one does not compare
     /// with: the words of the database may name the old one. `unchanged` tells what is the same on both sides.
     fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool);
-    /// The table with the texts of its parts as compared: what the database writes in its own words when
-    /// it gives them back does not count. Such a text is a key, not to be shown or run.
-    fn comparable_table(&self, t: &Table, domains: &Domains) -> Table;
-    /// The columns of the primary key of a table kept as text, from its statements.
-    fn text_primary_key(&self, stmts: &[&Opaque]) -> Vec<String>;
-    /// The key of a table kept as text, from its statements. `primary_key` gives the columns of the primary key
-    /// of another table. `None`: its statements are compared one by one.
-    fn comparable_text_table(&self, stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>, domains: &Domains) -> Option<String>;
-    /// A sequence with every option written out. `owner`: the column that a statement apart gives it to.
-    fn read_sequence(&self, stmts: &[&Opaque], owner: Option<&String>) -> Option<Sequence>;
-    /// The role that an `OWNER TO` gives an object kept as text to.
-    fn read_role(&self, o: &Opaque) -> Option<String>;
-    /// The sequence and the column (`None` for no one) of a statement that only says who owns it.
-    fn read_sequence_owner(&self, o: &Opaque) -> Option<(QName, Option<String>)>;
-    /// Whether the type is only a short form for an integer column with a sequence of its own.
-    fn is_serial(&self, data_type: &str) -> bool;
-    /// A column of the database in that short form, with its sequence. `owner` gives the column that owns a sequence.
-    fn as_serial(&self, table: &QName, c: &Column, owner: &dyn Fn(&QName) -> Option<String>) -> Option<(Column, QName)>;
-    /// Whether the sequence is the one that short form makes.
-    fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool;
-
-    /// The whole schema as an ordered list of statements, each ending with `;`.
-    fn full_script(&self, schema: &Schema) -> Vec<String>;
     /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
     /// to the database's. `renames` are done first, so data stays. `version` is the one the database
     /// gives; when it is not known the statements must work on every supported version.
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan;
-
     /// Relations the query of a view reads, as `schema.name`.
     fn view_deps(&self, sql: &str) -> BTreeSet<String>;
     /// For each object, given with its statements, the others that must be there when it is created, by position.
     fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>>;
     /// The table that a statement without a name is about.
     fn about_tables(&self, sql: &str) -> Vec<QName>;
-    /// An index with the place of its data, as the definition without it and that place.
-    fn index_place(&self, definition: &str) -> Option<(String, String)>;
     /// What drops the object made by these statements, and whether each loses data.
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>>;
     /// The `DROP` of a view, function or trigger, fine also where the object is not there.
@@ -238,11 +291,20 @@ impl Dialect {
         }
     }
 
-    /// The same for comparing schemas and writing scripts.
+    /// The same for comparing schemas and checking them.
+    pub fn compare_language(self) -> Result<&'static dyn CompareLanguage, String> {
+        match self {
+            Dialect::Postgres => Ok(&super::postgres::Postgres),
+            Dialect::Sqlite => Ok(&super::sqlite::Sqlite),
+            d => Err(d.not_read()),
+        }
+    }
+
+    /// The same for writing the scripts that change a database.
     pub fn script_language(self) -> Result<&'static dyn ScriptLanguage, String> {
         match self {
             Dialect::Postgres => Ok(&super::postgres::Postgres),
-            Dialect::Sqlite => Err(crate::tr!("il dialetto {self} non è ancora confrontato né applicato", "dialect {self} is not compared or applied yet")),
+            Dialect::Sqlite => Err(crate::tr!("Le modifiche ai database {} non si applicano ancora", "Changes to {} databases are not applied yet", self.label())),
             d => Err(d.not_read()),
         }
     }

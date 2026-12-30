@@ -462,9 +462,10 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
                     return Err(crate::tr!("{name}: atteso un oggetto {kind}, trovata una tabella", "{name}: expected a {kind}, found a table"));
                 }
                 for mut o in schema.opaque {
-                    if !same_kind(&o.kind) || o.name.as_ref() != Some(&name) {
+                    if !same_kind(&o.kind) || !o.name.as_ref().is_some_and(|n| lang.same_name(n, &name)) {
                         return Err(crate::tr!("Istruzione non ammessa per {kind} {name}: {}", "Statement not allowed for {kind} {name}: {}", o.sql.lines().next().unwrap_or("")));
                     }
+                    o.name = Some(name.clone());
                     o.source = None;
                     new.push(o);
                 }

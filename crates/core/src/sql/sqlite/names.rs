@@ -37,7 +37,7 @@ fn inside<'a>(sql: &'a str, before: &str, after: &str) -> Result<Vec<Token<'a>>,
 const CHECK: &str = "CREATE TABLE t (c CHECK (";
 
 /// Reads an expression and gives its tokens to `f`.
-fn with_expr<T>(e: &str, f: impl FnOnce(Vec<Token>) -> T) -> Result<T, String> {
+pub fn with_expr<T>(e: &str, f: impl FnOnce(Vec<Token>) -> T) -> Result<T, String> {
     let sql = format!("{CHECK}{e}\n))");
     Ok(f(inside(&sql, CHECK, "\n))")?))
 }
@@ -81,7 +81,7 @@ pub fn names_in(tokens: &[Token]) -> Vec<String> {
 }
 
 /// Reads the statement of an index and gives its parts to `f`.
-fn with_index<T>(definition: &str, f: impl FnOnce(super::read::IndexParts) -> T) -> Result<T, String> {
+pub fn with_index<T>(definition: &str, f: impl FnOnce(super::read::IndexParts) -> T) -> Result<T, String> {
     let all = statements(definition)?;
     let [one] = all.as_slice() else { return Err(crate::lang::pick("indice non valido", "invalid index").into()) };
     index_parts(one).map(f)

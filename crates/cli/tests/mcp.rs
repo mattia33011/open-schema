@@ -317,3 +317,22 @@ fn names_with_dots_are_found() {
     let v = a.call("validate", json!({ "table": "a.b.t" })).unwrap();
     assert!(v["issues"].as_array().unwrap().iter().any(|i| i["code"] == "unknown-type" && i["object"] == "a.b.t.d"), "{v}");
 }
+
+#[test]
+fn a_sqlite_project_is_read_in_its_own_language() {
+    let dir = tempfile::tempdir().unwrap();
+    open_schema_core::project::Project::create_for(open_schema_core::dialect::Dialect::Sqlite, dir.path(), "library").unwrap();
+    fs::create_dir_all(dir.path().join("schema/main")).unwrap();
+    fs::write(dir.path().join("schema/main/all.sql"), include_str!("../../../fixtures/library.sql")).unwrap();
+    let mut a = Agent::start(dir.path(), "test");
+    let d = a.call("describe", json!({ "names": ["Book", "main.shelf", "nope"] })).unwrap();
+    assert!(d["items"][0]["sql"].as_str().unwrap().contains(") WITHOUT ROWID;"), "{d}");
+    assert_eq!((&d["items"][1]["kind"], &d["missing"]), (&json!("view"), &json!(["nope"])));
+    let ddl = a.call("ddl", json!({ "tables": ["author"] })).unwrap();
+    assert!(ddl["dialect"] == "sqlite" && ddl["sql"].as_str().unwrap().contains("AUTOINCREMENT"), "{ddl}");
+    assert!(a.call("ddl", json!({})).unwrap()["sql"].as_str().unwrap().contains("CREATE VIRTUAL TABLE book_search"));
+    assert!(a.call("ddl", json!({ "dialect": "postgres" })).unwrap_err().contains("the Project is for SQLite"));
+    let u = a.call("usages", json!({ "table": "copy" })).unwrap();
+    assert!(u.to_string().contains("main.shelf"), "{u}");
+    assert!(a.call("search", json!({ "query": "cheap" })).unwrap()["total"].as_u64().unwrap() >= 1);
+}

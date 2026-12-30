@@ -1,5 +1,6 @@
 //! SQLite's [`Language`]: files are read with `syntaqlite` and written from the model.
 
+mod compare;
 mod names;
 mod read;
 mod tokens;
@@ -7,11 +8,13 @@ mod write;
 
 use super::assemble::err;
 use super::read::{Item, Stmt};
+use super::language::TextFacts;
 use super::Language;
 use crate::dialect::Dialect;
 use crate::model::*;
 use read::spell;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 pub struct Sqlite;
 
@@ -116,6 +119,10 @@ impl Language for Sqlite {
         if name.is_empty() || name.contains('\0') { Err(crate::tr!("Nome non valido: {name:?}", "Invalid name: {name:?}")) } else { Ok(()) }
     }
 
+    fn same_name(&self, a: &QName, b: &QName) -> bool {
+        a.schema == b.schema && a.name.eq_ignore_ascii_case(&b.name)
+    }
+
     fn quote(&self, name: &str) -> String {
         names::quote(name)
     }
@@ -146,5 +153,9 @@ impl Language for Sqlite {
 
     fn index_uses_column(&self, definition: &str, column: &str) -> bool {
         names::index_uses_column(definition, column)
+    }
+
+    fn facts(&self, sql: &str) -> Arc<TextFacts> {
+        Arc::new(compare::facts(sql))
     }
 }

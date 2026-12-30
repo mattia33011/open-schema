@@ -129,6 +129,8 @@ pub struct Compared {
     pub cmp: Comparison,
     /// SSL on a protected environment, objects that could not be read, uncommitted changes.
     pub warnings: Vec<String>,
+    /// See [`crate::driver::ReadSchema::commented`].
+    pub commented: Vec<QName>,
     pub ms: u32,
 }
 
@@ -185,6 +187,7 @@ pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target:
     let start = Instant::now();
     let mut conn = Conn::open(driver, &target.ds, secrets).await?;
     let read = conn.reader.schema(&target.ds, &target.ds.scope, GRANTS).await?;
+    let commented = read.commented.clone();
     let server = conn.reader.server().clone();
     // The baseline of another database (the datasource was edited) would show its tables as removed.
     let stored = baseline::load(&project.root, &target.ds.id)?.filter(|(_, m)| m.is_of(&target.ds));
@@ -200,7 +203,7 @@ pub async fn run_compare(driver: &'static dyn Driver, project: &Project, target:
     warnings.extend(ssl_warning(&target.ds, target.protected));
     let cmp = compare(&project.schema, &db, base.as_ref(), &options(project, &target)?)?;
     let ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
-    let c = Compared { version: server.version, database: server.database, source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, ms };
+    let c = Compared { version: server.version, database: server.database, source: Source::of(&target.ds), target, db, base, meta, cmp, warnings, commented, ms };
     Ok((conn, c))
 }
 
@@ -280,7 +283,7 @@ mod tests {
             &self.0
         }
         fn schema<'a>(&'a mut self, _: &'a Datasource, _: &'a [String], _: bool) -> Answer<'a, ReadSchema> {
-            Box::pin(async { Ok(ReadSchema { schema: Schema::default(), plain: vec![], warnings: vec![] }) })
+            Box::pin(async { Ok(ReadSchema { schema: Schema::default(), plain: vec![], warnings: vec![], commented: vec![] }) })
         }
         fn rows<'a>(&'a mut self, _: &'a QName, filter: &'a str, limit: u32) -> Answer<'a, TableRows> {
             Box::pin(async move { Ok(TableRows { columns: vec![filter.into()], rows: vec![vec![Some(limit.to_string())]] }) })
