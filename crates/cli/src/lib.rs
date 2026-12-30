@@ -33,7 +33,7 @@ Commands:
   sync --env <env>         import the database's changes into the Project (exit 1 if conflicts remain)
   plan --env <env>         the migration script Apply would run [--concurrently] [--not-valid]
   apply --env <env>        run it [--confirm <database>] [--allow-destructive] [--no-backup] [--concurrently] [--not-valid]
-  migrate                  Flyway migrations, for PostgreSQL [--baseline] [--force] [--from <ref>] [--from-env <env>] [--allow-destructive] [--desc <text>]
+  migrate                  Flyway migrations [--baseline] [--force] [--from <ref>] [--from-env <env>] [--allow-destructive] [--desc <text>]
   docs --out <file.html>   the documentation as one offline HTML file
   version                  the version
 ";

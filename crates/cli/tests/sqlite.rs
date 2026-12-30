@@ -138,11 +138,80 @@ fn a_protected_file_is_changed_only_with_its_name() {
 }
 
 #[test]
-fn there_are_no_migration_files() {
-    let s = Setup::new(LIBRARY);
-    let (code, _, err) = s.run(&["migrate", "--baseline"]);
-    assert!(code == 2 && err.contains("only for PostgreSQL Projects: this one is for SQLite"), "{err}");
-    assert!(!s.root().join("migrations").exists());
+fn migrations_bring_a_file_to_the_project() {
+    let s = Setup::new("");
+    std::fs::create_dir_all(s.root().join("schema/main")).unwrap();
+    let write = |name: &str, sql: &str| std::fs::write(s.root().join("schema/main").join(name), sql).unwrap();
+    write("author.sql", "CREATE TABLE author (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  born TEXT\n);\n\nCREATE TRIGGER author_born AFTER INSERT ON author BEGIN\n  UPDATE author SET born = CASE WHEN new.born = '' THEN NULL ELSE new.born END WHERE id = new.id;\nEND;\n");
+    write("book.sql", "CREATE TABLE book (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER REFERENCES author (id) ON DELETE CASCADE\n);\n");
+    write("born.sql", "CREATE VIEW known AS SELECT id, born FROM author WHERE born IS NOT NULL;\n");
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(s.root()).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    let commit = || {
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "c"]);
+    };
+    git(&["init", "-q"]);
+    commit();
+    // The files a run writes, in the order Flyway runs them.
+    let migrate = |args: &[&str]| -> Vec<(String, String)> {
+        let (code, out, err) = s.run(&[&["migrate"], args].concat());
+        assert_eq!(code, 0, "{out}{err}");
+        commit();
+        out.lines().filter_map(|l| l.strip_prefix("written ")).map(|f| (f.to_string(), std::fs::read_to_string(s.root().join(f)).unwrap())).collect()
+    };
+    let same = || {
+        let (_, out, err) = s.run(&["diff", "--env", "dev"]);
+        assert!(out.contains(" 0 differences"), "{out}{err}");
+    };
+
+    let files = migrate(&["--baseline"]);
+    assert!(files.len() == 1 && files[0].0.ends_with("__baseline.sql"), "{files:?}");
+    s.db.execute_batch(&files[0].1).unwrap();
+    same();
+    s.db.execute_batch("INSERT INTO author (born) VALUES ('1815'), ('1912'); INSERT INTO book VALUES (1, 1), (2, 2);").unwrap();
+
+    // In place: an ordinary file.
+    let book = std::fs::read_to_string(s.root().join("schema/main/book.sql")).unwrap();
+    write("book.sql", &book.replace("  author_id", "  title TEXT,\n  author_id"));
+    commit();
+    let files = migrate(&[]);
+    assert!(files.len() == 1 && !files[0].1.contains("PRAGMA") && !files[0].1.contains("SAVEPOINT"), "{files:?}");
+    s.db.execute_batch(&files[0].1).unwrap();
+
+    // A new type makes the table again, with its trigger. No row of the other table goes.
+    let author = std::fs::read_to_string(s.root().join("schema/main/author.sql")).unwrap();
+    write("author.sql", &author.replace("born TEXT", "born INTEGER"));
+    commit();
+    let files = migrate(&["--desc", "years"]);
+    let [(conf, no), (file, sql)] = &files[..] else { panic!("{files:?}") };
+    assert!(*conf == format!("{file}.conf") && no == "executeInTransaction=false\n", "{files:?}");
+    assert!(sql.contains("-- First make a copy of the database: Flyway does not make one") && sql.contains("values that change:\n--   SELECT count(*) FROM"), "{sql}");
+    // A verification that fails leaves all as it was.
+    let broken = sql.replacen("DROP TABLE open_schema_check;", "INSERT INTO open_schema_check VALUES (1);", 1);
+    s.db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    assert!(s.db.execute_batch(&broken).unwrap_err().to_string().contains("CHECK constraint failed"));
+    s.db.execute_batch("ROLLBACK;").unwrap();
+    let kinds = || s.db.query_row("SELECT (SELECT group_concat(typeof(born)) FROM author), (SELECT count(*) FROM book), (SELECT count(*) FROM known)", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap();
+    assert_eq!(kinds(), ("text,text".into(), 2, 2));
+    s.db.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    s.db.execute_batch(sql).unwrap();
+    assert_eq!(kinds(), ("integer,integer".into(), 2, 2));
+    same();
+    let (_, out, _) = s.run(&["migrate"]);
+    assert!(out.contains("No changes."), "{out}");
+
+    // Losing data has to be allowed, and turns the foreign keys off too.
+    std::fs::remove_file(s.root().join("schema/main/book.sql")).unwrap();
+    commit();
+    let (code, _, err) = s.run(&["migrate"]);
+    assert!(code == 1 && err.contains("DROP TABLE book;"), "{err}");
+    let files = migrate(&["--allow-destructive"]);
+    assert!(files.len() == 2 && files[1].1.contains("-- DESTRUCTIVE: ") && !files[1].1.contains("open_schema_check"), "{files:?}");
+    s.db.execute_batch(&files[1].1).unwrap();
+    same();
 }
 
 #[test]

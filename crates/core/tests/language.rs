@@ -22,7 +22,7 @@ fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOp
 const SQL: &str = "CREATE TABLE s.t (id bigint NOT NULL, n text DEFAULT 'x', CONSTRAINT t_pk PRIMARY KEY (id));\n";
 
 fn pg() -> &'static dyn MigrationLanguage {
-    Dialect::Postgres.migration_language().unwrap()
+    Dialect::Postgres.migration_language().unwrap().unwrap()
 }
 
 fn schema() -> Schema {
@@ -211,18 +211,6 @@ fn postgres_writes_what_compare_shows() {
     assert_eq!(l.write_owner(&q, "App"), "ALTER TABLE s.\"T x\" OWNER TO \"App\";");
     assert_eq!(l.write_sequence_owner(&q, "s.t.id"), "ALTER SEQUENCE s.\"T x\" OWNED BY s.t.id;");
     assert_eq!(l.comparable_statement("create or replace  view s.v as select 1"), "CREATE VIEW s.v AS SELECT 1");
-}
-
-#[test]
-fn only_postgres_has_migration_files() {
-    let sqlite = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
-    let errors = [
-        open_schema_core::flyway::baseline(&sqlite, "202601010000", "x").unwrap_err(),
-        open_schema_core::flyway::repeatable_files(&sqlite).unwrap_err(),
-    ];
-    for e in errors {
-        assert_eq!(e, "Migration files are written only for PostgreSQL Projects: this one is for SQLite");
-    }
 }
 
 #[test]

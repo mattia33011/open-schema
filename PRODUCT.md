@@ -47,7 +47,7 @@ Git, not a proprietary model file.
 
 ## Capabilities and Constraints
 
-- PostgreSQL and SQLite; a Project is for one of them. Flyway migrations and imports from other databases are for PostgreSQL only. MySQL/MariaDB output planned.
+- PostgreSQL and SQLite; a Project is for one of them. Imports from other databases are for PostgreSQL only. MySQL/MariaDB output planned.
 - Dark theme by default, light variant; pop-over styles plain / frosted / liquid / smoke.
 - Large models must stay fast (a 500-table export is ~2 MB and opens in ~1 s; perf e2e tests exist).
 - Desktop window minimum 1100 × 700; below 1780 px wide, less used top-bar buttons move to a menu.
