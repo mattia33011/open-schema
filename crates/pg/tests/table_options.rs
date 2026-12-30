@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::Pg;
+use common::{docker::docker, Pg};
 use open_schema_core::compare::{compare, Change, CompareOptions};
 use open_schema_core::model::Schema;
 use open_schema_core::sql::{assemble, parse_file};
@@ -67,7 +67,7 @@ const AROUND: &str = "CREATE EXTENSION IF NOT EXISTS btree_gist;\nCREATE TABLE p
 #[test]
 fn options_are_read_and_follow_the_project() {
     let Some(pg) = Pg::start(None) else { return };
-    let exec = |c: &str| assert!(std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", c]).status().unwrap().success());
+    let exec = |c: &str| assert!(docker(&["exec", &pg.id, "sh", "-c", c], "").status.success());
     exec("mkdir /ts && chown postgres /ts");
     pg.psql("postgres", "CREATE TABLESPACE \"Other one\" LOCATION '/ts'").unwrap();
     pg.psql("template1", "CREATE EXTENSION btree_gist").unwrap();
@@ -537,7 +537,7 @@ fn what_an_alter_table_adds_is_compared_and_applied() {
 #[test]
 fn the_parts_of_a_table_are_read_without_loss() {
     let Some(pg) = Pg::start(None) else { return };
-    let exec = |c: &str| std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", c]).output().unwrap();
+    let exec = |c: &str| docker(&["exec", &pg.id, "sh", "-c", c], "");
     assert!(exec("mkdir /ts && chown postgres /ts").status.success());
     pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
     // `\\restrict` has another key every time.
@@ -570,7 +570,7 @@ fn the_parts_of_a_table_are_read_without_loss() {
 #[test]
 fn the_options_of_views_are_read_and_compared() {
     let Some(pg) = Pg::start(None) else { return };
-    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    let made = docker(&["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"], "").status;
     assert!(made.success());
     pg.psql("postgres", "CREATE TABLESPACE ts LOCATION '/ts'").unwrap();
     let sql = "CREATE TABLE public.x (a int, b int);
@@ -607,7 +607,7 @@ fn range_types_are_read_without_their_functions() {
 #[test]
 fn the_tablespace_of_an_index_is_read_and_applied() {
     let Some(pg) = Pg::start(None) else { return };
-    let made = std::process::Command::new("docker").args(["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"]).status().unwrap();
+    let made = docker(&["exec", &pg.id, "sh", "-c", "mkdir /ts && chown postgres /ts"], "").status;
     assert!(made.success());
     pg.psql("postgres", "CREATE TABLESPACE \"My ts\" LOCATION '/ts'").unwrap();
     let sql = "CREATE TABLE public.x (a int, b text); CREATE UNIQUE INDEX i ON public.x (a) WITH (fillfactor=50) TABLESPACE \"My ts\" WHERE a > 0 AND b <> ' WHERE '; CREATE INDEX j ON public.x (b) TABLESPACE \"My ts\";
