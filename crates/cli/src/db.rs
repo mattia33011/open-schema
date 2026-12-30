@@ -132,6 +132,10 @@ pub fn run(cmd: &str, root: &Path, a: &DbArgs, env: &(dyn Fn(&str) -> Option<Str
                     writeln!(out, "{}", open_schema_core::tr!("Niente da applicare", "Nothing to apply")).map_err(io)?;
                     return Ok(0);
                 }
+                let blocked = p.blocked();
+                if !blocked.is_empty() {
+                    return Err((2, open_schema_core::tr!("Righe da correggere prima di applicare:\n{}", "Rows to correct before applying:\n{}", blocked.join("\n"))));
+                }
                 let destructive: Vec<&str> = p.steps.iter().filter(|s| s.destructive).map(|s| s.sql.as_str()).collect();
                 if !destructive.is_empty() && !a.allow_destructive {
                     return Err((2, open_schema_core::tr!("Il piano contiene operazioni distruttive (usa --allow-destructive):\n{}", "The plan has destructive operations (use --allow-destructive):\n{}", destructive.join("\n"))));
@@ -191,7 +195,7 @@ fn sync(project: Project, c: &Compared, json: bool, out: &mut dyn Write) -> R {
     }
     finish_sync(&s.project, c, &choice).map_err(|e| (3, e))?;
     // Only the Project keeps comments: those written in the text of the database stay there.
-    let commented = c.commented.iter().filter(|q| c.cmp.changes.iter().any(|x| x.key.name == **q && choice.import.contains(&x.id))).count();
+    let commented = c.commented.iter().filter(|(q, _)| c.cmp.changes.iter().any(|x| x.key.name == *q && choice.import.contains(&x.id))).count();
     if json {
         let mut v = serde_json::json!({ "imported": choice.import, "conflicts": conflicts });
         if commented > 0 {

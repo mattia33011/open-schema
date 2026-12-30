@@ -93,9 +93,9 @@ pub struct ReadSchema {
     pub plain: Vec<PlainTable>,
     /// Objects that could not be read.
     pub warnings: Vec<String>,
-    /// The tables whose text in the database has comments: they are not in `schema`.
+    /// The tables whose text in the database has comments, with how many: they are not in `schema`.
     #[serde(default)]
-    pub commented: Vec<QName>,
+    pub commented: Vec<(QName, u32)>,
 }
 
 impl ReadSchema {

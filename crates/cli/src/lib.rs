@@ -54,6 +54,7 @@ struct Args {
     env: Option<String>,
     confirm: Option<String>,
     allow_destructive: bool,
+    no_backup: bool,
     concurrently: bool,
     not_valid: bool,
     baseline: bool,
@@ -64,7 +65,7 @@ struct Args {
 }
 
 fn parse(args: &[String]) -> Result<Args, String> {
-    let mut a = Args { project: None, json: false, strict: false, dialect: None, out: None, command: None, env: None, confirm: None, allow_destructive: false, concurrently: false, not_valid: false, baseline: false, force: false, from: None, from_env: None, desc: None };
+    let mut a = Args { project: None, json: false, strict: false, dialect: None, out: None, command: None, env: None, confirm: None, allow_destructive: false, no_backup: false, concurrently: false, not_valid: false, baseline: false, force: false, from: None, from_env: None, desc: None };
     let mut it = args.iter();
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -75,6 +76,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--env" => a.env = Some(it.next().ok_or(open_schema_core::lang::pick("--env vuole un ambiente", "--env needs an environment"))?.clone()),
             "--confirm" => a.confirm = Some(it.next().ok_or(open_schema_core::lang::pick("--confirm vuole il nome del database", "--confirm needs the database name"))?.clone()),
             "--allow-destructive" => a.allow_destructive = true,
+            "--no-backup" => a.no_backup = true,
             "--concurrently" => a.concurrently = true,
             "--not-valid" => a.not_valid = true,
             "--baseline" => a.baseline = true,
@@ -149,7 +151,7 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             migrate::run(&root, &m, env, out)
         }),
         Some(cmd @ ("sync" | "diff" | "plan" | "apply")) => project().map_err(|e| (3, e)).and_then(|root| {
-            let options = open_schema_core::plan::PlanOptions { concurrently: a.concurrently, not_valid: a.not_valid, single_transaction: true, whole_objects: false };
+            let options = open_schema_core::plan::PlanOptions { concurrently: a.concurrently, not_valid: a.not_valid, single_transaction: true, whole_objects: false, backup: !a.no_backup };
             let d = db::DbArgs { env: a.env.as_deref(), json: a.json, confirm: a.confirm.as_deref(), allow_destructive: a.allow_destructive, options };
             db::run(cmd, &root, &d, env, out)
         }),

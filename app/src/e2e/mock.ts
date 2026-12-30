@@ -105,7 +105,7 @@ export function installMock() {
   let tables: Table[] = structuredClone(state.view.tables);
   const diagrams: Record<string, Diagram> = structuredClone(state.view.diagrams ?? {}) as Record<string, Diagram>;
   const ds: DatasourcesView | undefined = state.ds && structuredClone(state.ds);
-  let planned: Plan = { steps: [], excluded: [], verifications: [], rebuilds: [], backup: false };
+  let planned: Plan = { steps: [], excluded: [], verifications: [], rebuilds: [], checks: [], backup: false };
   let token = 0;
   const gitInfo = () => state.git?.info ?? { installed: false, repo: false, user_name: null, user_email: null, configured: false, branch: null, upstream: null, ahead: 0, behind: 0, remotes: [], changed: [], conflicts: [], merging: false, stash: false } satisfies GitInfo;
   mockWindows('main');
@@ -261,7 +261,7 @@ export function installMock() {
         if (state.planError) throw state.planError;
         const { selected } = args as { selected: string[]; options: PlanOptions };
         const steps = (state.steps ?? []).filter((x) => x.item && selected.includes(x.item));
-        planned = { steps, excluded: [], verifications: [], rebuilds: [], backup: false };
+        planned = { steps, excluded: [], verifications: [], rebuilds: [], checks: [], backup: false };
         const body = steps.map((x) => `${x.note ? `\n-- ${x.destructive ? 'DISTRUTTIVA: ' : ''}${x.note}` : ''}\n${x.sql}\n`).join('');
         const c = state.compare as CompareView;
         const built = { token: ++token, plan: planned, script: `-- progetto → ${c.database}\nBEGIN;\n${body}\nCOMMIT;\n`, database: c.database, protected: c.protected, read_only: c.read_only };

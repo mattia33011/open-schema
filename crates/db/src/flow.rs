@@ -130,7 +130,7 @@ pub struct Compared {
     /// SSL on a protected environment, objects that could not be read, uncommitted changes.
     pub warnings: Vec<String>,
     /// See [`crate::driver::ReadSchema::commented`].
-    pub commented: Vec<QName>,
+    pub commented: Vec<(QName, u32)>,
     pub ms: u32,
 }
 
@@ -219,6 +219,9 @@ pub async fn build_plan(conn: &mut Conn, project: &Project, c: &Compared, select
     // The files may have changed since the compare.
     project.check_sql_files()?;
     let mut p = plan(&project.schema, &c.db, &c.cmp, selected, o, &options(project, &c.target)?, Some(&c.version))?;
+    for r in &mut p.rebuilds {
+        r.comments = c.commented.iter().find(|(q, _)| *q == r.was).map_or(0, |(_, n)| *n);
+    }
     apply::impacts(&mut *conn.reader, &mut p).await?;
     Ok(p)
 }

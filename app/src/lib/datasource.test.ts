@@ -250,7 +250,7 @@ describe('environments', () => {
 
 describe('inputsKey', () => {
   it('changes with selection, picks and options, not with order', () => {
-    const o = { single_transaction: true, concurrently: false, not_valid: false };
+    const o = { single_transaction: true, concurrently: false, not_valid: false, backup: true };
     expect(inputsKey(new Set(['b', 'a']), {}, o)).toBe(inputsKey(new Set(['a', 'b']), {}, o));
     expect(inputsKey(new Set(['a']), {}, o)).not.toBe(inputsKey(new Set(['a', 'b']), {}, o));
     expect(inputsKey(new Set(), {}, o)).not.toBe(inputsKey(new Set(), {}, { ...o, concurrently: true }));

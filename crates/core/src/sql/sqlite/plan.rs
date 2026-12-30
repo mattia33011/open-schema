@@ -2,6 +2,7 @@
 //! of the table that has all its changes.
 
 use super::compare::uses_name;
+use super::data;
 use super::names::quote;
 use super::read::made_name;
 use super::rebuild;
@@ -12,7 +13,7 @@ use crate::compare::sync::{get_part, set_part};
 use crate::compare::{parts, rename_column_in, rename_table_in, ItemKey, Part};
 use crate::lang::pick;
 use crate::model::*;
-use crate::plan::{Impact, Phase, Plan, Rebuild, Renames, Step};
+use crate::plan::{Check, Impact, Phase, Plan, Rebuild, Renames, Step};
 use crate::sql::language::Domains;
 use crate::sql::{CompareLanguage, Language};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,7 +48,7 @@ fn is_constant(default: &str) -> bool {
     is_one_value(default) && !default.to_ascii_uppercase().starts_with("CURRENT_")
 }
 
-fn no_default(c: &Column) -> bool {
+pub fn no_default(c: &Column) -> bool {
     c.default.as_deref().is_none_or(|d| d.eq_ignore_ascii_case("NULL"))
 }
 
@@ -265,7 +266,8 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&s
     let rebuilt: BTreeSet<QName> = changes_of.iter().filter(|(was, t, parts)| parts.iter().any(|p| problem(p, was, t, newer, &[]) == Some(Again))).map(|(_, t, _)| t.name.clone()).collect();
     let in_place = || both().filter(|(_, t)| !rebuilt.contains(&t.name));
     // The names of today, for what is counted before anything runs.
-    let old_table = |q: &QName| quote(&renames.tables.iter().find(|(_, new)| new == q).map_or(q, |(old, _)| old).name);
+    let name_today = |q: &QName| renames.tables.iter().find(|(_, new)| new == q).map_or(q, |(old, _)| old).clone();
+    let old_table = |q: &QName| quote(&name_today(q).name);
     let old_column = |q: &QName, c: &str| quote(renames.columns.iter().find(|(t, _, new)| t == q && new == c).map_or(c, |(_, old, _)| old));
 
     let mut steps = vec![];
@@ -336,22 +338,14 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&s
                     let line = foreign_key_line(f);
                     format!(" {}", line.replacen(&format!("FOREIGN KEY ({}) ", quote(&c.name)), "", 1))
                 });
-                let mut s = alter(format!("ADD COLUMN {}{}", column_line(c), key.unwrap_or_default()), part);
-                if c.not_null && c.generated.is_none() && no_default(c) {
-                    let message = pick("Colonna NOT NULL senza default: fallirà se la tabella ha righe ({n})", "NOT NULL column without a default: it fails if the table has rows ({n})");
-                    s.impact = Some(Impact { sql: format!("SELECT count(*) FROM {}", old_table(&t.name)), message: message.into() });
-                }
-                steps.push(s);
+                steps.push(alter(format!("ADD COLUMN {}{}", column_line(c), key.unwrap_or_default()), part));
                 continue;
             };
             if old.not_null && !c.not_null {
                 steps.push(alter(format!("ALTER COLUMN {} DROP NOT NULL", quote(&c.name)), part));
             } else if c.not_null && !old.not_null {
                 let options = crate::sql::write::native_options(&c.native_options);
-                let mut s = alter(format!("ALTER COLUMN {} SET NOT NULL{options}", quote(&c.name)), part);
-                let count = format!("SELECT count(*) FROM {} WHERE {} IS NULL", old_table(&t.name), old_column(&t.name, &c.name));
-                s.impact = Some(Impact { sql: count, message: pick("{n} righe con NULL: il comando fallirà", "{n} rows with NULL: the statement will fail").into() });
-                steps.push(s);
+                steps.push(alter(format!("ALTER COLUMN {} SET NOT NULL{options}", quote(&c.name)), part));
             }
         }
         for c in was.columns.iter().filter(|c| !t.columns.iter().any(|x| x.name == c.name)) {
@@ -381,7 +375,7 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&s
             steps.push(s);
         }
         let items = parts.iter().map(|p| ItemKey::new(t.name.clone(), p.clone()).id()).collect();
-        rebuilds.push(Rebuild { item: key.id(), table: t.name.to_string(), items });
+        rebuilds.push(Rebuild { item: key.id(), table: t.name.to_string(), was: name_today(&t.name), count: format!("SELECT count(*) FROM {}", old_table(&t.name)), rows: None, comments: 0, items });
     }
 
     for t in to.tables.values().filter(|t| !now.tables.contains_key(&t.name)) {
@@ -403,11 +397,40 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&s
     if !rebuilt.is_empty() {
         steps.extend(rebuild::forget());
     }
+    let checks = checks(from, to, renames, &steps, &rebuilt);
     // Dropping a table deletes its rows first, and with them the ones that refer to it.
     if steps.iter().any(|s: &Step| s.sql.starts_with("DROP TABLE ")) {
         let set = |on: &str, phase, restores| Step { sql: format!("PRAGMA foreign_keys = {on};"), item: None, destructive: false, note: None, phase, restores, impact: None };
         steps.insert(0, set("OFF", Phase::Before, false));
         steps.push(set("ON", Phase::After, true));
     }
-    Plan { steps, verifications, rebuilds, ..Plan::default() }
+    let backup = !rebuilds.is_empty() || steps.iter().any(|s| s.destructive);
+    Plan { steps, verifications, rebuilds, checks, backup, ..Plan::default() }
+}
+
+/// What the rows of today say, each with the step it is about.
+fn checks(from: &Schema, to: &Schema, renames: &Renames, steps: &[Step], rebuilt: &BTreeSet<QName>) -> Vec<Check> {
+    // The rows are counted before anything runs, so with the names they have now.
+    let mut then = to.clone();
+    renames.columns.iter().rev().for_each(|(t, a, b)| rename_column_in(&mut then, t, b, a));
+    renames.tables.iter().rev().for_each(|(a, b)| rename_table_in(&mut then, b, a));
+    let mut out = vec![];
+    for (was, t) in from.tables.values().filter_map(|was| Some((was, then.tables.get(&was.name)?))) {
+        let name = renames.tables.iter().find(|(old, _)| *old == was.name).map_or(&was.name, |(_, new)| new);
+        let again = rebuilt.contains(name);
+        for f in data::found(from, &then, was, t) {
+            let part = match f.part {
+                Part::Column { name: c } => Part::Column { name: renames.columns.iter().find(|(t, old, _)| t == name && *old == c).map_or(c, |(_, _, new)| new.clone()) },
+                other => other,
+            };
+            let item = ItemKey::new(name.clone(), if again { Part::Table } else { part }).id();
+            let mine = |s: &&Step| s.item.as_ref() == Some(&item);
+            // Of a rebuild it is the copy; of a change in place the last one, after what is dropped.
+            let step = if again { steps.iter().filter(mine).find(|s| s.sql.starts_with("INSERT ")) } else { steps.iter().rev().find(mine) };
+            let Some(step) = step.or(steps.iter().rev().find(mine)) else { continue };
+            let sql = format!("SELECT count(*) FROM {} WHERE ({})", quote(&was.name.name), f.filter);
+            out.push(Check { step: step.sql.clone(), table: was.name.clone(), filter: f.filter, sql, message: f.message, blocks: f.blocks, rows: None });
+        }
+    }
+    out
 }
