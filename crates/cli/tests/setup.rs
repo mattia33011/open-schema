@@ -2,6 +2,7 @@
 //! left alone, unlinking leaves the files as they were.
 
 use open_schema_cli::setup::{agent, apply, detect, launch_with_prompt, linked, outdated, plan_link, plan_unlink, search_dirs, section, AGENTS};
+use open_schema_core::dialect::Dialect;
 #[cfg(unix)]
 use open_schema_cli::setup::{command_target, install_command, started_in};
 #[cfg(unix)]
@@ -148,11 +149,11 @@ fn old_sections_are_replaced_in_place() {
     fs::write(r.join("AGENTS.md"), "top\n\n<!-- open-schema:begin v0.0.1 -->\nold\n<!-- open-schema:end -->\nbottom\n").unwrap();
     assert!(outdated(r));
     apply(r, &plan_link(r, &["codex"]).unwrap()).unwrap();
-    assert_eq!(fs::read_to_string(r.join("AGENTS.md")).unwrap(), format!("top\n\n{}bottom\n", section()));
+    assert_eq!(fs::read_to_string(r.join("AGENTS.md")).unwrap(), format!("top\n\n{}bottom\n", section(Dialect::Postgres)));
     assert!(!outdated(r));
     fs::write(r.join("AGENTS.md"), "").unwrap();
     apply(r, &plan_link(r, &["codex"]).unwrap()).unwrap();
-    assert_eq!(fs::read_to_string(r.join("AGENTS.md")).unwrap(), section());
+    assert_eq!(fs::read_to_string(r.join("AGENTS.md")).unwrap(), section(Dialect::Postgres));
     fs::write(r.join("AGENTS.md"), "no newline").unwrap();
     apply(r, &plan_link(r, &["codex"]).unwrap()).unwrap();
     assert!(fs::read_to_string(r.join("AGENTS.md")).unwrap().starts_with("no newline\n\n<!--"));

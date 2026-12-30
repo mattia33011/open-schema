@@ -131,7 +131,8 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             Ok(0)
         }
         Some("agent-setup") => {
-            let md = setup::agent_setup_markdown();
+            let dialect = project().map(|root| guide::dialect_at(&root)).unwrap_or_default();
+            let md = setup::agent_setup_markdown(dialect);
             let _ = if a.json { writeln!(out, "{}", serde_json::json!({ "markdown": md, "command": "open-schema mcp", "transport": "stdio" })) } else { write!(out, "{md}") };
             Ok(0)
         }

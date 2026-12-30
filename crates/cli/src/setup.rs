@@ -2,7 +2,8 @@
 //! project config, plus a versioned section in `AGENTS.md`. Malformed files are never touched, user
 //! configs outside the Project never read or written.
 
-use crate::guide::GUIDE;
+use crate::guide::{dialect_at, guide};
+use open_schema_core::dialect::Dialect;
 use serde_json::{json, Map, Value};
 use std::ffi::OsString;
 use std::fs;
@@ -239,8 +240,8 @@ fn unlink_toml(text: &str) -> Result<Option<String>, String> {
 }
 
 /// The open-schema section between its markers.
-pub fn section() -> String {
-    format!("{}\n{}{END}\n", begin(), GUIDE)
+pub fn section(dialect: Dialect) -> String {
+    format!("{}\n{}{END}\n", begin(), guide(dialect))
 }
 
 /// Byte range of the section (with its trailing newline), whatever version wrote it.
@@ -251,13 +252,14 @@ fn section_range(text: &str) -> Option<std::ops::Range<usize>> {
     Some(start..end)
 }
 
-fn link_agents_md(text: Option<&str>) -> String {
+fn link_agents_md(text: Option<&str>, dialect: Dialect) -> String {
+    let section = section(dialect);
     match text {
-        None => format!("# AGENTS.md\n\n{}", section()),
+        None => format!("# AGENTS.md\n\n{}", section),
         Some(t) => match section_range(t) {
-            Some(r) => format!("{}{}{}", &t[..r.start], section(), &t[r.end..]),
-            None if t.is_empty() => section(),
-            None => format!("{}{}\n{}", t, if t.ends_with('\n') { "" } else { "\n" }, section()),
+            Some(r) => format!("{}{}{}", &t[..r.start], section, &t[r.end..]),
+            None if t.is_empty() => section,
+            None => format!("{}{}\n{}", t, if t.ends_with('\n') { "" } else { "\n" }, section),
         },
     }
 }
@@ -333,7 +335,7 @@ pub fn plan_link(root: &Path, ids: &[&str]) -> Result<Vec<FileChange>, String> {
         .into_iter()
         .map(|f| change(root, f, |t| if f.ends_with(".toml") { link_toml(t).map(Some) } else { link_json(f, t).map(Some) }))
         .collect();
-    out.push(change(root, AGENTS_MD, |t| Ok(Some(link_agents_md(t)))));
+    out.push(change(root, AGENTS_MD, |t| Ok(Some(link_agents_md(t, dialect_at(root))))));
     if ids.contains(&"claude")
         && let Some(t) = read(root, CLAUDE_MD).filter(|t| !has_import(t))
     {
@@ -402,11 +404,12 @@ pub fn apply(root: &Path, changes: &[FileChange]) -> Result<Vec<String>, String>
 }
 
 /// `open-schema agent-setup`: how to connect any MCP-capable agent.
-pub fn agent_setup_markdown() -> String {
+pub fn agent_setup_markdown(dialect: Dialect) -> String {
+    let (database, guide) = (dialect.label(), guide(dialect));
     format!(
         "# Connect a coding agent to open-schema
 
-open-schema is a database modeller: the model of this Project is Schema SQL (PostgreSQL) in \
+open-schema is a database modeller: the model of this Project is Schema SQL ({database}) in \
 `schema/` and diagrams in `diagrams/`. Its MCP server lets an agent read and change the model with \
 the same operations as the app; every change is marked for the user's review.
 
@@ -432,7 +435,7 @@ Known commands:
 
 Add this to the agent's instructions file (`AGENTS.md` is read by most agents):
 
-{GUIDE}"
+{guide}"
     )
 }
 
