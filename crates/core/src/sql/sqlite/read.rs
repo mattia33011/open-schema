@@ -113,6 +113,16 @@ fn classify(tokens: &[Token], leading: &[Note], inner: &[Note]) -> (Item, Option
     }
 }
 
+/// The name of a view or a trigger, from its statement.
+pub fn made_name(sql: &str) -> Option<String> {
+    let all = super::tokens::statements(sql).ok()?;
+    let mut c = Cursor::new(all.first()?);
+    while !(c.next()?.is("CREATE")) {}
+    c.eat("TEMP");
+    c.next()?;
+    c.object_name().ok()
+}
+
 /// Goes through the tokens of a statement that the parser found valid.
 pub struct Cursor<'a, 't> {
     tokens: &'t [Token<'a>],
@@ -217,7 +227,7 @@ fn not_modelled() -> String {
 /// The parts of a `CREATE INDEX`.
 pub struct IndexParts<'a> {
     unique: bool,
-    name: String,
+    pub name: String,
     pub table: String,
     /// From the parenthesis that opens its columns.
     pub rest: Vec<Token<'a>>,

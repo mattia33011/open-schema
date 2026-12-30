@@ -1,6 +1,6 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::{CompareLanguage, Domains, Language, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
+use super::language::{CompareLanguage, Domains, Language, MigrationLanguage, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
 use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
@@ -212,6 +212,14 @@ impl CompareLanguage for Postgres {
     fn index_place(&self, definition: &str) -> Option<(String, String)> {
         facts::index_place(definition)
     }
+
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
+        rewrite::rename_index(definition, name)
+    }
+
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
+        rewrite::rename_tables_in(sql, renamed)
+    }
 }
 
 impl ScriptLanguage for Postgres {
@@ -227,14 +235,6 @@ impl ScriptLanguage for Postgres {
         plan::follow_types(from, to, project, renames, unchanged)
     }
 
-    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
-        rewrite::rename_index(definition, name)
-    }
-
-    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
-        rewrite::rename_tables_in(sql, renamed)
-    }
-
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
         let (steps, excluded) = comments::after(from, to, o, |from, to| plan::migrate(from, to, renames, o, version, roles));
         // Not known: the statements are only those that every version has.
@@ -246,16 +246,18 @@ impl ScriptLanguage for Postgres {
         Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded, ..Plan::default() }
     }
 
+    fn about_tables(&self, sql: &str) -> Vec<QName> {
+        facts::about_tables(sql)
+    }
+}
+
+impl MigrationLanguage for Postgres {
     fn view_deps(&self, sql: &str) -> BTreeSet<String> {
         script::view_deps(sql)
     }
 
     fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>> {
         super::order::named_by(objects)
-    }
-
-    fn about_tables(&self, sql: &str) -> Vec<QName> {
-        facts::about_tables(sql)
     }
 
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {

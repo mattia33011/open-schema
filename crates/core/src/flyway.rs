@@ -18,7 +18,7 @@ use crate::model::*;
 use crate::plan::{plan, Phase, PlanOptions};
 use crate::project::layout::stmt_rank;
 use crate::sql::write::terminate;
-use crate::sql::ScriptLanguage;
+use crate::sql::MigrationLanguage;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ fn fnv(s: &str) -> u64 {
 
 /// Hash of the definitions of every view `q` reads, directly or not: it changes the checksum of the
 /// view's file when a view below it changes, so Flyway applies it again.
-fn depends(lang: &dyn ScriptLanguage, schema: &Schema, q: &QName) -> Option<u64> {
+fn depends(lang: &dyn MigrationLanguage, schema: &Schema, q: &QName) -> Option<u64> {
     let mut views: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for o in schema.opaque.iter().filter(|o| o.kind == "view") {
         if let Some(n) = &o.name {
@@ -127,7 +127,7 @@ fn depends(lang: &dyn ScriptLanguage, schema: &Schema, q: &QName) -> Option<u64>
 type Object = (String, String);
 
 /// The views and functions that each view or function needs to be created.
-fn graph(lang: &dyn ScriptLanguage, schema: &Schema) -> BTreeMap<Object, BTreeSet<Object>> {
+fn graph(lang: &dyn MigrationLanguage, schema: &Schema) -> BTreeMap<Object, BTreeSet<Object>> {
     let mut objects: BTreeMap<Object, Vec<&str>> = BTreeMap::new();
     for o in schema.opaque.iter().filter(|o| (o.kind == "view" || o.kind == "function") && stmt_rank(&o.sql) == 0) {
         if let Some(q) = &o.name {
@@ -179,7 +179,7 @@ fn file_stem(rank: usize, q: &QName, hashed: bool) -> String {
 /// One `R__` file per object among the opaque statements `pick` accepts, and the objects whose
 /// names collide (case-insensitively, after sanitizing). The later object of a collision gets a
 /// hashed name (`file_stem`); `incremental` refuses such a Schema instead.
-fn repeatables(lang: &dyn ScriptLanguage, schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (Vec<File>, Vec<String>) {
+fn repeatables(lang: &dyn MigrationLanguage, schema: &Schema, from: &str, pick: &dyn Fn(&Opaque) -> bool) -> (Vec<File>, Vec<String>) {
     let mut v: Vec<&Opaque> = schema.opaque.iter().filter(|o| o.name.is_some() && pick(o)).collect();
     v.sort_by_key(|o| stmt_rank(&o.sql));
     let mut files: BTreeMap<String, String> = BTreeMap::new();
@@ -224,7 +224,7 @@ fn picker<'a>(schema: &Schema, early: &'a BTreeSet<String>) -> impl Fn(&Opaque) 
 
 /// Every `R__` file of the Schema (the `from` header is empty: compare names, not content).
 pub fn repeatable_files(schema: &Schema) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.script_language()?;
+    let lang = schema.dialect.migration_language()?;
     Ok(repeatables(lang, schema, "", &picker(schema, &functions_used_by_tables(schema))).0)
 }
 
@@ -237,7 +237,7 @@ pub fn stale_repeatables(existing_names: &[String], wanted: &[File]) -> Vec<Stri
 /// The functions whose file among `existing` has another rank, under their new name. They may be in the
 /// databases already.
 pub fn moved_functions(schema: &Schema, from: &str, existing_names: &[String]) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.script_language()?;
+    let lang = schema.dialect.migration_language()?;
     let early = functions_used_by_tables(schema);
     let object = |n: &str| n.strip_prefix("R__").and_then(|n| n.split_once('_')).map(|(_, o)| o.to_string());
     let old: BTreeSet<String> = existing_names.iter().filter_map(|n| object(n)).collect();
@@ -253,7 +253,7 @@ pub fn moved_functions(schema: &Schema, from: &str, existing_names: &[String]) -
 
 /// The whole Schema SQL: `V<ts>__baseline.sql` plus the repeatable files.
 pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.script_language()?;
+    let lang = schema.dialect.migration_language()?;
     let early = functions_used_by_tables(schema);
     let pick = picker(schema, &early);
     let mut rest = schema.clone();
@@ -275,7 +275,7 @@ fn flat(s: &str) -> String {
 /// and changes the plan cannot make. No difference: no files.
 pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &str, allow_destructive: bool) -> Result<Vec<File>, Vec<String>> {
     let outside_ts = next_ts(ts).map_err(|e| vec![e])?;
-    let lang = current.dialect.script_language().map_err(|e| vec![e])?;
+    let lang = current.dialect.migration_language().map_err(|e| vec![e])?;
     let ds = Datasources::parse("datasources:\n- id: d\n  host: h\n  database: d\n  user: u\n").expect("static datasource").datasources.remove(0);
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let cmp = compare(current, old, None, &co).map_err(|e| vec![e])?;

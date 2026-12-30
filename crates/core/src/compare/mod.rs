@@ -197,8 +197,8 @@ pub fn prepare_db(d: &Schema, o: &CompareOptions) -> Schema {
 
 /// Canonical text used for equality and shown to the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Text {
-    norm: String,
+pub(crate) struct Text {
+    pub(crate) norm: String,
     show: String,
 }
 
@@ -256,7 +256,7 @@ fn comparable_foreign_key(lang: &dyn CompareLanguage, s: &Schema, f: &ForeignKey
 }
 
 /// The parts of one table present on both sides; `s` is the schema it belongs to.
-fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
+pub(crate) fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
     let k = lang.comparable_table(t, domains);
     for (c, k) in t.columns.iter().zip(&k.columns) {

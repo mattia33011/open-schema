@@ -6,8 +6,9 @@ use super::tokens::{Token, Use, statements, write};
 use super::write::{write_opaque, write_table};
 use super::Sqlite;
 use crate::model::*;
-use crate::sql::language::{CompareLanguage, Domains, TextFacts};
-use std::collections::BTreeSet;
+use crate::plan::{Plan, PlanOptions, Renames};
+use crate::sql::language::{CompareLanguage, Domains, ScriptLanguage, TextFacts};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The tokens with every name and function written in one way.
 fn plain(tokens: &[Token]) -> String {
@@ -75,6 +76,17 @@ fn tables(tokens: &[Token]) -> Vec<usize> {
     out
 }
 
+/// Whether a token is the name of the table, also before a `.`.
+fn names_table(tokens: &[Token], i: usize, table: &QName) -> bool {
+    let is_name = tokens[i].used == Use::Name && unquote(tokens[i].text).eq_ignore_ascii_case(&table.name);
+    is_name && (tokens.get(i + 1).is_some_and(|n| n.text == ".") || tables(tokens).contains(&i))
+}
+
+/// Whether a statement has this name, of anything.
+pub fn uses_name(sql: &str, name: &str) -> bool {
+    one(sql).is_some_and(|t| t.iter().any(|t| t.used == Use::Name && unquote(t.text).eq_ignore_ascii_case(name)))
+}
+
 impl CompareLanguage for Sqlite {
     fn key_is_not_null(&self) -> bool {
         false
@@ -95,12 +107,27 @@ impl CompareLanguage for Sqlite {
         !index.unique && with_index(&index.definition, |p| only(&p.rest) && names(&p.rest) == index.columns.len()).unwrap_or(false)
     }
 
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
+        with_index(definition, |mut p| {
+            p.name = name.to_string();
+            p.definition(&p.table, &write(&p.rest))
+        })
+    }
+
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
+        // Not one name after the other: a table may take the name another one had.
+        let rename = |tokens: &[Token]| {
+            let new = |i: usize| renamed.iter().find(|(from, _)| names_table(tokens, i, from)).map(|(_, to)| quote(&to.name));
+            let texts: Vec<Option<String>> = (0..tokens.len()).map(new).collect();
+            write(&tokens.iter().zip(&texts).map(|(t, new)| new.as_ref().map_or(*t, |n| t.with(n))).collect::<Vec<_>>())
+        };
+        if renamed.is_empty() { sql.to_string() } else { one(sql).map_or_else(|| sql.to_string(), |t| rename(&t) + ";") }
+    }
+
     fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String> {
         let tokens = one(definition).ok_or(crate::lang::pick("più di una istruzione", "more than one statement"))?;
-        let (here, new) = (tables(&tokens), quote(&to.name));
-        let before_dot = |i: usize| tokens.get(i + 1).is_some_and(|n| n.text == ".");
-        let its = |i: usize| (here.contains(&i) || before_dot(i)) && tokens[i].used == Use::Name && unquote(tokens[i].text).eq_ignore_ascii_case(&from.name);
-        Ok(write(&(0..tokens.len()).map(|i| if its(i) { tokens[i].with(&new) } else { tokens[i] }).collect::<Vec<_>>()))
+        let new = quote(&to.name);
+        Ok(write(&(0..tokens.len()).map(|i| if names_table(&tokens, i, from) { tokens[i].with(&new) } else { tokens[i] }).collect::<Vec<_>>()))
     }
 
     fn comparable_statement(&self, sql: &str) -> String {
@@ -151,6 +178,17 @@ impl CompareLanguage for Sqlite {
         let of = |kinds: &'static [&'static str]| schema.opaque.iter().filter(|o| kinds.contains(&o.kind.as_str())).map(text);
         let rest = schema.opaque.iter().filter(|o| !["table", "table-part", "view", "trigger"].contains(&o.kind.as_str())).map(text);
         tables.into_iter().chain(of(&["table"])).chain(indexes).chain(of(&["table-part"])).chain(rest).chain(of(&["view"])).chain(of(&["trigger"])).collect()
+    }
+}
+
+impl ScriptLanguage for Sqlite {
+    fn leave_out(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(String, String)> {
+        super::plan::leave_out(from, to, project, renames, version)
+    }
+
+    /// SQLite has no roles, and always one transaction. What it cannot do was left out.
+    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, _: &PlanOptions, _: Option<&str>, _: &dyn Fn(&str) -> String) -> Plan {
+        super::plan::migrate(from, to, renames)
     }
 }
 

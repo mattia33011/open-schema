@@ -145,6 +145,7 @@ pub fn write_all(dir: &Path, files: &[File], stale: &[String]) -> R<()> {
 
 pub fn run(root: &Path, a: &MigrateArgs, env: &(dyn Fn(&str) -> Option<String> + Sync), out: &mut dyn Write) -> R<i32> {
     let project = Project::open(root).map_err(|e| (3, e))?;
+    project.config.dialect.migration_language().map_err(|e| (2, e))?;
     project.check_sql_files().map_err(|e| (3, e))?;
     let dir = flyway_dir(&project)?;
     let names = listing(&dir);

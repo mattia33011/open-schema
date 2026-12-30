@@ -24,6 +24,6 @@ mod text_table;
 pub mod write;
 
 pub use assemble::assemble;
-pub use language::{CompareLanguage, Language, ScriptLanguage};
+pub use language::{CompareLanguage, Language, MigrationLanguage, ScriptLanguage};
 pub use read::parse_file;
 pub use write::{write_opaque, write_table};

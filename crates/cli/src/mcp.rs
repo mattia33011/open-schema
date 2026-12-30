@@ -16,7 +16,6 @@ use open_schema_core::project::Project;
 use open_schema_core::reading;
 use open_schema_core::review::{self, agent_origin, AiMark, Change};
 use open_schema_core::session::{Op, Session};
-use open_schema_core::sql::{assemble, parse_file};
 use rmcp::handler::server::router::prompt::PromptRouter;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::{Json, Parameters};
@@ -393,8 +392,7 @@ fn drop_int_formats(v: &mut Value) {
 
 /// `Sql` operations become the same operations an import would make (new objects only).
 fn sql_ops(schema: &Schema, sql: &str) -> Result<Vec<Op>, String> {
-    let (stmts, _) = parse_file(sql)?;
-    let (parsed, issues) = assemble(vec![("sql".into(), stmts)]);
+    let (parsed, issues) = schema.dialect.language()?.read("sql", sql)?;
     if let Some(i) = issues.iter().find(|i| i.severity == Severity::Error) {
         return Err(i.message.clone());
     }
