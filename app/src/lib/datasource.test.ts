@@ -57,6 +57,8 @@ describe('labels', () => {
     expect(label(idx, false)).toBe('indice i');
     expect(label(props, false)).toBe('commento e proprietario');
     expect(label(grants, false)).toBe('permessi');
+    expect(label(ch('policy:shop.orders:own', { kind: 'TablePart', object: 'policy', name: 'own' }, 'Db', 'a', 'b'))).toBe('shop.orders · policy own');
+    expect(label(ch('row-security:shop.orders', { kind: 'TablePart', object: 'row-security', name: '' }, 'Db', 'a', 'b'), false)).toBe('sicurezza delle righe');
     expect(label(view)).toBe('view shop.v');
     expect(label(ext)).toBe('extension pg_trgm');
     expect(label(ch('schema:s', { kind: 'Object', object: 'schema' }, 'Db', 'a', null, {}, { schema: 's', name: 's' }))).toBe('schema s');

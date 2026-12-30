@@ -313,6 +313,9 @@ fn grant_target(g: &protobuf::GrantStmt) -> Option<QName> {
 }
 
 fn opaque_item(node: &NodeEnum) -> Item {
+    if let Some((kind, name)) = super::table_parts::kind_of(node) {
+        return Item::Opaque { kind: kind.into(), name };
+    }
     let (kind, name) = match node {
         NodeEnum::ViewStmt(v) => ("view", v.view.as_ref().map(qname)),
         NodeEnum::CreateTableAsStmt(c) => ("view", c.into.as_ref().and_then(|i| i.rel.as_ref()).map(qname)),

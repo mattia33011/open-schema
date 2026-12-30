@@ -124,6 +124,10 @@ does the same on request. Only packages signed with the project's key are instal
   a removed one becomes a `REVOKE`, confirmed like any destructive step.
   Without it they are never a difference, and a view that Apply has to create again gets its own back.
   `open-schema migrate` cannot know them: its file says which views lose them.
+- **Policies and row level security** (from version 0.2.0) are compared one by one, as parts of their table, and
+  written in its file. Dropping a policy, or turning the security off, is confirmed like any destructive step. A
+  policy that uses what changes, as a column with a new type, is dropped before and created again after, in the same
+  transaction.
 
 ## SQLite
 

@@ -194,38 +194,63 @@ export function areaBox(area: Area, layout: Map<string, Pos>, size: (key: string
 // ── Layout ────────────────────────────────────────────────────────────────────────────────────
 
 export type Pos = { x: number; y: number };
-const CH = 6.6; // IBM Plex Mono 11px advance width
+const CH = 7.2; // IBM Plex Mono 12px advance width
 const GAP = 40;
 
 /** Size of a table node; `shown` limits the rows (all columns by default). */
 export function nodeSize(t: Table, shown?: string[]): { w: number; h: number } {
   const cols = shown ? t.columns.filter((c) => shown.includes(c.name)) : t.columns;
-  const row = Math.max(0, ...cols.map((c) => (c.name.length + Math.min(c.data_type.length, 18)) * CH + flagsOf(t, c.name).length * 22));
+  const row = Math.max(0, ...cols.map((c) => (c.name.length + Math.min(c.data_type.length, 18)) * CH + flagsOf(t, c.name).length * 17));
   return { w: Math.max(200, Math.ceil(row + 56), Math.ceil(t.name.name.length * 7.4 + 60)), h: 35 + cols.length * 24 };
 }
 
+/** The tables with a relation to another one of `tables`. */
+export function relatedTables(tables: Table[]): Set<string> {
+  const keys = new Set(tables.map(tkey)), out = new Set<string>();
+  for (const t of tables) for (const f of t.foreign_keys) {
+    const from = tkey(t), to = qkey(f.ref_table);
+    if (to !== from && keys.has(to)) out.add(from).add(to);
+  }
+  return out;
+}
+
 /** Auto-layout (dagre): referenced tables on the left, their children to the right; tables
- * without relations follow in columns. `shown` gives the rows each table displays. */
+ * without relations follow in a grid. `shown` gives the rows each table displays. */
 export function autoLayout(tables: Table[], shown?: (t: Table) => string[] | undefined): Map<string, Pos> {
   const g = new dagre.graphlib.Graph();
   g.setGraph({ rankdir: 'LR', nodesep: GAP, ranksep: 120, marginx: 20, marginy: 40 });
   g.setDefaultEdgeLabel(() => ({}));
-  const keys = new Set(tables.map(tkey));
+  const related = relatedTables(tables);
   for (const t of tables) {
+    if (!related.has(tkey(t))) continue;
     const s = nodeSize(t, shown?.(t));
     g.setNode(tkey(t), { width: s.w, height: s.h });
   }
   for (const t of tables) {
     for (const f of t.foreign_keys) {
       const to = qkey(f.ref_table);
-      if (to !== tkey(t) && keys.has(to)) g.setEdge(to, tkey(t));
+      if (to !== tkey(t) && related.has(to)) g.setEdge(to, tkey(t));
     }
   }
   dagre.layout(g);
   const out = new Map<string, Pos>();
-  for (const t of tables) {
-    const n = g.node(tkey(t));
-    out.set(tkey(t), { x: Math.round(n.x - n.width / 2), y: Math.round(n.y - n.height / 2) });
+  let right = 0, bottom = 0;
+  for (const k of related) {
+    const n = g.node(k);
+    out.set(k, { x: Math.round(n.x - n.width / 2), y: Math.round(n.y - n.height / 2) });
+    right = Math.max(right, n.x + n.width / 2);
+    bottom = Math.max(bottom, n.y + n.height / 2);
+  }
+  // The others: columns as tall as the tables above, or enough of them for a grid wider than tall.
+  const loose = tables.filter((t) => !related.has(tkey(t))).map((t) => ({ key: tkey(t), ...nodeSize(t, shown?.(t)) }));
+  const area = loose.reduce((sum, s) => sum + (s.w + GAP) * (s.h + GAP), 0);
+  const height = Math.max(bottom, Math.sqrt(area / 1.6));
+  let x = related.size ? Math.round(right) + 120 : 20, y = 40, w = 0;
+  for (const s of loose) {
+    if (y > 40 && y + s.h > height) { x += w + GAP; y = 40; w = 0; }
+    out.set(s.key, { x, y });
+    y += s.h + GAP;
+    w = Math.max(w, s.w);
   }
   return out;
 }

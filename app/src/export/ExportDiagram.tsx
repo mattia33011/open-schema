@@ -31,7 +31,7 @@ const TableNode = ({ data }: NodeProps<Node<TableData & { handles: Set<string> }
             <Handle key={`${side}s`} type="source" position={side === 'l' ? Position.Left : Position.Right} id={`${c.name}-${side}s`} />,
           ])}
           {!lite && <>
-            {pk.has(c.name) ? <KeyRound size={11} className="muted" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
+            {pk.has(c.name) ? <KeyRound size={11} className="pk" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
             <span>{c.name}</span>
             <span style={{ display: 'flex', gap: 2 }}>{flagsOf(t, c.name).map((f) => <span key={f} className="flag">{f}</span>)}</span>
             <span className="t">{c.data_type}</span>

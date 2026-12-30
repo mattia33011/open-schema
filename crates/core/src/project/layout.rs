@@ -128,6 +128,8 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
             ("sequence", Some(q)) => Some((format!("{}/_schema.sql", dir(&q.schema)), format!("schema:{}", q.schema))),
             ("extension", _) => Some(("schema/_extensions.sql".to_string(), "extensions".to_string())),
             ("trigger" | "grant", Some(q)) => table_files.get(q).map(|p| (p.clone(), format!("table:{q}"))),
+            // The parts of a table kept as text, that are compared one by one.
+            ("policy" | "row-security", Some(q)) => Some((table_files.get(q).cloned().unwrap_or_else(|| table_path(q)), format!("table:{q}"))),
             ("table" | "table-part", Some(q)) => Some((table_path(q), format!("table:{q}"))),
             _ => None,
         };
