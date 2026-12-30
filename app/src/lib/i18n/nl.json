@@ -1,7 +1,6 @@
 {
  " (limit {0})": " (limiet {0})",
  " Open terminals and agents are closed.": " Geopende terminals en agents worden gesloten.",
- " Recent Projects": " Recente Projecten",
  " The check only downloads the list of files.": " De controle downloadt alleen de bestandslijst.",
  " They will be reported as references to update.": " Ze worden gemeld als bij te werken verwijzingen.",
  " added": " toegevoegd",
@@ -674,7 +673,6 @@
  "View": "Weergave",
  "Views": "Views",
  "Visible columns": "Zichtbare kolommen",
- "Welcome": "Welkom",
  "What to show in the tables": "Wat er in de tabellen staat",
  "What's new": "Nieuw",
  "Which agent?": "Welke agent?",
@@ -728,6 +726,7 @@
  "errors": "fouten",
  "expression": "expressie",
  "external": "extern",
+ "foreign key": "refererende sleutel",
  "foreign key + UNIQUE on {0}": "refererende sleutel + UNIQUE op {0}",
  "foreign key on {0}": "refererende sleutel op {0}",
  "found": "gevonden",

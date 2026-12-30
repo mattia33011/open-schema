@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { ArrowLeft, ArrowRight, Eye, Network } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, KeyRound, Link2, Network } from 'lucide-react';
 import type { Table, Usage } from '../api/bindings';
 import { coverage, docIndex, linked, percent, relations, undocumented } from '../lib/docs';
-import { schemasOf, tkey } from '../lib/model';
+import { fkColumns, pkColumns, schemaColor, schemasOf, tkey } from '../lib/model';
 import type { ProjectView } from '../api/bindings';
 import { Field } from './ui';
 import { tr } from '../lib/lang';
@@ -20,6 +20,7 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
 }) {
   const key = tkey(t);
   const rel = relations(tables, key);
+  const pk = pkColumns(t), fk = fkColumns(t);
   const views = (usages ?? []).filter((u) => u.kind === 'view').map((u) => u.object);
   // Without onComment the page is read-only: the comment is plain text.
   const comment = (column: string | null, value: string, label: string) => !onComment ? (
@@ -30,13 +31,13 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
   );
   return (
     <article aria-label={tr('Documentazione {0}', 'Documentation {0}', shown(key))} className={compact ? 'doc compact' : 'doc'}>
-      {!compact && hasSchemas() && <div className="faint mono">{t.name.schema}</div>}
+      {!compact && hasSchemas() && <div className="doc-schema"><span className="dot" style={{ background: schemaColor(t.name.schema) }} aria-hidden />{t.name.schema}</div>}
       {!compact && <h1 className="mono">{t.name.name}</h1>}
       <div className="doc-comment">{comment(null, t.comment ?? '', tr('Commento {0}', 'Comment {0}', shown(key)))}</div>
       {compact && linked(tables, key).length > 0 && (
         <div className="chips" aria-label={tr('Collegata a', 'Linked to')}><span className="faint">{tr('Collegata a', 'Linked to')}</span>{linked(tables, key).map((k) => <button key={k} className="chip-link mono" onClick={() => onGo(k)}>{shown(k)}</button>)}</div>
       )}
-      <h2>{tr('Colonne', 'Columns')}</h2>
+      <h2>{tr('Colonne', 'Columns')}{!compact && <span className="doc-sum mono">{t.columns.length}</span>}</h2>
       <table className="doc-cols">
         <thead><tr><th>{tr('Nome', 'Name')}</th><th>{tr('Tipo', 'Type')}</th>{!compact && <th>Null</th>}{!compact && <th>Default</th>}<th>{tr('Descrizione', 'Description')}</th></tr></thead>
         <tbody>
@@ -44,11 +45,11 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
             const out = rel.filter((r) => r.dir === 'out' && r.columns.includes(c.name));
             return (
               <tr key={c.name}>
-                <td className="mono" style={{ fontWeight: 600 }}>{c.name}</td>
+                <td className="mono doc-name">{c.name}{pk.includes(c.name) && <KeyRound size={12} color="var(--accent)" role="img" aria-label={tr('chiave primaria', 'primary key')} />}{fk.includes(c.name) && <Link2 size={12} className="muted" role="img" aria-label={tr('chiave esterna', 'foreign key')} />}</td>
                 <td className="mono">{c.data_type}</td>
                 {!compact && <td>{c.not_null ? 'no' : tr('sì', 'yes')}</td>}
-                {!compact && <td className="mono faint">{c.default ?? ''}</td>}
-                <td>
+                {!compact && <td className="mono faint doc-def">{c.default ?? ''}</td>}
+                <td className={compact ? undefined : 'doc-desc'}>
                   {comment(c.name, c.comment ?? '', tr('Descrizione {0}', 'Description {0}', c.name))}
                   {out.map((r) => <div key={r.name} className="faint" style={{ fontSize: 11.5 }}>→ <Go k={r.table} onGo={onGo} /></div>)}
                 </td>
@@ -106,10 +107,10 @@ export function DocsView({ view, selected, usages, onSelect, onComment, onShowIn
             if (!tables.length) return null;
             return (
               <div key={s}>
-                {hasSchemas() && <div className="section-h" style={{ padding: '8px 4px 4px' }}>{s}</div>}
+                {hasSchemas() && <div className="section-h" style={{ padding: '8px 4px 4px' }}><span className="dot" style={{ background: schemaColor(s) }} aria-hidden />{s}</div>}
                 {tables.map((x) => (
                   <button key={tkey(x)} className={`tree-row${t && tkey(x) === tkey(t) ? ' on' : ''}`} onClick={() => onSelect(tkey(x))}>
-                    <span className="grow mono">{x.name.name}</span>{undocumented(x) && <span title={tr('Senza commento', 'Without a comment')} aria-label={tr('senza commento', 'without a comment')} style={{ color: 'var(--yellow)' }}>●</span>}
+                    <span className="grow mono">{x.name.name}</span>{undocumented(x) && <span title={tr('Senza commento', 'Without a comment')} aria-label={tr('senza commento', 'without a comment')} role="img" className="doc-todo" />}
                   </button>
                 ))}
               </div>

@@ -1483,6 +1483,10 @@ test('the start screen lists the Projects opened before: open one, forget one', 
   await boot(page);
   const list = page.getByRole('list', { name: 'Progetti recenti' });
   await expect(list.getByRole('listitem')).toHaveCount(2);
+  // They come first; the other ways to start stay beside them.
+  const box = async (l: import('@playwright/test').Locator) => (await l.boundingBox())!;
+  expect((await box(list)).x).toBeLessThan((await box(page.getByRole('button', { name: /^Nuovo Progetto/ }))).x);
+  for (const name of [/^Apri Progetto/, /^Clona da Git/, /^Importa da DbSchema/]) await expect(page.getByRole('button', { name })).toBeVisible();
   await page.getByRole('button', { name: "Togli crm dall'elenco" }).click();
   await expect(list.getByRole('listitem')).toHaveCount(1);
   await page.getByRole('button', { name: 'Apri shop' }).click();

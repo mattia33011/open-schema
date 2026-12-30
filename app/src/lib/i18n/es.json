@@ -1,7 +1,6 @@
 {
  " (limit {0})": " (límite {0})",
  " Open terminals and agents are closed.": " Los terminales y agentes abiertos se cierran.",
- " Recent Projects": " Proyectos recientes",
  " The check only downloads the list of files.": " La comprobación solo descarga la lista de archivos.",
  " They will be reported as references to update.": " Se señalarán como referencias por actualizar.",
  " added": " añadidos",
@@ -674,7 +673,6 @@
  "View": "Vista",
  "Views": "Vistas",
  "Visible columns": "Columnas visibles",
- "Welcome": "Te damos la bienvenida",
  "What to show in the tables": "Qué mostrar en las tablas",
  "What's new": "Novedades",
  "Which agent?": "¿Qué agente?",
@@ -728,6 +726,7 @@
  "errors": "errores",
  "expression": "expresión",
  "external": "externa",
+ "foreign key": "clave foránea",
  "foreign key + UNIQUE on {0}": "clave foránea + UNIQUE en {0}",
  "foreign key on {0}": "clave foránea en {0}",
  "found": "encontrado",
