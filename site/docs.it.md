@@ -2,7 +2,7 @@
      `[[1]]` is the first code block of the English part. When the English changes, its part shows in English
      until it is translated again: then run `python3 docs.py --translated`. -->
 
-<!-- Overview @bd34a8aabf -->
+<!-- Overview @5cc0d4b104 -->
 ## Panoramica
 
 Un modellatore visuale di schemi per PostgreSQL e SQLite: diagrammi ER sopra file SQL semplici e revisionabili, in
@@ -16,7 +16,7 @@ Git. I coding agent possono proporre modifiche al modello; tu accetti o rifiuti 
 - **App desktop.** Tauri 2 + React, con un nucleo in Rust che legge, modifica e scrive il Progetto.
 
 > **Stato:** sviluppo iniziale. Sono disponibili i datasource PostgreSQL e SQLite (sincronizzazione, applicazione), i
-> coding agent (MCP), l'export HTML, Git e le migrazioni Flyway per PostgreSQL (`open-schema migrate`).
+> coding agent (MCP), l'export HTML, Git e le migrazioni Flyway (`open-schema migrate`).
 > [SQLite](#sqlite) richiede la versione 0.1.5. L'output per MySQL/MariaDB è previsto. L'interfaccia è in inglese, italiano, spagnolo, francese, tedesco e olandese:
 > parte in inglese, e la lingua che scegli resta ([i nomi in italiano](#interface-names)).
 
@@ -119,7 +119,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   Applica deve creare di nuovo riottiene i suoi. `open-schema migrate` non può conoscerli: il suo file dice quali
   viste li perdono.
 
-<!-- SQLite @f24f2f137f -->
+<!-- SQLite @1f99b463ba -->
 ## SQLite
 
 Dalla versione 0.1.5. Fino alla 0.1.4 l'app apre un Progetto SQLite come se fosse PostgreSQL: aggiorna prima di
@@ -143,7 +143,8 @@ condividerne uno.
   cancellati.
 - **Controlli prima del commit.** Le righe sono quante erano, nessuna chiave esterna è violata in più, viste e
   trigger funzionano ancora. Se uno non passa, tutto viene annullato.
-- **Non disponibili:** le migrazioni Flyway, la conversione di DDL da altri database, le statistiche d'uso, e ciò
+- **Le migrazioni Flyway** (dalla versione 0.2.0) funzionano in modo un po' diverso: vedi [Flyway e SQLite](#flyway-migrations).
+- **Non disponibili:** la conversione di DDL da altri database, le statistiche d'uso, e ciò
   che SQLite non ha (schemi, proprietari, privilegi).
 
 <!-- Coding agents @6f5a221f55 -->
@@ -216,10 +217,10 @@ sbagliato, 3 errore di esecuzione o di connessione. `apply` rifiuta i datasource
 `--allow-destructive`, ogni piano che elimina dati. Su SQLite fa prima un backup, a meno che non passi
 `--no-backup`.
 
-<!-- Flyway migrations @d85dddd796 -->
+<!-- Flyway migrations @35f8ab024b -->
 ## Migrazioni Flyway
 
-`open-schema migrate` scrive i file di migrazione Flyway a partire da un Progetto PostgreSQL. Scrive solo file, tranne che
+`open-schema migrate` scrive i file di migrazione Flyway a partire dal Progetto. Scrive solo file, tranne che
 `--from-env` legge il database di quell'ambiente.
 
 - **File.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` per ogni modifica. Viste, funzioni e trigger sono file
@@ -248,6 +249,11 @@ sbagliato, 3 errore di esecuzione o di connessione. `apply` rifiuta i datasource
 - **Codici di uscita.** 0 scritto o nulla da fare · 1 bloccato (Progetto senza commit, rinomina non dichiarata,
   modifica distruttiva, `--baseline` su migrazioni esistenti) · 2 uso sbagliato, nessun punto di partenza,
   riferimento sconosciuto o cartella non sicura · 3 errore di esecuzione o di connessione.
+- **SQLite** (dalla versione 0.2.0). Tutto è in file versionati, anche viste e trigger. Una migrazione che ricostruisce una tabella, o ne
+  elimina una, gira fuori dalla transazione di Flyway (ha un file `.conf`) con un suo punto di ripristino e i
+  controlli sulle righe: se uno non passa non cambia nulla, e può girare di nuovo dopo che hai corretto le righe.
+  Flyway non fa backup: fallo prima. Un file così lascia `foreign_keys` attivo, per i file che girano dopo di lui
+  sulla stessa connessione. Escludi `flyway_schema_history` nel datasource, così il confronto non lo mostra.
 - **Non supportati.** Liquibase e le migrazioni di annullamento di Flyway (`U__`).
 - **Limiti noti.** Una vista modificata viene eliminata nel file versionato e ricreata dal suo file `R__`; anche
   le viste che la leggono vengono ricostruite. Le funzioni usate dai valori predefiniti o dai check delle tabelle

@@ -280,3 +280,61 @@ fn flyway_functions_that_read_views() {
     assert_eq!(diff(&pg, "test", "ref_c"), Vec::<String>::new(), "moved");
     assert_eq!(diff(&pg, "empty", "ref_c"), Vec::<String>::new(), "all of them on an empty database");
 }
+
+/// A SQLite file, with the foreign keys on: a table made again keeps the rows that refer to it, and a file that
+/// fails leaves all as it was and can run again.
+#[test]
+fn flyway_on_a_sqlite_file() {
+    if std::env::var("OPEN_SCHEMA_SKIP_DOCKER").is_ok() {
+        return;
+    }
+    let (project, home, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let root = project.path();
+    Project::create_for(open_schema_core::dialect::Dialect::Sqlite, root, "library").unwrap();
+    fs::create_dir_all(root.join("schema/main")).unwrap();
+    let author = root.join("schema/main/author.sql");
+    fs::write(&author, "CREATE TABLE author (\n  id INTEGER PRIMARY KEY,\n  born TEXT\n);\n\nCREATE TRIGGER author_born AFTER INSERT ON author BEGIN\n  UPDATE author SET born = CASE WHEN new.born = '' THEN NULL ELSE new.born END WHERE id = new.id;\nEND;\n").unwrap();
+    fs::write(root.join("schema/main/book.sql"), "CREATE TABLE book (\n  id INTEGER PRIMARY KEY,\n  author_id INTEGER REFERENCES author (id) ON DELETE CASCADE\n);\n\nCREATE VIEW known AS SELECT id, born FROM author WHERE born IS NOT NULL;\n").unwrap();
+    git(root, &["init", "-q"]);
+    for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("commit.gpgsign", "false")] {
+        git(root, &["config", k, v]);
+    }
+    commit(root);
+
+    let file = data.path().join("library.db");
+    let db = rusqlite::Connection::open(&file).unwrap();
+    db.execute_batch("CREATE TABLE t (a); DROP TABLE t;").unwrap(); // the file is there, and it is ours
+    #[cfg(unix)]
+    for p in [data.path(), &file] {
+        // The user of the container may be another one.
+        fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o777)).unwrap();
+    }
+    let flyway = || {
+        let name = format!("os-flyway-test-sqlite-{}", std::process::id());
+        let (sql, at) = (format!("{}:/flyway/sql:ro", root.join("migrations").display()), format!("{}:/data", data.path().display()));
+        let o = docker(&["run", "--rm", "--name", &name, "-v", &sql, "-v", &at, IMAGE, "-url=jdbc:sqlite:/data/library.db?foreign_keys=on", "migrate"], "");
+        (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+    };
+    let state = || db.query_row("SELECT (SELECT group_concat(typeof(born)) FROM author), (SELECT count(*) FROM book), (SELECT count(*) FROM known)", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))).unwrap();
+
+    migrate(root, home.path(), &["--baseline"]);
+    let (ok, out) = flyway();
+    assert!(ok, "{out}");
+    db.execute_batch("INSERT INTO author (born) VALUES ('1815'), (''); INSERT INTO book VALUES (1, 1), (2, 2);").unwrap();
+    assert_eq!(state(), ("text,null".into(), 2, 1));
+
+    let text = fs::read_to_string(&author).unwrap();
+    fs::write(&author, text.replace("born TEXT", "born INTEGER NOT NULL")).unwrap();
+    commit(root);
+    migrate(root, home.path(), &["--desc", "years"]);
+    let (ok, out) = flyway();
+    assert!(!ok && out.contains("NOT NULL constraint failed: author.born"), "{out}");
+    assert_eq!(state(), ("text,null".into(), 2, 1));
+
+    db.execute_batch("UPDATE author SET born = '1912' WHERE born IS NULL;").unwrap();
+    let (ok, out) = flyway();
+    assert!(ok, "{out}");
+    assert_eq!(state(), ("integer,integer".into(), 2, 2));
+    let (ok, out) = flyway();
+    assert!(ok && out.contains("up to date"), "{out}");
+}

@@ -332,10 +332,12 @@ impl Dialect {
         }
     }
     /// The same for writing migration files.
-    pub fn migration_language(self) -> Result<&'static dyn MigrationLanguage, String> {
+    /// `None`: all is in versioned files, because the database does not replace a view or a trigger in place.
+    pub fn migration_language(self) -> Result<Option<&'static dyn MigrationLanguage>, String> {
         match self {
-            Dialect::Postgres => Ok(&super::postgres::Postgres),
-            d => Err(crate::tr!("I file di migrazione si scrivono solo per i Progetti PostgreSQL: questo è per {}", "Migration files are written only for PostgreSQL Projects: this one is for {}", d.label())),
+            Dialect::Postgres => Ok(Some(&super::postgres::Postgres)),
+            Dialect::Sqlite => Ok(None),
+            d => Err(d.not_read()),
         }
     }
 }

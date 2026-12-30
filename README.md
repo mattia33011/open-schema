@@ -17,7 +17,7 @@ can propose changes to the model; you accept or reject each one.
 - **Desktop app.** Tauri 2 + React, with a Rust core that reads, edits and writes the Project.
 
 > **Status:** early development. PostgreSQL and SQLite datasources (sync, apply), coding agents (MCP), HTML
-> export, Git and Flyway migrations for PostgreSQL (`open-schema migrate`) are available. [SQLite](#sqlite)
+> export, Git and Flyway migrations (`open-schema migrate`) are available. [SQLite](#sqlite)
 > needs version 0.1.5. MySQL/MariaDB output is planned. The interface is in English, Italian, Spanish, French, German and Dutch: it starts in
 > English, and the language you choose stays ([names in Italian](#interface-names)).
 
@@ -145,7 +145,8 @@ share one.
   `shop.backup-<date>.db`. You can turn it off (`--no-backup` on the command line). Backups are never deleted.
 - **Checks before the commit.** The rows are as many as before, no foreign key is newly broken, views and
   triggers still work. If one fails, everything is undone.
-- **Not available:** Flyway migrations, the conversion of DDL from other databases, usage statistics, and
+- **Flyway migrations** (from version 0.2.0) work a little differently: see [Flyway and SQLite](#flyway-migrations).
+- **Not available:** the conversion of DDL from other databases, usage statistics, and
   what SQLite does not have (schemas, owners, privileges).
 
 ## Coding agents
@@ -228,7 +229,7 @@ folder upwards with `open-schema.yaml`). Exit codes: 0 ok, 1 something found, 2 
 
 ## Flyway migrations
 
-`open-schema migrate` writes Flyway migration files from a PostgreSQL Project. It only writes files, except
+`open-schema migrate` writes Flyway migration files from the Project. It only writes files, except
 that `--from-env` reads the database of that environment.
 
 - **Files.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` for each change. Views, functions and triggers
@@ -258,6 +259,11 @@ that `--from-env` reads the database of that environment.
 - **Exit codes.** 0 written or nothing to do · 1 blocked (uncommitted Project, undeclared rename,
   destructive change, `--baseline` over existing migrations) · 2 wrong usage, no starting point, unknown
   ref or unsafe folder · 3 runtime or connection error.
+- **SQLite** (from version 0.2.0). All is in versioned files, views and triggers too. A migration that makes a table again, or drops one,
+  runs outside Flyway's transaction (it has a `.conf` file) with a savepoint of its own and the checks on the rows:
+  if one fails nothing changes, and it can run again after you correct the rows. Flyway makes no backup: make one first.
+  Such a file leaves `foreign_keys` on, for the files that run after it on the same connection. Exclude
+  `flyway_schema_history` in the datasource, so that Compare does not show it.
 - **Not supported.** Liquibase and Flyway undo migrations (`U__`).
 - **Known limits.** A changed view is dropped in the versioned file and recreated from its `R__` file;
   views that read it are rebuilt too. Functions used by table defaults or checks are not repeatable:

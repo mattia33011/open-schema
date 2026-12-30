@@ -10,12 +10,15 @@
 //! for triggers. This deviates from decision 029's `R__<schema>.<name>` to make the order
 //! dependency-correct. A view's rank changes only when a view it reads
 //! changed, and the plan then rebuilds it (dropped in the V file, created from the new file).
+//!
+//! For SQLite all is in versioned files: it has no `CREATE OR REPLACE`, and a table made again loses its triggers.
 
-use crate::compare::{compare, object_name, CompareOptions, Part};
+use crate::compare::{compare, object_name, CompareOptions, Comparison, Part};
 use crate::datasource::Datasources;
 use crate::ddl::functions_used_by_tables;
 use crate::model::*;
-use crate::plan::{plan, Phase, PlanOptions};
+use crate::lang::pick;
+use crate::plan::{plan, Check, Phase, Plan, PlanOptions};
 use crate::project::layout::stmt_rank;
 use crate::sql::write::terminate;
 use crate::sql::MigrationLanguage;
@@ -224,7 +227,7 @@ fn picker<'a>(schema: &Schema, early: &'a BTreeSet<String>) -> impl Fn(&Opaque) 
 
 /// Every `R__` file of the Schema (the `from` header is empty: compare names, not content).
 pub fn repeatable_files(schema: &Schema) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.migration_language()?;
+    let Some(lang) = schema.dialect.migration_language()? else { return Ok(vec![]) };
     Ok(repeatables(lang, schema, "", &picker(schema, &functions_used_by_tables(schema))).0)
 }
 
@@ -237,7 +240,7 @@ pub fn stale_repeatables(existing_names: &[String], wanted: &[File]) -> Vec<Stri
 /// The functions whose file among `existing` has another rank, under their new name. They may be in the
 /// databases already.
 pub fn moved_functions(schema: &Schema, from: &str, existing_names: &[String]) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.migration_language()?;
+    let Some(lang) = schema.dialect.migration_language()? else { return Ok(vec![]) };
     let early = functions_used_by_tables(schema);
     let object = |n: &str| n.strip_prefix("R__").and_then(|n| n.split_once('_')).map(|(_, o)| o.to_string());
     let old: BTreeSet<String> = existing_names.iter().filter_map(|n| object(n)).collect();
@@ -253,7 +256,10 @@ pub fn moved_functions(schema: &Schema, from: &str, existing_names: &[String]) -
 
 /// The whole Schema SQL: `V<ts>__baseline.sql` plus the repeatable files.
 pub fn baseline(schema: &Schema, ts: &str, from: &str) -> Result<Vec<File>, String> {
-    let lang = schema.dialect.migration_language()?;
+    let Some(lang) = schema.dialect.migration_language()? else {
+        let script = schema.dialect.compare_language()?.full_script(schema).join("\n\n");
+        return Ok(vec![File { name: file_name(ts, "baseline"), sql: format!("{}\n{script}\n", header(from)) }]);
+    };
     let early = functions_used_by_tables(schema);
     let pick = picker(schema, &early);
     let mut rest = schema.clone();
@@ -269,13 +275,10 @@ fn flat(s: &str) -> String {
     s.replace(['\n', '\r'], " ")
 }
 
-/// What changed from `old` to `current` (renames from `@prior`): versioned files, the
-/// `executeInTransaction=false` one for `CONCURRENTLY` steps (with its `.conf`) and the repeatables
-/// to apply again. `Err` lists what blocks the migration: destructive steps without `allow_destructive`
-/// and changes the plan cannot make. No difference: no files.
-pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &str, allow_destructive: bool) -> Result<Vec<File>, Vec<String>> {
-    let outside_ts = next_ts(ts).map_err(|e| vec![e])?;
-    let lang = current.dialect.migration_language().map_err(|e| vec![e])?;
+const NOT_IN_TRANSACTION: &str = "executeInTransaction=false\n";
+
+/// The plan of a migration, or what blocks it.
+fn migration_plan(current: &Schema, old: &Schema, allow_destructive: bool) -> Result<(Comparison, Plan), Vec<String>> {
     let ds = Datasources::parse("datasources:\n- id: d\n  host: h\n  database: d\n  user: u\n").expect("static datasource").datasources.remove(0);
     let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let cmp = compare(current, old, None, &co).map_err(|e| vec![e])?;
@@ -292,9 +295,62 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     if !allow_destructive {
         errs.extend(p.steps.iter().filter(|s| s.destructive).map(|s| format!("{}: {}", flat(s.note.as_deref().unwrap_or("")), flat(&s.sql))));
     }
-    if !errs.is_empty() {
-        return Err(errs);
+    if errs.is_empty() { Ok((cmp, p)) } else { Err(errs) }
+}
+
+/// The whole plan in one versioned file. Where it turns the foreign keys off, which has no effect in a transaction,
+/// the file runs outside Flyway's and has a savepoint of its own (Flyway does not read `BEGIN`): a verification
+/// that fails breaks the check of a table, and everything is undone.
+fn versioned_plan(p: &Plan, ts: &str, desc: &str, from: &str) -> Vec<File> {
+    let steps = |phase: Phase| {
+        p.steps.iter().filter(move |s| s.phase == phase).map(|s| match &s.note {
+            Some(n) => format!("-- {}{}\n{}", if s.destructive { "DESTRUCTIVE: " } else { "" }, flat(n), s.sql),
+            None => s.sql.clone(),
+        })
+    };
+    // What the rows would say: here there is no database to ask.
+    let rows = |c: &Check| {
+        let what = if c.blocks {
+            pick("Se non dà 0 ci sono righe da correggere, e la migrazione si ferma", "If it does not give 0 there are rows to correct, and the migration stops")
+        } else {
+            pick("Se non dà 0 ci sono valori che cambiano", "If it does not give 0 there are values that change")
+        };
+        format!("-- {what}:\n--   {}", flat(&c.sql))
+    };
+    let mut all: Vec<String> = p.checks.iter().map(rows).collect();
+    let name = file_name(ts, desc);
+    if steps(Phase::Before).next().is_none() {
+        all.extend(steps(Phase::Inside));
+        return if p.steps.is_empty() { vec![] } else { vec![File { name, sql: format!("{}\n{}\n", header(from), all.join("\n\n")) }] };
     }
+    all.insert(0, format!("-- {}", pick("Prima fai una copia del database: Flyway non la fa", "First make a copy of the database: Flyway does not make one")));
+    all.extend(steps(Phase::Before));
+    all.push("SAVEPOINT open_schema;".into());
+    all.extend(steps(Phase::Inside));
+    if !p.verifications.is_empty() {
+        all.push("CREATE TEMP TABLE open_schema_check (problems INTEGER NOT NULL CHECK (problems = 0));".into());
+        all.extend(p.verifications.iter().map(|v| {
+            let sql = v.sql.trim_end_matches(';');
+            // An `EXPLAIN` fails by itself, when what it explains does not work.
+            let sql = if sql.starts_with("EXPLAIN ") { format!("{sql};") } else { format!("INSERT INTO open_schema_check VALUES (({sql}));") };
+            format!("-- {}\n{sql}", flat(&v.what))
+        }));
+        all.push("DROP TABLE open_schema_check;".into());
+    }
+    all.push("RELEASE open_schema;".into());
+    all.extend(steps(Phase::After));
+    vec![File { name: format!("{name}.conf"), sql: NOT_IN_TRANSACTION.into() }, File { name, sql: format!("{}\n{}\n", header(from), all.join("\n\n")) }]
+}
+
+/// What changed from `old` to `current` (renames from `@prior`): versioned files, the
+/// `executeInTransaction=false` one for `CONCURRENTLY` steps (with its `.conf`) and the repeatables
+/// to apply again. `Err` lists what blocks the migration: destructive steps without `allow_destructive`
+/// and changes the plan cannot make. No difference: no files.
+pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &str, allow_destructive: bool) -> Result<Vec<File>, Vec<String>> {
+    let outside_ts = next_ts(ts).map_err(|e| vec![e])?;
+    let lang = current.dialect.migration_language().map_err(|e| vec![e])?;
+    let (cmp, p) = migration_plan(current, old, allow_destructive)?;
+    let Some(lang) = lang else { return Ok(versioned_plan(&p, ts, desc, from)) };
     let early = functions_used_by_tables(current);
     let mut changed: BTreeSet<(String, String)> = BTreeSet::new();
     // Views the versioned file drops.
@@ -323,7 +379,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
                 // The files are written without a database: only its owner knows the other privileges.
                 let has = |k: &str| current.opaque.iter().any(|o| o.kind == k && o.name.as_ref().is_some_and(|q| object_name(q) == name));
                 if kind == "view" && has("view") && !has("grant") {
-                    sql = format!("-- {}\n{sql}", crate::lang::pick("La vista viene ricreata: i permessi che non sono nel Progetto si perdono", "The view is created again: privileges that are not in the Project are lost"));
+                    sql = format!("-- {}\n{sql}", pick("La vista viene ricreata: i permessi che non sono nel Progetto si perdono", "The view is created again: privileges that are not in the Project are lost"));
                 }
             } else if kind == "view" && sql.starts_with("ALTER ") && sql.contains(" RENAME TO ") {
                 // A view that leaves its name before it is dropped: on an empty database it is not there.
@@ -369,7 +425,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     }
     if !outside.is_empty() {
         let name = file_name(&outside_ts, &format!("{}_outside_tx", clean_desc(desc)));
-        out.push(File { name: format!("{name}.conf"), sql: "executeInTransaction=false\n".into() });
+        out.push(File { name: format!("{name}.conf"), sql: NOT_IN_TRANSACTION.into() });
         out.push(file(name, from, outside, ""));
     }
     let pick = |o: &Opaque| o.name.as_ref().is_some_and(|q| changed.contains(&(o.kind.clone(), object_name(q))));
