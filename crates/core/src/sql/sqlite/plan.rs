@@ -218,7 +218,7 @@ pub fn leave_out(from: &Schema, to: &mut Schema, project: &Schema, renames: &Ren
 }
 
 /// The tables to drop, each before the ones it refers to.
-fn children_first<'a>(tables: Vec<&'a Table>) -> Vec<&'a Table> {
+fn children_first(tables: Vec<&Table>) -> Vec<&Table> {
     let (mut left, mut out) = (tables, vec![]);
     while !left.is_empty() {
         let free = left.iter().position(|t| !left.iter().any(|o| o.name != t.name && o.foreign_keys.iter().any(|f| f.ref_table == t.name)));

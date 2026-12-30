@@ -300,7 +300,7 @@ fn rows(c: &Connection, table: &QName, filter: &str, limit: u32) -> Result<Table
     let sql = format!("SELECT * FROM {}{condition} LIMIT {limit}", Dialect::Sqlite.language()?.quote(&table.name));
     let read = || {
         let mut stmt = c.prepare(&sql)?;
-        let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+        let columns: Vec<String> = stmt.column_names().map(String::from).collect();
         let rows = stmt.query_map([], |r| (0..columns.len()).map(|i| r.get_ref(i).map(shown)).collect())?.collect::<Result<_, _>>()?;
         Ok(TableRows { columns, rows })
     };
