@@ -176,6 +176,18 @@ pub async fn ds_test(ds: Datasource, password: Option<String>) -> Res<TestReport
     test_connection(driver(ds.dialect)?, &ds, &secrets).await
 }
 
+/// Asks where to put a new database in a file, and makes it, empty. The path comes from the dialog,
+/// never from the webview. `None` when the user cancels.
+#[tauri::command(async)]
+pub fn ds_create_file(app: AppHandle) -> Res<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let title = open_schema_core::lang::pick("Nuovo database", "New database");
+    let picked = app.dialog().file().set_title(title).set_file_name("database.db").blocking_save_file();
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    open_schema_core::datasource::create_file(&path)?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command(async)]
 pub fn target_set(state: State<'_, AppState>, env: String, id: Option<String>) -> Res<DatasourcesView> {
     let root = root(&state)?;

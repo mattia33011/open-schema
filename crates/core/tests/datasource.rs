@@ -327,3 +327,25 @@ fn the_baseline_of_a_file_is_of_its_path() {
     assert!(meta.is_of(&Datasource { name: "other".into(), ..ds.clone() }));
     assert!(!meta.is_of(&Datasource { path: Some("~/data/Shop.db".into()), ..ds }));
 }
+
+/// What the app sends for a file (`app/e2e/datasource.spec.ts`).
+#[cfg(debug_assertions)]
+#[test]
+fn a_file_from_the_app_is_valid() {
+    let sent = r#"{"id":"books","name":"","dialect":"sqlite","read_only":false,"ai_access":false,"include":[],"exclude":[],"path":"~/new.db","host":"","port":5432,"database":"","user":"","ssl":"prefer","ssh":null}"#;
+    let ds: Datasource = serde_json::from_str(sent).unwrap();
+    ds.validate().unwrap();
+    assert!(ds.file().unwrap().is_absolute());
+}
+
+#[test]
+fn a_new_file_never_takes_the_place_of_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shop.db");
+    create_file(&path).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"");
+    std::fs::write(&path, "data").unwrap();
+    assert!(create_file(&path).unwrap_err().contains("already exists"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"data");
+    assert!(create_file(&dir.path().join("no/shop.db")).unwrap_err().contains("shop.db"));
+}

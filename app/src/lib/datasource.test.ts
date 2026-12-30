@@ -219,6 +219,11 @@ describe('form', () => {
     expect(datasourceOf(f, undefined, false)).toMatchObject({ dialect: 'sqlite', ssh: null });
     expect(datasourceOf(f)).toMatch(/porta/i);
   });
+  it('a file has its path alone, and nothing of a server', () => {
+    const d = datasourceOf({ ...formOf(undefined, 'sqlite'), id: 'shop', path: ' ~/shop.db ', user: 'x', roles: 'oops', include: 'a*' }, undefined, false);
+    expect(d).toEqual({ id: 'shop', name: '', dialect: 'sqlite', path: '~/shop.db', host: '', port: 5432, database: '', user: '', ssl: 'prefer', ssh: null, read_only: false, ai_access: false, include: ['a*'], exclude: [] });
+    expect(formOf(d as Datasource)).toMatchObject({ path: '~/shop.db', host: 'localhost' });
+  });
   it('ssh without user or port', () => {
     const d = datasourceOf({ ...formOf(), ssh: true, ssh_host: ' b ' });
     expect(d).toMatchObject({ ssh: { host: 'b', user: null, port: null } });

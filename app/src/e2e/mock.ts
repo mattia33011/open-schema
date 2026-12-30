@@ -39,6 +39,8 @@ export interface E2EState {
   probeError?: string;
   /** What `clone_scan` returns (default: the cloned folder is a Project). */
   cloneScan?: CloneScan;
+  /** What `ds_create_file` answers: a path, null = cancelled, `!…` = an error. */
+  createFile?: string | null;
   /** What `schemas_list` returns (default: the schemas of `compare`). */
   schemas?: SchemaView[];
   steps?: Step[];
@@ -213,7 +215,7 @@ export function installMock() {
       case 'ds_list': return ds ?? { datasources: [], environments: [], protected: {}, baselines: {}, path: '/home/u/.config/open-schema/datasources.yaml' };
       case 'ds_save': {
         const { ds: d, previous } = args as { ds: Datasource; previous: string | null };
-        if (!d.host) throw 'Datasource: host mancante';
+        if (!d.host && !d.path) throw d.dialect === 'sqlite' ? 'Datasource: path mancante' : 'Datasource: host mancante';
         const all = ds!.datasources;
         const i = all.findIndex((x) => x.id === (previous ?? d.id));
         if (i >= 0) all[i] = { ...d, keyring: all[i].keyring }; else all.push(d);
@@ -230,6 +232,7 @@ export function installMock() {
         ds!.datasources.find((d) => d.id === id)!.keyring = !!password;
         return ds;
       }
+      case 'ds_create_file': if (state.createFile === undefined) throw 'creazione non prevista'; if (state.createFile?.startsWith('!')) throw state.createFile.slice(1); return state.createFile;
       case 'ds_test': if (typeof state.test === 'string') throw state.test; return state.test;
       case 'target_set': {
         const { env, id } = args as { env: string; id: string | null };

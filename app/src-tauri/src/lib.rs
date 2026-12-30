@@ -706,6 +706,7 @@ pub fn run() {
             datasource::plan_build,
             datasource::apply_run,
             datasource::save_text,
+            datasource::ds_create_file,
             docs_export,
             diagram_html_export,
             git_info,

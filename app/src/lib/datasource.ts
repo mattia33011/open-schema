@@ -189,7 +189,7 @@ export const formatRoles = (m: Record<string, string> | undefined) => Object.ent
 
 /** The datasource form: every field as typed. */
 export interface Form {
-  dialect: Dialect; id: string; name: string; host: string; port: string; database: string; user: string; ssl: SslMode; ssl_root_cert: string;
+  dialect: Dialect; id: string; name: string; /** The file, for the databases that are one. */ path: string; host: string; port: string; database: string; user: string; ssl: SslMode; ssl_root_cert: string;
   ssh: boolean; ssh_host: string; ssh_user: string; ssh_port: string;
   read_only: boolean; ai_access: boolean; roles: string; ignore_owner: boolean; ignore_grants: boolean; include: string; exclude: string;
 }
@@ -199,7 +199,7 @@ export const SSL_MODES: SslMode[] = ['disable', 'prefer', 'require', 'verify-ca'
 export function formOf(d?: Datasource, dialect: Dialect = 'postgres'): Form {
   return {
     dialect: d?.dialect ?? dialect,
-    id: d?.id ?? '', name: d?.name ?? '', host: d?.host ?? 'localhost', port: String(d?.port ?? 5432), database: d?.database ?? '', user: d?.user ?? '',
+    id: d?.id ?? '', name: d?.name ?? '', path: d?.path ?? '', host: d?.host || 'localhost', port: String(d?.port ?? 5432), database: d?.database ?? '', user: d?.user ?? '',
     ssl: d?.ssl ?? 'prefer', ssl_root_cert: d?.ssl_root_cert ?? '',
     ssh: !!d?.ssh, ssh_host: d?.ssh?.host ?? '', ssh_user: d?.ssh?.user ?? '', ssh_port: d?.ssh?.port ? String(d.ssh.port) : '',
     read_only: !!d?.read_only, ai_access: !!d?.ai_access, roles: formatRoles(d?.role_map), ignore_owner: !!d?.ignore_owner, ignore_grants: !!d?.ignore_grants,
@@ -211,20 +211,23 @@ const port = (v: string) => (/^\d+$/.test(v.trim()) && +v >= 1 && +v <= 65535 ? 
 
 /** The `Datasource` the core expects, or a message (the core validates the rest). `server`: the database is on a server, not in a file. */
 export function datasourceOf(f: Form, base?: Datasource, server = true): Datasource | string {
-  const p = server ? port(f.port) : 0;
+  const common = { id: f.id.trim(), name: f.name.trim(), dialect: f.dialect, read_only: f.read_only, ai_access: f.ai_access, include: ruleLines(f.include), exclude: ruleLines(f.exclude) };
+  // What only a server has keeps the values of an empty datasource: the core refuses others.
+  if (!server) return { ...common, path: f.path.trim(), host: '', port: 5432, database: '', user: '', ssl: 'prefer', ssh: null };
+  const p = port(f.port);
   if (p === undefined) return tr('La porta deve essere un numero da 1 a 65535.', 'The port must be a number from 1 to 65535.');
   const roles = parseRoles(f.roles);
   if ('error' in roles) return roles.error;
   let ssh: Datasource['ssh'] = null;
-  if (server && f.ssh) {
+  if (f.ssh) {
     const sp = f.ssh_port.trim() ? port(f.ssh_port) : null;
     if (sp === undefined) return tr('La porta SSH deve essere un numero da 1 a 65535.', 'The SSH port must be a number from 1 to 65535.');
     ssh = { host: f.ssh_host.trim(), user: f.ssh_user.trim() || null, port: sp };
   }
   return {
-    ...base, id: f.id.trim(), name: f.name.trim(), dialect: f.dialect, host: f.host.trim(), port: p, database: f.database.trim(), user: f.user.trim(),
-    ssl: f.ssl, ssl_root_cert: f.ssl_root_cert.trim() || null, ssh, read_only: f.read_only, ai_access: f.ai_access,
-    role_map: roles.map, ignore_owner: f.ignore_owner, ignore_grants: f.ignore_grants, include: ruleLines(f.include), exclude: ruleLines(f.exclude),
+    ...base, ...common, host: f.host.trim(), port: p, database: f.database.trim(), user: f.user.trim(),
+    ssl: f.ssl, ssl_root_cert: f.ssl_root_cert.trim() || null, ssh,
+    role_map: roles.map, ignore_owner: f.ignore_owner, ignore_grants: f.ignore_grants,
   };
 }
 
