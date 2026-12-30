@@ -8,7 +8,6 @@ use open_schema_core::plan::{plan, script, Phase, Plan, PlanOptions};
 use rusqlite::Connection;
 
 const LIBRARY: &str = include_str!("../../../fixtures/library.sql");
-const REBUILD: &str = "SQLite has to rebuild the table for this change: this version does not do it yet";
 
 fn read(sql: &str) -> Schema {
     let (s, issues) = Dialect::Sqlite.language().unwrap().read("schema/main/f.sql", sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
@@ -44,14 +43,35 @@ fn planned(project: &Schema, db: &Schema, version: Option<&str>) -> Plan {
     plan(project, db, &cmp, &ids, &PlanOptions::default(), &CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() }, version).unwrap()
 }
 
+fn run(db: &Connection, p: &Plan, phase: Phase) -> Result<(), String> {
+    p.steps.iter().filter(|s| s.phase == phase).try_for_each(|s| db.execute_batch(&s.sql).map_err(|e| format!("{e}\n{}", s.sql)))
+}
+
+fn number(db: &Connection, sql: &str) -> i64 {
+    db.query_row(sql, [], |r| r.get(0)).unwrap_or_else(|e| panic!("{e}\n{sql}"))
+}
+
+/// The verifications that fail.
+fn failing(db: &Connection, p: &Plan) -> Vec<String> {
+    p.verifications.iter().filter(|v| db.query_row(&v.sql, [], |r| r.get::<_, i64>(0)).map_err(|e| eprintln!("{e}")) != Ok(0)).map(|v| v.what.clone()).collect()
+}
+
 /// Runs the plan on `db`: what was left out, with why, is exactly what is still different.
 fn applied(db: &Connection, project: &str, version: Option<&str>) -> Plan {
     let project = read(project);
     let p = planned(&project, &current(db, &project), version);
-    assert!(p.steps.iter().all(|s| !s.sql.contains("-- @") && s.item.is_some() == (s.phase == Phase::Inside)), "{p:?}");
-    let of = |phase: Phase| p.steps.iter().filter(|s| s.phase == phase).map(|s| s.sql.as_str()).collect::<Vec<_>>();
-    let text = of(Phase::Inside);
-    db.execute_batch(&format!("{}BEGIN;{}COMMIT;{}", of(Phase::Before).join(""), text.join("\n"), of(Phase::After).join(""))).unwrap_or_else(|e| panic!("{e}\n{text:#?}"));
+    assert!(p.steps.iter().all(|s| !s.sql.contains("-- @") && (s.phase == Phase::Inside || s.item.is_none())), "{p:?}");
+    let text: Vec<&str> = p.steps.iter().map(|s| s.sql.as_str()).collect();
+    let all = || {
+        run(db, &p, Phase::Before)?;
+        db.execute_batch("BEGIN").unwrap();
+        run(db, &p, Phase::Inside)
+    };
+    all().unwrap_or_else(|e| panic!("{e}\n{text:#?}"));
+    assert_eq!(failing(db, &p), Vec::<String>::new(), "{text:#?}");
+    db.execute_batch("COMMIT").unwrap();
+    run(db, &p, Phase::After).unwrap();
+    assert_eq!(number(db, "SELECT count(*) FROM sqlite_temp_schema"), 0);
     let left: Vec<String> = differences(&project, &current(db, &project)).changes.into_iter().map(|c| c.id).collect();
     let mut out: Vec<&String> = p.excluded.iter().map(|(id, _)| id).collect();
     out.sort();
@@ -59,54 +79,61 @@ fn applied(db: &Connection, project: &str, version: Option<&str>) -> Plan {
     p
 }
 
-/// `(before, after, left out by the oldest version, left out by this one)`; every table may have rows.
+/// `(before, after, tables the oldest version rebuilds, tables this one rebuilds)`, and `!` with what is left out.
 #[test]
-fn what_is_done_in_place_and_what_is_left_out() {
+fn what_is_done_in_place_and_what_needs_a_rebuild() {
     let c = "CREATE TABLE p (id INTEGER PRIMARY KEY); ";
     for (before, after, old, new) in [
         ("", "CREATE TABLE a (x INT); CREATE UNIQUE INDEX i ON a (x); CREATE VIEW v AS SELECT x FROM a; CREATE TRIGGER r AFTER INSERT ON a BEGIN SELECT x FROM v; END;", "", ""),
         ("CREATE TABLE a (x INT); CREATE INDEX i ON a (x);", "", "", ""),
         ("CREATE TABLE a (x INT); CREATE INDEX i ON a (x);", "CREATE TABLE a (x INT); CREATE INDEX i ON a (x DESC); CREATE INDEX j ON a (x);", "", ""),
         ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, b TEXT DEFAULT 'it''s', c INT DEFAULT -1 NOT NULL, d AS (x + 1), e TEXT COLLATE NOCASE);", "", ""),
-        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, b DEFAULT CURRENT_TIMESTAMP, c DEFAULT (1 + 1), d AS (x) STORED);", "column:main.a.b column:main.a.c column:main.a.d", "column:main.a.b column:main.a.c column:main.a.d"),
-        // What needs a column that is left out is left out too.
-        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, b DEFAULT (1 + 1), c AS (b + 1)); CREATE INDEX i ON a (b); CREATE VIEW v AS SELECT b FROM a;", "column:main.a.b column:main.a.c index:main.a:i view:main.v", "column:main.a.b column:main.a.c index:main.a:i view:main.v"),
+        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, b DEFAULT CURRENT_TIMESTAMP, c DEFAULT (1 + 1), d AS (x) STORED);", "main.a", "main.a"),
+        // What needs the new column comes after the rebuild.
+        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, b DEFAULT (1 + 1), c AS (b + 1)); CREATE INDEX i ON a (b); CREATE VIEW v AS SELECT b FROM a;", "main.a", "main.a"),
         ("CREATE TABLE a (x INT, y INT, z INT); CREATE INDEX i ON a (y);", "CREATE TABLE a (z INT);", "", ""),
-        ("CREATE TABLE a (x INT UNIQUE, y INT);", "CREATE TABLE a (y INT);", "column:main.a.x constraint:main.a:a_x_key", "column:main.a.x constraint:main.a:a_x_key"),
-        ("CREATE TABLE a (x INT, y INT);", "CREATE TABLE a (x TEXT, y INT DEFAULT 3);", "column:main.a.x column:main.a.y", "column:main.a.x column:main.a.y"),
-        ("CREATE TABLE a (x INT, y INT) STRICT;", "CREATE TABLE a (x INT, y INT);", "props:main.a", "props:main.a"),
-        ("CREATE TABLE a (x INT, y INT);", "CREATE TABLE a (x INT NOT NULL ON CONFLICT IGNORE, y INT);", "column:main.a.x", ""),
-        ("CREATE TABLE a (x INT NOT NULL, y INT);", "CREATE TABLE a (x INT, y INT);", "column:main.a.x", ""),
-        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 0));", "constraint:main.a:k", ""),
-        ("CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 0));", "CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 1));", "constraint:main.a:k", ""),
-        ("CREATE TABLE a (x INT, y INT, CONSTRAINT k CHECK (x > 0));", "CREATE TABLE a (y INT);", "column:main.a.x constraint:main.a:k", ""),
+        ("CREATE TABLE a (x INT UNIQUE, y INT);", "CREATE TABLE a (y INT);", "main.a", "main.a"),
+        ("CREATE TABLE a (x INT, y INT);", "CREATE TABLE a (x TEXT, y INT DEFAULT 3);", "main.a", "main.a"),
+        ("CREATE TABLE a (x INT, y INT) STRICT;", "CREATE TABLE a (x INT, y INT);", "main.a", "main.a"),
+        ("CREATE TABLE a (x INT, y INT);", "CREATE TABLE a (x INT NOT NULL ON CONFLICT IGNORE, y INT);", "main.a", ""),
+        ("CREATE TABLE a (x INT NOT NULL, y INT);", "CREATE TABLE a (x INT, y INT);", "main.a", ""),
+        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 0));", "main.a", ""),
+        ("CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 0));", "CREATE TABLE a (x INT, CONSTRAINT k CHECK (x > 1));", "main.a", ""),
+        ("CREATE TABLE a (x INT, y INT, CONSTRAINT k CHECK (x > 0));", "CREATE TABLE a (y INT);", "main.a", ""),
         // SQLite may not know the name.
-        ("CREATE TABLE a (x INT CHECK (x > 0));", "CREATE TABLE a (x INT);", "constraint:main.a:a_x_check", "constraint:main.a:a_x_check"),
-        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, UNIQUE (x), PRIMARY KEY (x));", "constraint:main.a:a_pkey constraint:main.a:a_x_key", "constraint:main.a:a_pkey constraint:main.a:a_x_key"),
-        // The trigger of today reads the column: both stay.
-        ("CREATE TABLE a (x INT, y INT); CREATE TRIGGER r AFTER INSERT ON a BEGIN UPDATE a SET x = 1 WHERE y = 2; END;", "CREATE TABLE a (x INT, z DEFAULT (1 + 1)); CREATE TRIGGER r AFTER INSERT ON a BEGIN UPDATE a SET x = 1 WHERE z = 2; END;", "column:main.a.y column:main.a.z trigger:main.a", "column:main.a.y column:main.a.z trigger:main.a"),
+        ("CREATE TABLE a (x INT CHECK (x > 0));", "CREATE TABLE a (x INT);", "main.a", "main.a"),
+        ("CREATE TABLE a (x INT);", "CREATE TABLE a (x INT, UNIQUE (x), PRIMARY KEY (x));", "main.a", "main.a"),
+        // The trigger of today reads the column that goes.
+        ("CREATE TABLE a (x INT, y INT); CREATE TRIGGER r AFTER INSERT ON a BEGIN UPDATE a SET x = 1 WHERE y = 2; END;", "CREATE TABLE a (x INT, z DEFAULT (1 + 1)); CREATE TRIGGER r AFTER INSERT ON a BEGIN UPDATE a SET x = 1 WHERE z = 2; END;", "main.a", "main.a"),
         // Perhaps a rename: nothing new can count on the column.
-        ("CREATE TABLE a (x INT, y TEXT);", "CREATE TABLE a (x INT, \"z\" TEXT, CONSTRAINT k CHECK (\"z\" <> 7));", "column:main.a.y constraint:main.a:k", "column:main.a.y constraint:main.a:k"),
-        // A foreign key comes only with its column.
+        ("CREATE TABLE a (x INT, y TEXT);", "CREATE TABLE a (x INT, \"z\" TEXT, CONSTRAINT k CHECK (\"z\" <> 7));", "!column:main.a.y !constraint:main.a:k", "!column:main.a.y !constraint:main.a:k"),
+        // In place, a foreign key comes only with its column.
         (&format!("{c}CREATE TABLE a (x INT);"), &format!("{c}CREATE TABLE a (x INT, \"p id\" INT, CONSTRAINT k FOREIGN KEY (\"p id\") REFERENCES p (id) ON DELETE CASCADE);"), "", ""),
-        (&format!("{c}CREATE TABLE a (x INT);"), &format!("{c}CREATE TABLE a (x INT, p INT DEFAULT 1 REFERENCES p, FOREIGN KEY (x) REFERENCES p);"), "fk:main.a:a_p_fkey fk:main.a:a_x_fkey", "fk:main.a:a_p_fkey fk:main.a:a_x_fkey"),
-        (&format!("{c}CREATE TABLE a (x INT, CONSTRAINT k FOREIGN KEY (x) REFERENCES p);"), &format!("{c}CREATE TABLE a (x INT);"), "fk:main.a:k", ""),
+        (&format!("{c}CREATE TABLE a (x INT);"), &format!("{c}CREATE TABLE a (x INT, p INT DEFAULT 5 REFERENCES p, FOREIGN KEY (x) REFERENCES p);"), "main.a", "main.a"),
+        (&format!("{c}CREATE TABLE a (x INT, CONSTRAINT k FOREIGN KEY (x) REFERENCES p);"), &format!("{c}CREATE TABLE a (x INT);"), "main.a", ""),
         // Dropping it would delete the rows of `a`.
-        (&format!("{c}CREATE TABLE a (x INT CONSTRAINT k REFERENCES p (id) ON DELETE CASCADE);"), "CREATE TABLE a (x INT);", "fk:main.a:k table:main.p", ""),
+        (&format!("{c}CREATE TABLE a (x INT CONSTRAINT k REFERENCES p (id) ON DELETE CASCADE);"), "CREATE TABLE a (x INT);", "main.a", ""),
         (&format!("{c}CREATE TABLE a (x INT REFERENCES p);"), "", "", ""),
         // A trigger of a view that is made again comes back.
         ("CREATE VIEW v AS SELECT 1 AS a; CREATE TRIGGER r INSTEAD OF INSERT ON v BEGIN SELECT 1; END;", "CREATE VIEW v AS SELECT 2 AS a; CREATE TRIGGER r INSTEAD OF INSERT ON v BEGIN SELECT 1; END;", "", ""),
         ("CREATE TABLE a (x); CREATE TRIGGER r AFTER INSERT ON a BEGIN SELECT 1; END; CREATE TRIGGER s AFTER INSERT ON a BEGIN SELECT 1; END;", "CREATE TABLE a (x); CREATE TRIGGER r AFTER INSERT ON a BEGIN SELECT 2; END; CREATE TRIGGER t AFTER INSERT ON a BEGIN SELECT 1; END;", "", ""),
-        ("CREATE VIRTUAL TABLE book_search USING fts5(a);", "CREATE VIRTUAL TABLE book_search USING fts5(a, b);", "table-text:main.book_search", "table-text:main.book_search"),
+        ("CREATE VIRTUAL TABLE book_search USING fts5(a);", "CREATE VIRTUAL TABLE book_search USING fts5(a, b);", "!table-text:main.book_search", "!table-text:main.book_search"),
         ("CREATE VIRTUAL TABLE book_search USING fts5(a);", "", "", ""),
         ("", LIBRARY, "", ""),
         (LIBRARY, "", "", ""),
     ] {
-        for (version, left) in [(None, old), (Some(rusqlite::version()), new)] {
-            let p = applied(&made(before), after, version);
-            let mut out: Vec<&str> = p.excluded.iter().map(|(id, _)| id.as_str()).collect();
-            out.sort();
-            assert_eq!(out.join(" "), left, "{version:?}\n{before}\n{after}\n{:?}", p.excluded);
+        for (version, expected) in [(None, old), (Some(rusqlite::version()), new)] {
+            let db = made(before);
+            // A row in each table that takes it.
+            for t in read(before).tables.values() {
+                let columns: Vec<String> = t.columns.iter().filter(|c| c.generated.is_none()).map(|c| format!("\"{}\"", c.name)).collect();
+                let _ = db.execute(&format!("INSERT INTO \"{}\" ({}) VALUES ({})", t.name.name, columns.join(", "), vec!["5"; columns.len()].join(", ")), []);
+            }
+            let p = applied(&db, after, version);
+            let mut out: Vec<String> = p.rebuilds.iter().map(|r| r.table.clone()).chain(p.excluded.iter().map(|(id, _)| format!("!{id}"))).collect();
+            out.sort_by_key(|x| (x.starts_with('!'), x.clone()));
+            assert_eq!(out.join(" "), expected, "{version:?}\n{before}\n{after}\n{:?}", p.excluded);
+            assert!(p.excluded.iter().all(|(_, why)| !why.is_empty()));
         }
     }
 }
@@ -152,7 +179,9 @@ fn what_deletes_data_or_may_fail_is_said_with_its_count() {
     let text = script(&p, "x", &PlanOptions::default());
     assert!(text.contains("DESTRUCTIVE: Drops the table") && !text.contains("@prior"), "{text}");
     let p = planned(&project, &current(&db, &project), Some("3.52.9"));
-    assert!(p.excluded.iter().all(|(_, why)| why == REBUILD) && p.excluded.len() == 2, "{:?}", p.excluded);
+    let lost: Vec<(&str, i64)> = p.steps.iter().filter(|s| s.destructive && s.sql.starts_with("INSERT")).map(|s| (s.note.as_deref().unwrap(), number(&db, &s.impact.as_ref().unwrap().sql))).collect();
+    assert_eq!(lost, [("Without the columns b: their data is lost", 1)]);
+    assert_eq!(p.rebuilds[0].items, ["column:main.u.a", "column:main.u.b", "column:main.u.d", "column:main.u.e"]);
 }
 
 /// A part chosen alone waits for what it needs.
@@ -165,4 +194,24 @@ fn a_table_that_is_still_referred_to_is_not_dropped() {
     let p = plan(&project, &now, &cmp, &["table:main.p".into()], &PlanOptions::default(), &CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() }, Some(rusqlite::version())).unwrap();
     assert!(p.steps.is_empty(), "{p:?}");
     assert_eq!(p.excluded, [("table:main.p".to_string(), "The foreign key k of main.a still uses it".to_string())]);
+}
+
+#[test]
+fn a_column_in_use_is_not_dropped() {
+    let db = made("CREATE TABLE p (id INT UNIQUE, k INT UNIQUE); CREATE TABLE a (x INT UNIQUE, p INT CONSTRAINT f REFERENCES p (k)); CREATE INDEX i ON a (p);");
+    let project = read("CREATE TABLE p (id INT UNIQUE); CREATE TABLE a (z INT);");
+    let now = current(&db, &project);
+    let (ds, cmp) = (datasource(), differences(&project, &now));
+    let why = |ids: &[&str]| {
+        let ids: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        let co = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() };
+        let p = plan(&project, &now, &cmp, &ids, &PlanOptions::default(), &co, Some(rusqlite::version())).unwrap();
+        assert_eq!(p.steps.is_empty(), p.excluded.len() == ids.len(), "{p:?}");
+        p.excluded.into_iter().map(|(id, why)| format!("{id}: {why}")).collect::<Vec<_>>()
+    };
+    assert_eq!(why(&["column:main.a.x"]), ["column:main.a.x: a_x_key still uses it"]);
+    assert_eq!(why(&["column:main.a.p"]), ["column:main.a.p: f still uses it"]);
+    assert_eq!(why(&["column:main.a.p", "fk:main.a:f"]), ["column:main.a.p: i still uses it"]);
+    assert_eq!(why(&["column:main.p.k", "constraint:main.p:p_k_key"]), ["column:main.p.k: f (main.a) still uses it"]);
+    assert_eq!(why(&["column:main.a.p", "fk:main.a:f", "index:main.a:i", "column:main.p.k", "constraint:main.p:p_k_key"]), Vec::<String>::new());
 }

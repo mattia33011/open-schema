@@ -84,6 +84,18 @@ pub struct Verification {
     pub message: String,
 }
 
+/// A table made again, with its rows copied: the database cannot change it in place.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rebuild {
+    /// The item its steps have.
+    pub item: String,
+    pub table: String,
+    /// The chosen items it carries out: they have no step of their own.
+    pub items: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Renames {
     pub tables: Vec<(QName, QName)>,
@@ -99,6 +111,7 @@ pub struct Plan {
     /// Chosen items left out, with the reason.
     pub excluded: Vec<(String, String)>,
     pub verifications: Vec<Verification>,
+    pub rebuilds: Vec<Rebuild>,
     /// The database is copied first: without the copy nothing runs.
     pub backup: bool,
 }

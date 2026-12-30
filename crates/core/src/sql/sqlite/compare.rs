@@ -187,8 +187,8 @@ impl ScriptLanguage for Sqlite {
     }
 
     /// SQLite has no roles, and always one transaction. What it cannot do was left out.
-    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, _: &PlanOptions, _: Option<&str>, _: &dyn Fn(&str) -> String) -> Plan {
-        super::plan::migrate(from, to, renames)
+    fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, _: &PlanOptions, version: Option<&str>, _: &dyn Fn(&str) -> String) -> Plan {
+        super::plan::migrate(from, to, renames, version)
     }
 }
 

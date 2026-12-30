@@ -172,11 +172,15 @@ pub async fn execute(c: &mut dyn Writer, ds: &Datasource, protected: bool, confi
 }
 
 /// Items whose every statement succeeded (and stayed): their baseline is updated.
-pub fn applied_items(o: &Outcome) -> Vec<String> {
+pub fn applied_items(o: &Outcome, plan: &Plan) -> Vec<String> {
     let mut ok: Vec<String> = o.steps.iter().filter_map(|s| s.item.clone()).collect();
     ok.sort();
     ok.dedup();
     ok.retain(|id| o.steps.iter().filter(|s| s.item.as_deref() == Some(id)).all(|s| s.status == Status::Ok));
+    let rebuilt = plan.rebuilds.iter().filter(|r| ok.contains(&r.item)).flat_map(|r| r.items.clone()).collect::<Vec<_>>();
+    ok.extend(rebuilt);
+    ok.sort();
+    ok.dedup();
     ok
 }
 
@@ -355,7 +359,8 @@ mod tests {
     #[test]
     fn only_fully_applied_items_count() {
         let o = Outcome { steps: vec![so("a", Status::Ok), so("b", Status::Ok), so("b", Status::Failed), so("c", Status::Skipped), so("a", Status::Ok)], ms: 3, ..Outcome::default() };
-        assert_eq!(applied_items(&o), ["a"]);
+        let rebuild = |item: &str| open_schema_core::plan::Rebuild { item: item.into(), table: "t".into(), items: vec![format!("{item}1"), format!("{item}2")] };
+        assert_eq!(applied_items(&o, &Plan { rebuilds: vec![rebuild("a"), rebuild("b")], ..Plan::default() }), ["a", "a1", "a2"]);
     }
 
     #[test]
