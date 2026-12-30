@@ -51,6 +51,32 @@ impl Config {
         Ok(config)
     }
 
+    /// `text` with the environments of this configuration: the rest of the file, comments included,
+    /// stays as it is. When that cannot be done, the whole configuration written again.
+    pub(super) fn environments_in(&self, text: &str) -> String {
+        #[derive(Serialize)]
+        struct Part<'a> {
+            environments: &'a [Environment],
+        }
+        let block = serde_norway::to_string(&Part { environments: &self.environments }).expect("environments are always serializable");
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let (before, after) = match lines.iter().position(|l| l.starts_with("environments:")) {
+            Some(i) => {
+                let rest = &lines[i + 1..];
+                let mut n = rest.iter().take_while(|l| l.trim().is_empty() || l.starts_with([' ', '\t', '-', '#'])).count();
+                // Comments and empty lines at the end belong to what follows.
+                while n > 0 && (rest[n - 1].trim().is_empty() || rest[n - 1].starts_with('#')) {
+                    n -= 1;
+                }
+                (lines[..i].concat(), rest[n..].concat())
+            }
+            None => (text.to_string(), String::new()),
+        };
+        let end = if before.is_empty() || before.ends_with('\n') { "" } else { "\n" };
+        let new = format!("{before}{end}{block}{after}");
+        if Self::parse(&new).is_ok_and(|c| c == *self) { new } else { self.to_yaml() }
+    }
+
     pub fn to_yaml(&self) -> String {
         serde_norway::to_string(self).expect("config is always serializable")
     }
@@ -93,6 +119,25 @@ mod tests {
         let c = Config::parse("name: shop\ntypes:\n  money: {mysql: decimal}\n  odd: 1\n").unwrap();
         assert_eq!(Config::parse(&c.to_yaml()).unwrap().other["types"], c.other["types"]);
         assert!(c.other.contains_key("types"));
+    }
+
+    #[test]
+    fn only_the_environments_change_in_the_file() {
+        let env = |name: &str| Environment { name: name.into(), color: None, protected: false };
+        let change = |text: &str| {
+            let c = Config { environments: vec![env("dev"), env("demo")], ..Config::parse(text).unwrap() };
+            let new = c.environments_in(text);
+            assert_eq!(Config::parse(&new).unwrap(), c, "{new}");
+            new
+        };
+        let ours = "environments:\n- name: dev\n- name: demo\n";
+        let (top, end) = ("# ours\nname: shop # the shop\n", "\n# Rules\nlint: {no-comment: off}\n");
+        for block in ["environments:\n- {name: a}\n", "environments:\n  # first\n  - name: a\n\n  - name: b\n    protected: true\n", "environments: [{name: a}]\n"] {
+            assert_eq!(change(&format!("{top}{block}{end}")), format!("{top}{ours}{end}"));
+        }
+        assert_eq!(change("name: shop"), format!("name: shop\n{ours}"));
+        // A file that cannot be changed in place is written again.
+        assert_eq!(change("{name: shop}"), format!("name: shop\ndialect: postgres\n{ours}"));
     }
 
     #[test]

@@ -238,8 +238,14 @@ export function installMock() {
       }
       case 'ds_create_file': if (state.createFile === undefined) throw 'creazione non prevista'; if (state.createFile?.startsWith('!')) throw state.createFile.slice(1); return state.createFile;
       case 'ds_test': if (typeof state.test === 'string') throw state.test; return state.test;
+      case 'envs_save': {
+        const { envs } = args as { envs: DatasourcesView['environments'] };
+        ds!.environments = envs;
+        return ds;
+      }
       case 'target_set': {
         const { env, id } = args as { env: string; id: string | null };
+        ds!.environments.forEach((e) => { if (id && e.datasource === id) e.datasource = null; }); // one environment per datasource
         ds!.environments.find((e) => e.name === env)!.datasource = id;
         return ds;
       }

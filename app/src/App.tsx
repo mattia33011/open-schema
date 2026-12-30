@@ -31,6 +31,7 @@ import { reviewGroups, reviewMarks, type ReviewGroup } from './lib/review';
 import { linkable, pickEnv } from './lib/datasource';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { DatasourceDialog } from './components/DatasourceDialog';
+import { EnvironmentsDialog } from './components/EnvironmentsDialog';
 import { SyncDialog } from './components/SyncDialog';
 import { ApplyDialog } from './components/ApplyDialog';
 import { DiffDialog } from './components/DiffDialog';
@@ -106,7 +107,7 @@ export default function App() {
   const [way, setWay] = useState<'sync' | 'apply'>('sync');
   const [schemas, setSchemas] = useState<string[]>([]);
   const [reading, setReading] = useState<string>(); // key of the table whose rows are being read
-  const [dsDialog, setDsDialog] = useState<'config' | 'choose' | 'pick' | 'sync' | 'apply' | 'diff'>();
+  const [dsDialog, setDsDialog] = useState<'config' | 'envs' | 'choose' | 'pick' | 'sync' | 'apply' | 'diff'>();
   const [lastAgent, setLastAgent] = useState(() => store.get('lastAgent'));
   // Panel sizes, dragged with the mouse and kept for the next start.
   const [sizes, setSizes] = useState(() => {
@@ -568,7 +569,7 @@ export default function App() {
           envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
           linkable={ds && view ? linkable(ds.datasources, view.dialect, env?.datasource).map((d) => ({ id: d.id, label: d.name || d.id })) : undefined}
           onLink={(id) => env && void core.targetSet(env.name, id).then(setDs, (e) => setNotice(errorText(e)))}
-          onDatasources={() => setDsDialog('config')} onSync={() => setDsDialog('choose')} onDiff={() => setDsDialog('diff')}
+          onDatasources={() => setDsDialog('config')} onEnvironments={() => setDsDialog('envs')} onSync={() => setDsDialog('choose')} onDiff={() => setDsDialog('diff')}
           git={git.menu} onExportDocs={exportDocs} exports={view ? exportItems : undefined} analysis={analysis}
         />
         {view && git.banner}
@@ -682,8 +683,9 @@ export default function App() {
           }} />}
         {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading, tables).schema} name={parseKey(reading, tables).name} onClose={() => setReading(undefined)} />}
         {creating && <NewProjectDialog dialects={dialects} onCreate={(d) => void createProject(d)} onClose={() => setCreating(false)} />}
-        {dsDialog === 'config' && ds && view && <DatasourceDialog view={ds} dialects={dialects} project={view.dialect} onChange={setDs} onClose={() => setDsDialog(undefined)} />}
-        {dsDialog && dsDialog !== 'config' && view && dialect && env?.datasource && (() => {
+        {dsDialog === 'config' && ds && view && <DatasourceDialog view={ds} dialects={dialects} project={view.dialect} onChange={setDs} onEnvironments={() => setDsDialog('envs')} onClose={() => setDsDialog(undefined)} />}
+        {dsDialog === 'envs' && ds && view && <EnvironmentsDialog view={ds} project={view.dialect} onChange={(v, renamed) => { setDs(v); if (env && renamed[env.name]) chooseEnv(renamed[env.name]); }} onDatasources={() => setDsDialog('config')} onClose={() => setDsDialog(undefined)} />}
+        {dsDialog && dsDialog !== 'config' && dsDialog !== 'envs' && view && dialect && env?.datasource && (() => {
           const bySchema = dialect.capabilities.schemas;
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
           if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} schemas={bySchema} onChoose={(w) => { setWay(w); setSchemas([]); setDsDialog(bySchema ? 'pick' : w); }} onClose={() => setDsDialog(undefined)} />;

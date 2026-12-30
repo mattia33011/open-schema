@@ -535,6 +535,23 @@ impl Session {
         Ok(r)
     }
 
+    /// Changes the environments in `open-schema.yaml` and saves; the same ones leave the file alone.
+    /// When the file was also changed outside, nothing of it changes. Returns the other conflicts.
+    pub fn set_environments(&mut self, environments: Vec<crate::project::Environment>) -> Result<Vec<String>, String> {
+        if environments == self.project.config.environments() {
+            return Ok(vec![]);
+        }
+        let old = self.project.set_environments(environments);
+        let file = crate::project::CONFIG_FILE;
+        match self.save() {
+            Ok(r) if !r.conflicts.iter().any(|c| c == file) => Ok(r.conflicts),
+            saved => {
+                self.project.restore_config(old);
+                saved.and(Err(crate::tr!("Modificati anche fuori dall'app, non sovrascritti: {}", "Also changed outside the app, not overwritten: {}", file)))
+            }
+        }
+    }
+
     /// Re-reads the folder after an external change. Pending edits are saved first; files changed
     /// outside are never overwritten, so for those the disk version wins and they are returned as
     /// conflicts. Returns `None` as patch when the disk only holds what this session wrote.

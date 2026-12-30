@@ -105,6 +105,7 @@ does the same on request. Only packages signed with the project's key are instal
   `OPEN_SCHEMA_PASSWORD_<ID>`. They are never written to a file, shown, logged or given to agents.
 - **Environments** (`dev`, `test`, `prod` unless `open-schema.yaml` lists others) belong to the
   Project; each of you links your own datasources to them (`.open-schema/targets.yaml`, local).
+  *Manage environments…* in the environment menu adds, renames, colours, protects and links them.
   A protected environment (and a datasource with no environment) asks you to type the database
   name before applying.
 - **Synchronize** asks for the direction. *Into the Project* reads the database (always in a `READ ONLY`

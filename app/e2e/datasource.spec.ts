@@ -98,11 +98,46 @@ test('configures a datasource, tests the connection and links an environment', a
   await d.getByLabel('Salva password').uncheck();
   await d.getByRole('button', { name: 'Salva', exact: true }).click();
   await expect.poll(async () => (await last(page, 'ds_password'))?.password).toBeNull();
-  await choose(page, d.getByRole('combobox', { name: 'Datasource per staging' }), 'Shop shop-dev');
-  expect(await last(page, 'target_set')).toEqual({ env: 'staging', id: 'shop-dev' });
+  // The environment is chosen here, and given with the save.
+  await choose(page, d.getByRole('combobox', { name: 'Ambiente' }), 'staging');
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect.poll(() => last(page, 'target_set')).toEqual({ env: 'staging', id: 'shop-new' });
   await d.getByRole('button', { name: 'Elimina…' }).click();
   await page.getByRole('button', { name: 'Elimina', exact: true }).click();
   expect(await last(page, 'ds_delete')).toEqual({ id: 'shop-new' });
+});
+
+test('environments: add, rename, protect, link and remove, saved together', async ({ page }) => {
+  await boot(page);
+  const chip = page.getByRole('button', { name: 'Ambiente', exact: true });
+  await chip.click();
+  await page.getByRole('menuitem', { name: 'Gestisci ambienti…' }).click();
+  const d = dialog(page, 'Ambienti');
+  const rows = d.getByRole('list', { name: 'Ambienti' }).getByRole('listitem');
+  const before = await rows.count();
+  await d.getByLabel("Nome dell'ambiente 1").fill('locale');
+  await d.getByRole('button', { name: 'Aggiungi ambiente' }).click();
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d.getByRole('alert')).toHaveText('Ogni ambiente ha bisogno di un nome');
+  await d.getByLabel(`Nome dell'ambiente ${before + 1}`).fill('locale');
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d.getByRole('alert')).toHaveText('Ci sono due ambienti con il nome locale');
+  await d.getByLabel(`Nome dell'ambiente ${before + 1}`).fill('demo');
+  await choose(page, d.getByRole('combobox', { name: 'Colore di demo' }), 'Viola');
+  await d.getByLabel('demo protetto').check();
+  // One datasource serves one environment: the first loses it.
+  await choose(page, d.getByRole('combobox', { name: 'Datasource per demo' }), 'Shop shop-dev');
+  await expect(d.getByRole('combobox', { name: 'Datasource per locale' })).toHaveText('(nessuno)');
+  await d.getByRole('button', { name: "Togli l'ambiente staging" }).click();
+  await expect(rows).toHaveCount(before);
+  await d.getByRole('button', { name: 'Salva', exact: true }).click();
+  await expect(d).toBeHidden();
+  const { envs } = (await last(page, 'envs_save')) as { envs: { name: string }[] };
+  expect(envs[0]).toMatchObject({ name: 'locale', datasource: null });
+  expect(envs.at(-1)).toEqual({ name: 'demo', color: '#c58cf5', protected: true, datasource: 'shop-dev' });
+  expect(envs.map((e) => e.name)).not.toContain('staging');
+  // The chosen environment is still the one that was renamed.
+  await expect(chip).toContainText('locale');
 });
 
 test('a failed test shows the server error and bad input stays in the form', async ({ page }) => {
@@ -577,7 +612,11 @@ test.describe('a database in a file, without schemas, roles and Apply options', 
   test('an environment is linked only to datasources of the dialect of the Project', async ({ page }) => {
     await boot(page, extra);
     await viaMore(page, 'Datasource…');
-    await dialog(page, 'Datasource').getByRole('combobox', { name: 'Datasource per staging' }).click();
+    const d = dialog(page, 'Datasource');
+    await d.getByRole('listitem').filter({ hasText: 'Shop local' }).click();
+    await expect(d.getByRole('combobox', { name: 'Ambiente' })).toBeVisible();
+    await d.getByRole('button', { name: 'Gestisci ambienti…' }).click();
+    await dialog(page, 'Ambienti').getByRole('combobox', { name: 'Datasource per staging' }).click();
     await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['(nessuno)', 'Shop local']);
   });
 

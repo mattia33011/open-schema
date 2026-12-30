@@ -7,7 +7,7 @@ pub(crate) mod moves;
 
 use crate::dialect::Dialect;
 use crate::model::*;
-pub use config::Config;
+pub use config::{Config, Environment};
 pub use diagram::Diagram;
 use moves::{Leaving, Rendered};
 use std::borrow::Cow;
@@ -212,6 +212,19 @@ impl Project {
         let config_unchanged = Config::parse(&self.config_text).is_ok_and(|c| c == self.config);
         files.insert(CONFIG_FILE.into(), if config_unchanged { self.config_text.clone() } else { self.config.to_yaml() });
         files
+    }
+
+    /// Other environments, written by the next save. Gives back what puts the old ones in place again.
+    pub(crate) fn set_environments(&mut self, environments: Vec<Environment>) -> (Config, String) {
+        let old = (self.config.clone(), self.config_text.clone());
+        self.config.environments = environments;
+        self.config_text = self.config.environments_in(&self.config_text);
+        old
+    }
+
+    pub(crate) fn restore_config(&mut self, (config, text): (Config, String)) {
+        self.config = config;
+        self.config_text = text;
     }
 
     /// Writes changed files atomically and removes files whose content moved elsewhere. A file is
