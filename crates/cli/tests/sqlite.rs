@@ -110,10 +110,33 @@ fn the_script_makes_the_same_database_and_the_documents_have_it() {
 }
 
 #[test]
-fn changes_are_not_applied_yet() {
+fn a_protected_file_is_changed_only_with_its_name() {
     let s = Setup::new(LIBRARY);
-    for cmd in ["plan", "apply"] {
-        let (code, _, err) = s.run(&[cmd, "--env", "dev"]);
-        assert!(code == 3 && err.contains("Changes to SQLite databases are not applied yet"), "{cmd}: {err}");
-    }
+    s.run(&["sync", "--env", "dev"]);
+    s.db.execute_batch("INSERT INTO author (name) VALUES ('Ada')").unwrap();
+    std::fs::write(s.root().join("open-schema.yaml"), "name: library\ndialect: sqlite\nenvironments:\n- { name: dev, protected: true }\n").unwrap();
+    let file = s.paths().into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("CREATE TABLE author")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    // One change in place, and one that needs the table to be built again.
+    std::fs::write(&file, text.replace("  born int", "  -- @comment Not in the script.\n  email TEXT,\n  born TEXT")).unwrap();
+
+    let (code, out, err) = s.run(&["plan", "--env", "dev"]);
+    assert!(code == 0 && out.contains("ALTER TABLE author ADD COLUMN email TEXT;") && !out.contains("@comment"), "{out}{err}");
+    assert!(out.contains("left out column:main.author.born: SQLite has to rebuild the table"), "{out}");
+    let (code, _, err) = s.run(&["apply", "--env", "dev", "--confirm", "other.db"]);
+    assert!(code == 2 && !err.is_empty(), "{err}");
+    let (code, out, err) = s.run(&["apply", "--env", "dev", "--confirm", "library.db"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let ada = s.db.query_row("SELECT name, email FROM author", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).unwrap();
+    assert_eq!(ada, ("Ada".into(), None));
+    let (_, out, _) = s.run(&["diff", "--env", "dev"]);
+    assert!(out.contains("1 difference") && out.contains("column:main.author.born"), "{out}");
+}
+
+#[test]
+fn there_are_no_migration_files() {
+    let s = Setup::new(LIBRARY);
+    let (code, _, err) = s.run(&["migrate", "--baseline"]);
+    assert!(code == 2 && err.contains("only for PostgreSQL Projects: this one is for SQLite"), "{err}");
+    assert!(!s.root().join("migrations").exists());
 }

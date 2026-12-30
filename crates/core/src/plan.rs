@@ -211,6 +211,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
     }
     let changed: BTreeSet<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     lang.follow_types(&d, &mut target, &p, &renames, &|k| !changed.contains(&k.id()));
+    excluded.extend(lang.leave_out(&d, &mut target, &p, &renames, version));
     let made = lang.migrate(&d, &target, &renames, o, version, &|r| role_to_db(co.ds, r));
     excluded.extend(made.excluded);
     Ok(Plan { excluded, ..made })

@@ -1,7 +1,7 @@
 //! SQLite behind the driver interface: a file, opened by the library inside the program.
 //!
 //! The library blocks: every call runs on the threads tokio keeps for that. Nothing here creates a
-//! file, or writes to one.
+//! file, and only the connection that Apply asks for writes to one.
 
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::dialect::Dialect;
@@ -9,7 +9,7 @@ use open_schema_core::lang::pick;
 use open_schema_core::model::{QName, Severity};
 use open_schema_core::sql::read::Item;
 use open_schema_core::tr;
-use open_schema_db::driver::{Answer, Driver, ReadSchema, Reader, Server, TableRows, TestReport, Writer};
+use open_schema_db::driver::{Answer, Driver, Ran, ReadSchema, Reader, Server, TableRows, TestReport, Writer};
 use open_schema_db::secret::Password;
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
@@ -17,7 +17,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -25,11 +25,11 @@ pub struct Sqlite;
 
 impl Driver for Sqlite {
     fn read<'a>(&'a self, ds: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, Box<dyn Reader>> {
-        Box::pin(async move { Ok(Box::new(File::open(ds).await?) as Box<dyn Reader>) })
+        Box::pin(async move { Ok(Box::new(File::open(ds, false).await?) as Box<dyn Reader>) })
     }
 
-    fn write<'a>(&'a self, _: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, Box<dyn Writer>> {
-        Box::pin(async { Err(pick("Questa versione non scrive ancora nei database SQLite", "This version does not write to SQLite databases yet").into()) })
+    fn write<'a>(&'a self, ds: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, Box<dyn Writer>> {
+        Box::pin(async move { Ok(Box::new(Writing { file: File::open(ds, true).await?, path: ds.file()?, seen: None }) as Box<dyn Writer>) })
     }
 
     fn test<'a>(&'a self, ds: &'a Datasource, _: Option<&'a Password>) -> Answer<'a, TestReport> {
@@ -40,7 +40,10 @@ impl Driver for Sqlite {
 /// How long the rows of a table may take: a condition can be a query that never ends.
 const ROWS_LIMIT: Duration = Duration::from_secs(15);
 
-/// The connection that reads.
+/// How long to wait for another program to leave the file.
+const BUSY_LIMIT: Duration = Duration::from_secs(3);
+
+/// A connection to a file: on its own, the one that reads.
 struct File {
     db: Arc<Mutex<Connection>>,
     server: Server,
@@ -51,11 +54,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 }
 
 impl File {
-    async fn open(ds: &Datasource) -> Result<File, String> {
+    async fn open(ds: &Datasource, write: bool) -> Result<File, String> {
         let path = ds.file()?;
         // What the confirmation of a protected environment must match.
         let database = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let db = blocking(move || open(&path)).await?;
+        let db = blocking(move || open(&path, write)).await?;
         Ok(File { db: Arc::new(Mutex::new(db)), server: Server { version: rusqlite::version().into(), database } })
     }
 
@@ -97,8 +100,93 @@ impl Reader for File {
     }
 }
 
-/// Opens a file that is there, read-only whatever the datasource says: SQLite refuses every write.
-fn open(path: &Path) -> Result<Connection, String> {
+/// The connection that writes.
+struct Writing {
+    file: File,
+    path: PathBuf,
+    /// What the database had when its schema was last read.
+    seen: Option<Vec<Made>>,
+}
+
+impl Writer for Writing {
+    fn server(&self) -> &Server {
+        &self.file.server
+    }
+
+    fn schema<'a>(&'a mut self, ds: &'a Datasource, scope: &'a [String], grants: bool) -> Answer<'a, ReadSchema> {
+        Box::pin(async move {
+            // First: a change between the two is seen as one after the reading.
+            self.seen = Some(self.file.with(|c| made(c).map_err(|e| text(&e))).await?);
+            self.file.schema(ds, scope, grants).await
+        })
+    }
+
+    /// Takes the whole file, so that nobody else writes to it from here on, and looks at the schema again: another
+    /// program may have changed it before.
+    fn begin(&mut self) -> Answer<'_, ()> {
+        let (seen, path) = (self.seen.clone(), self.path.clone());
+        Box::pin(self.file.with(move |c| {
+            c.execute_batch("BEGIN EXCLUSIVE").map_err(|e| in_use(&path, &e))?;
+            match made(c) {
+                Ok(now) if seen.is_none_or(|s| s == now) => Ok(()),
+                other => {
+                    let undone = c.execute_batch("ROLLBACK").map_err(|e| text(&e));
+                    other.map_err(|e| text(&e)).and(undone)?;
+                    Err(pick("Il database è cambiato dopo il confronto: ricalcola il piano", "The database changed after the comparison: build the plan again").into())
+                }
+            }
+        }))
+    }
+
+    fn run<'a>(&'a mut self, sql: &'a str) -> Answer<'a, Ran> {
+        let (sql, path) = (sql.to_string(), self.path.clone());
+        Box::pin(self.file.with(move |c| {
+            let start = Instant::now();
+            let result = run(c, &sql).map_err(|e| in_use(&path, &e));
+            Ok(Ran { result, ms: start.elapsed().as_millis().min(u32::MAX as u128) as u32, notices: vec![] })
+        }))
+    }
+
+    fn count<'a>(&'a mut self, sql: &'a str) -> Answer<'a, i64> {
+        let sql = sql.to_string();
+        Box::pin(self.file.with(move |c| c.query_row(&sql, [], |r| r.get(0)).map_err(|e| text(&e))))
+    }
+
+    /// A commit that fails leaves the transaction open.
+    fn commit(&mut self) -> Answer<'_, ()> {
+        let path = self.path.clone();
+        Box::pin(self.file.with(move |c| {
+            c.execute_batch("COMMIT").map_err(|e| {
+                let _ = c.execute_batch("ROLLBACK");
+                in_use(&path, &e)
+            })
+        }))
+    }
+
+    fn rollback(&mut self) -> Answer<'_, ()> {
+        Box::pin(self.file.with(|c| c.execute_batch("ROLLBACK").map_err(|e| text(&e))))
+    }
+}
+
+/// Runs one statement to its end. The rows it changed are known only for the ones that change rows.
+fn run(c: &Connection, sql: &str) -> rusqlite::Result<Option<u64>> {
+    let mut stmt = c.prepare(sql)?;
+    let changes_rows = !stmt.readonly() && ["INSERT", "UPDATE", "DELETE", "REPLACE"].iter().any(|w| sql.trim_start().get(..w.len()).is_some_and(|s| s.eq_ignore_ascii_case(w)));
+    let mut rows = stmt.raw_query();
+    while rows.next()?.is_some() {}
+    Ok(changes_rows.then(|| c.changes()))
+}
+
+fn in_use(path: &Path, e: &rusqlite::Error) -> String {
+    let shown = path.display();
+    match e.sqlite_error_code() {
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => tr!("Il file {shown} è in uso da un altro programma: non è stato modificato niente", "The file {shown} is in use by another program: nothing was changed"),
+        _ => text(e),
+    }
+}
+
+/// Opens a file that is there. Without `write` SQLite refuses every write, whatever the datasource says.
+fn open(path: &Path, write: bool) -> Result<Connection, String> {
     let shown = path.display();
     match std::fs::metadata(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(tr!("Il file {shown} non esiste", "The file {shown} does not exist")),
@@ -107,7 +195,9 @@ fn open(path: &Path) -> Result<Connection, String> {
         Ok(_) => {}
     }
     // The flags, not `mode=ro` in an address: with that one `ATTACH` still creates files.
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("{shown}: {}", text(&e)))?;
+    let access = if write { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
+    let db = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| format!("{shown}: {}", text(&e)))?;
+    db.busy_timeout(BUSY_LIMIT).map_err(|e| text(&e))?;
     // No other file, not even to read it.
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(|e| text(&e))?;
     // Opening reads nothing: the first query says what the file is.
@@ -138,7 +228,7 @@ fn text(e: &rusqlite::Error) -> String {
 
 async fn test(ds: &Datasource) -> Result<TestReport, String> {
     let start = Instant::now();
-    let server = File::open(ds).await?.server;
+    let server = File::open(ds, false).await?.server;
     let latency_ms = start.elapsed().as_millis().min(u32::MAX as u128) as u32;
     let path = ds.file()?;
     let (empty, writable) = blocking(move || Ok((std::fs::metadata(&path).is_ok_and(|m| m.len() == 0), writable(&path)))).await?;
@@ -165,14 +255,21 @@ fn writable(path: &Path) -> bool {
     OpenOptions::new().write(true).open(path).is_ok()
 }
 
-/// SQLite keeps the text of what was created: the dialect reads it as it reads a file.
-fn read_schema(c: &Connection, ds: &Datasource) -> Result<ReadSchema, String> {
-    let language = Dialect::Sqlite.compare_language()?;
+/// The table, the name and the text of an object.
+type Made = (String, String, String);
+
+/// What was created in the database, in that order.
+fn made(c: &Connection) -> rusqlite::Result<Vec<Made>> {
     // Indexes and triggers go with their table. The tables a virtual table keeps for itself are not the user's.
     let sql = "SELECT tbl_name, name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
                AND tbl_name NOT IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow') ORDER BY rowid";
-    let read = || -> rusqlite::Result<Vec<(String, String, String)>> { c.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect() };
-    let objects = read().map_err(|e| text(&e))?;
+    c.prepare(sql)?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+}
+
+/// SQLite keeps the text of what was created: the dialect reads it as it reads a file.
+fn read_schema(c: &Connection, ds: &Datasource) -> Result<ReadSchema, String> {
+    let language = Dialect::Sqlite.compare_language()?;
+    let objects = made(c).map_err(|e| text(&e))?;
     // An index or a trigger may write the name of its table in another case.
     let names: BTreeMap<String, &str> = objects.iter().filter(|(table, name, _)| table == name).map(|(_, name, _)| (name.to_ascii_lowercase(), name.as_str())).collect();
     let (mut stmts, mut warnings, mut commented) = (vec![], vec![], vec![]);
@@ -203,7 +300,7 @@ fn rows(c: &Connection, table: &QName, filter: &str, limit: u32) -> Result<Table
     let sql = format!("SELECT * FROM {}{condition} LIMIT {limit}", Dialect::Sqlite.language()?.quote(&table.name));
     let read = || {
         let mut stmt = c.prepare(&sql)?;
-        let columns: Vec<String> = stmt.column_names().into_iter().map(String::from).collect();
+        let columns: Vec<String> = stmt.column_names().map(String::from).collect();
         let rows = stmt.query_map([], |r| (0..columns.len()).map(|i| r.get_ref(i).map(shown)).collect())?.collect::<Result<_, _>>()?;
         Ok(TableRows { columns, rows })
     };

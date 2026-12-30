@@ -145,7 +145,9 @@ pub async fn execute(c: &mut dyn Writer, ds: &Datasource, protected: bool, confi
     }
     let mut failed = false;
     let mut steps = run_phase(c, plan, Phase::Before, &mut failed).await;
-    let transaction = o.single_transaction && !failed;
+    // Without the choice there is always one.
+    let choice = ds.dialect.capabilities()?.apply.single_transaction;
+    let transaction = (o.single_transaction || !choice) && !failed;
     if transaction && let Err(e) = c.begin().await {
         let restored = run_phase(c, plan, Phase::After, &mut true).await;
         return Err(restored.into_iter().filter_map(|s| s.error).fold(e, |all, e| format!("{all}\n{e}")));

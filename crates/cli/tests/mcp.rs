@@ -334,5 +334,10 @@ fn a_sqlite_project_is_read_in_its_own_language() {
     assert!(a.call("ddl", json!({ "dialect": "postgres" })).unwrap_err().contains("the Project is for SQLite"));
     let u = a.call("usages", json!({ "table": "copy" })).unwrap();
     assert!(u.to_string().contains("main.shelf"), "{u}");
+    let e = a.call("edit", json!({ "ops": [{ "op": "Sql", "sql": "CREATE TABLE Loan (id INTEGER PRIMARY KEY AUTOINCREMENT, isbn REFERENCES book); CREATE INDEX loan_i ON loan (isbn);" }] })).unwrap();
+    assert!(!e.to_string().contains("\"error\""), "{e}");
+    let d = a.call("describe", json!({ "names": ["Loan"] })).unwrap();
+    assert!(d["items"][0]["sql"].as_str().unwrap().contains("CREATE INDEX loan_i ON Loan (isbn);"), "{d}");
+    assert!(a.call("compatibility", json!({ "dialect": "sqlite" })).is_err());
     assert!(a.call("search", json!({ "query": "cheap" })).unwrap()["total"].as_u64().unwrap() >= 1);
 }

@@ -238,6 +238,10 @@ pub trait CompareLanguage: Language {
     fn may_be_unnamed(&self, _name: &str) -> bool {
         false
     }
+    /// The same index under another name.
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
+    /// An object kept as text, with every mention of the renamed tables changed.
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
     /// Whether the text that made a table has comments, which reading it from the database leaves out.
     fn leaves_out_comments(&self, _sql: &str) -> bool {
         false
@@ -250,27 +254,38 @@ pub trait CompareLanguage: Language {
 
 /// What writing the scripts that change a database needs, beyond comparing it.
 pub trait ScriptLanguage: CompareLanguage {
-    /// The same index under another name.
-    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
-    /// An object kept as text, with every mention of the renamed tables changed.
-    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
     /// The key of a function in [`Schema::function_rights`]: its name and the types of its parameters.
-    fn function_signature(&self, sql: &str) -> Option<String>;
+    fn function_signature(&self, _sql: &str) -> Option<String> {
+        None
+    }
     /// The columns of `from` whose change cannot run because something that stays uses them, with the reason.
-    fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)>;
+    fn held_columns(&self, _from: &Schema, _to: &Schema, _renames: &Renames, _version: Option<&str>) -> Vec<(QName, String, String)> {
+        vec![]
+    }
     /// Gives `to` the words of the Project for what reads a column that takes a type the old one does not compare
     /// with: the words of the database may name the old one. `unchanged` tells what is the same on both sides.
-    fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool);
+    fn follow_types(&self, _from: &Schema, _to: &mut Schema, _project: &Schema, _renames: &Renames, _unchanged: &dyn Fn(&ItemKey) -> bool) {}
+    /// Takes out of `to` what the database cannot do as it is, and says why for each item. `project` tells what
+    /// was not chosen, or was left out before.
+    fn leave_out(&self, _from: &Schema, _to: &mut Schema, _project: &Schema, _renames: &Renames, _version: Option<&str>) -> Vec<(String, String)> {
+        vec![]
+    }
     /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
     /// to the database's. `renames` are done first, so data stays. `version` is the one the database
     /// gives; when it is not known the statements must work on every supported version.
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan;
+    /// The table that a statement without a name is about.
+    fn about_tables(&self, _sql: &str) -> Vec<QName> {
+        vec![]
+    }
+}
+
+/// What writing migration files needs, beyond the scripts.
+pub trait MigrationLanguage: ScriptLanguage {
     /// Relations the query of a view reads, as `schema.name`.
     fn view_deps(&self, sql: &str) -> BTreeSet<String>;
     /// For each object, given with its statements, the others that must be there when it is created, by position.
     fn named_by(&self, objects: &[Vec<&str>]) -> BTreeMap<usize, BTreeSet<usize>>;
-    /// The table that a statement without a name is about.
-    fn about_tables(&self, sql: &str) -> Vec<QName>;
     /// What drops the object made by these statements, and whether each loses data.
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>>;
     /// The `DROP` of a view, function or trigger, fine also where the object is not there.
@@ -308,8 +323,15 @@ impl Dialect {
     pub fn script_language(self) -> Result<&'static dyn ScriptLanguage, String> {
         match self {
             Dialect::Postgres => Ok(&super::postgres::Postgres),
-            Dialect::Sqlite => Err(crate::tr!("Le modifiche ai database {} non si applicano ancora", "Changes to {} databases are not applied yet", self.label())),
+            Dialect::Sqlite => Ok(&super::sqlite::Sqlite),
             d => Err(d.not_read()),
+        }
+    }
+    /// The same for writing migration files.
+    pub fn migration_language(self) -> Result<&'static dyn MigrationLanguage, String> {
+        match self {
+            Dialect::Postgres => Ok(&super::postgres::Postgres),
+            d => Err(crate::tr!("I file di migrazione si scrivono solo per i Progetti PostgreSQL: questo è per {}", "Migration files are written only for PostgreSQL Projects: this one is for {}", d.label())),
         }
     }
 }

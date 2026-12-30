@@ -64,8 +64,6 @@ async fn a_test_says_the_file_and_the_version() {
     let r = Sqlite.test(&datasource(&path, "  read_only: true\n"), None).await.unwrap();
     assert_eq!((&*r.database, &*r.version, r.can_create, r.read_only), ("Shop v1.db", rusqlite::version(), true, false));
     assert!(r.warnings.is_empty() && r.user.is_empty() && !r.superuser && !r.ssl, "{r:?}");
-    let e = Sqlite.write(&datasource(&path, ""), None).await.err().unwrap();
-    assert_eq!(e, "This version does not write to SQLite databases yet");
 }
 
 #[tokio::test]

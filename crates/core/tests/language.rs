@@ -11,7 +11,7 @@ use open_schema_core::project::layout::render_schema;
 use open_schema_core::project::Project;
 use open_schema_core::review;
 use open_schema_core::session::{Op, Session};
-use open_schema_core::sql::ScriptLanguage;
+use open_schema_core::sql::MigrationLanguage;
 use std::collections::BTreeSet;
 use std::fs;
 
@@ -21,8 +21,8 @@ fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &CompareOp
 
 const SQL: &str = "CREATE TABLE s.t (id bigint NOT NULL, n text DEFAULT 'x', CONSTRAINT t_pk PRIMARY KEY (id));\n";
 
-fn pg() -> &'static dyn ScriptLanguage {
-    Dialect::Postgres.script_language().unwrap()
+fn pg() -> &'static dyn MigrationLanguage {
+    Dialect::Postgres.migration_language().unwrap()
 }
 
 fn schema() -> Schema {
@@ -216,17 +216,14 @@ fn postgres_writes_what_compare_shows() {
 }
 
 #[test]
-fn a_dialect_that_is_not_applied_yet_has_no_script() {
-    let ds = datasource();
+fn only_postgres_has_migration_files() {
     let sqlite = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
-    let none = open_schema_core::compare::Comparison::default();
     let errors = [
         open_schema_core::flyway::baseline(&sqlite, "202601010000", "x").unwrap_err(),
         open_schema_core::flyway::repeatable_files(&sqlite).unwrap_err(),
-        open_schema_core::plan::plan(&sqlite, &sqlite, &none, &[], &Default::default(), &options(&ds), None).unwrap_err(),
     ];
     for e in errors {
-        assert_eq!(e, "Changes to SQLite databases are not applied yet");
+        assert_eq!(e, "Migration files are written only for PostgreSQL Projects: this one is for SQLite");
     }
 }
 

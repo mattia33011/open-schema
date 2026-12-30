@@ -231,3 +231,15 @@ fn a_constraint_without_a_name_is_the_same_after_a_rename() {
     follow_names(&project, &mut db);
     assert_eq!(ids(&compare(&project, &db, None, &options(&datasource(""))).unwrap()), ["constraint:main.u:t_a_check", "constraint:main.u:u_a_check"]);
 }
+
+#[test]
+fn an_import_renames_what_is_already_there() {
+    use open_schema_core::import::plan::{plan, Resolution};
+    use open_schema_core::ops::ModelOp;
+    let sql = "CREATE TABLE T (id INTEGER PRIMARY KEY, a REFERENCES t); CREATE INDEX i ON t (a); CREATE TRIGGER r AFTER INSERT ON t BEGIN DELETE FROM t WHERE t.a = 1; END;";
+    let p = plan(&read(sql), sql, &[("main.T".to_string(), Resolution::Rename)].into(), None).unwrap();
+    let Op::Model(ModelOp::CreateTable { table }) = &p.ops[0] else { panic!("{:?}", p.ops) };
+    assert_eq!(table.indexes[0].definition, "CREATE INDEX T_imported_i ON T_imported (a)");
+    let Op::Model(ModelOp::AddObjects { sql }) = &p.ops[1] else { panic!("{:?}", p.ops) };
+    assert!(sql.contains("ON T_imported BEGIN DELETE FROM T_imported WHERE T_imported.a = 1"), "{sql}");
+}
