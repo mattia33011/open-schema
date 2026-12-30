@@ -625,7 +625,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .start { display: flex; align-items: center; gap: clamp(28px, 5vw, 64px); padding: 0 clamp(28px, 6vw, 80px); max-width: 1280px; }
 .start-intro { width: 460px; min-width: 0; display: flex; flex-direction: column; gap: 20px; animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
 .start-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.start-intro h1 { margin: 0; font-size: 38px; line-height: 1.15; font-weight: 700; }
+.start-kicker { font: 600 12px var(--sans); letter-spacing: .1em; color: var(--accent); text-transform: uppercase; }
+.start-intro h1 { margin: 8px 0 0; font-size: 34px; line-height: 1.15; font-weight: 700; }
 .start-intro p { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
 .start-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .start-steps li { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 500; animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
@@ -633,15 +634,6 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .start-intro .link { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; }
 .start-main { width: 500px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .start-cards { display: flex; gap: 14px; }
-.start-card-t { display: flex; flex-direction: column; gap: 6px; }
-/* With Projects already opened, those come first and the other ways to start stay beside them. */
-.start.again { width: 100%; align-items: flex-start; gap: clamp(20px, 3vw, 40px); }
-.start.again .start-main { width: 380px; flex: none; gap: 10px; padding-top: 52px; }
-.start.again .start-cards { flex-direction: column; gap: 10px; }
-.start.again .start-card { flex: none; padding: 14px 16px; }
-.start-recents { flex: 1; min-width: 0; animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
-.start-recents .start-top { height: 32px; margin-bottom: 20px; }
-.start-recents h1 { margin: 0; font-size: 24px; font-weight: 700; }
 .start-card { all: unset; box-sizing: border-box; cursor: pointer; flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 18px; border: 1px solid var(--border); background: var(--panel); font-size: 12.5px; line-height: 1.5; color: var(--muted); animation: rise .5s cubic-bezier(.2,.8,.2,1) both; transition: transform .2s, border-color .2s; }
 .start-card b { font-size: 15px; color: var(--text); }
 .start-card:hover, .start-card:focus-visible { transform: translateY(-3px); border-color: var(--accent); }
@@ -652,14 +644,14 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .start-card.primary .start-ico { background: var(--accent); color: var(--on-accent); border: 0; }
 .start-card.wide .start-ico { width: 34px; height: 34px; }
 .start-recent { border: 1px solid var(--border); border-radius: 18px; background: var(--panel); padding: 8px; }
+.start-recent .group-h { margin: 0; padding: 8px 12px 6px; }
 .start-rec { display: flex; align-items: center; border-radius: var(--r-field); animation: rise .5s cubic-bezier(.2,.8,.2,1) both; transition: background .15s; }
 .start-rec:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); }
-.start-rec-open { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; padding: 12px; }
+.start-rec-open { all: unset; cursor: pointer; flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 12px; }
 .start-rec-open:focus-visible { outline: 2px solid var(--accent); border-radius: 8px; }
-.start-rec-ico { width: 38px; height: 38px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.start-rec-ico { width: 32px; height: 32px; border-radius: 10px; background: var(--panel-2); border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .start-rec-txt { display: flex; flex-direction: column; min-width: 0; }
-.start-rec-txt { gap: 2px; }
-.start-rec-txt b { font-size: 14.5px; }
+.start-rec-txt b { font-size: 13.5px; }
 .start-rec-txt .mono { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .start-rec-x { opacity: 0; margin-right: 6px; }
 .start-rec:hover .start-rec-x, .start-rec-x:focus-visible { opacity: 1; }

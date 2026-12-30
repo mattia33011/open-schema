@@ -1,6 +1,7 @@
 {
  " (limit {0})": " (Limit {0})",
  " Open terminals and agents are closed.": " Offene Terminals und Agenten werden geschlossen.",
+ " Recent Projects": " Letzte Projekte",
  " The check only downloads the list of files.": " Die Prüfung lädt nur die Dateiliste herunter.",
  " They will be reported as references to update.": " Sie werden als zu aktualisierende Verweise gemeldet.",
  " added": " hinzugefügt",
@@ -673,6 +674,7 @@
  "View": "Ansicht",
  "Views": "Views",
  "Visible columns": "Sichtbare Spalten",
+ "Welcome": "Willkommen",
  "What to show in the tables": "Was in den Tabellen angezeigt wird",
  "What's new": "Neuigkeiten",
  "Which agent?": "Welcher Agent?",
