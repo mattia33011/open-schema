@@ -1,5 +1,5 @@
 //! The tests every driver has to pass (`open_schema_db::testing`), on SQLite files. Here are the ones
-//! that need neither Apply nor Compare, which SQLite does not have yet: the others follow with them.
+//! that need no Apply, which SQLite does not have yet: the others follow with it.
 
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::dialect::Dialect;
@@ -15,6 +15,7 @@ fn start() -> Option<Files> {
 }
 
 open_schema_db::driver_tests! { start:
+    importing_and_comparing_again_gives_no_differences
     the_reading_connection_refuses_every_write
     credentials_never_appear_in_messages
 }

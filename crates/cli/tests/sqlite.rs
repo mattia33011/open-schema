@@ -1,0 +1,119 @@
+//! `sync`, `diff`, `ddl`, `lint` and `docs` on a real SQLite file, through `run_with` with a private environment.
+
+use open_schema_core::datasource::{datasources_path, Datasources, Targets};
+use open_schema_core::dialect::Dialect;
+use open_schema_core::project::Project;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+const LIBRARY: &str = include_str!("../../../fixtures/library.sql");
+
+struct Setup {
+    dir: tempfile::TempDir,
+    db: rusqlite::Connection,
+}
+
+impl Setup {
+    fn new(sql: &str) -> Setup {
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path();
+        Project::create_for(Dialect::Sqlite, at.join("project"), "library").unwrap();
+        let file = at.join("library.db");
+        let db = rusqlite::Connection::open(&file).unwrap();
+        db.execute_batch(sql).unwrap();
+        let all = Datasources::parse(&serde_json::json!({ "datasources": [{ "id": "dev", "dialect": "sqlite", "path": file }] }).to_string()).unwrap();
+        all.save(&datasources_path(&|_| Some(at.to_string_lossy().into())).unwrap()).unwrap();
+        let mut targets = Targets::default();
+        targets.set("dev", Some("dev"));
+        targets.save(&at.join("project")).unwrap();
+        Setup { dir, db }
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.path().join("project")
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, String, String) {
+        let args: Vec<String> = ["--project", self.root().to_str().unwrap()].iter().chain(args).map(|a| a.to_string()).collect();
+        let home = self.dir.path().to_string_lossy().to_string();
+        let env = move |k: &str| ["HOME", "XDG_CONFIG_HOME", "APPDATA"].contains(&k).then(|| home.clone());
+        let (mut out, mut err) = (vec![], vec![]);
+        let code = open_schema_cli::run_with(&args, Path::new("/"), &env, &mut out, &mut err);
+        (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+    }
+
+    /// Every file of the Project's schema.
+    fn paths(&self) -> Vec<PathBuf> {
+        let (mut out, mut todo) = (vec![], vec![self.root().join("schema")]);
+        while let Some(p) = todo.pop() {
+            match std::fs::read_dir(&p) {
+                Ok(inside) => todo.extend(inside.map(|e| e.unwrap().path())),
+                Err(_) => out.push(p),
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn files(&self) -> String {
+        self.paths().iter().map(|p| std::fs::read_to_string(p).unwrap()).collect()
+    }
+}
+
+#[test]
+fn a_database_goes_into_the_project_and_comes_back_the_same() {
+    let s = Setup::new(LIBRARY);
+    let (code, out, err) = s.run(&["diff", "--env", "dev"]);
+    assert!(code == 1 && out.contains("library.db, SQLite 3.") && out.contains("table:main.author"), "{out}{err}");
+    let (code, out, err) = s.run(&["--json", "sync", "--env", "dev"]);
+    let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e} {out}{err}"));
+    assert_eq!((code, &v["commented_tables"]), (0, &1.into()), "one table has comments, a view does not count: {out}");
+    assert_eq!(s.run(&["diff", "--env", "dev"]).0, 0, "{}", s.run(&["diff", "--env", "dev"]).1);
+
+    // A comment is only of the Project: there is nothing to apply, and importing again keeps it.
+    let file = s.paths().into_iter().find(|p| std::fs::read_to_string(p).unwrap().contains("CREATE TABLE author")).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap().replace("CREATE TABLE author", "-- @comment Who writes.\nCREATE TABLE author");
+    std::fs::write(&file, text).unwrap();
+    let (code, out, _) = s.run(&["diff", "--env", "dev"]);
+    assert_eq!(code, 0, "{out}");
+    s.db.execute_batch("ALTER TABLE author RENAME COLUMN name TO full_name; ALTER TABLE copy ADD COLUMN lent INT; DROP VIEW shelf;").unwrap();
+    let (code, out, err) = s.run(&["sync", "--env", "dev"]);
+    assert!(code == 0 && out.contains("column:main.copy.lent") && out.contains("tables with -- comments"), "{out}{err}");
+    assert!(s.files().contains("-- @comment Who writes.") && s.files().contains("full_name"), "{}", s.files());
+    let (code, out, _) = s.run(&["diff", "--env", "dev"]);
+    assert_eq!(code, 0, "{out}");
+}
+
+#[test]
+fn the_script_makes_the_same_database_and_the_documents_have_it() {
+    let s = Setup::new(LIBRARY);
+    s.run(&["sync", "--env", "dev"]);
+    let (code, sql, err) = s.run(&["ddl"]);
+    assert_eq!(code, 0, "{err}");
+    let made = Setup::new(&sql);
+    made.run(&["sync", "--env", "dev"]);
+    assert_eq!(made.files(), s.files());
+
+    let json: Value = serde_json::from_str(&s.run(&["--json", "ddl", "--dialect", "sqlite"]).1).unwrap();
+    assert_eq!((json["dialect"].as_str(), json["sql"].as_str()), (Some("sqlite"), Some(sql.as_str())));
+    let (code, _, err) = s.run(&["ddl", "--dialect", "postgres"]);
+    assert!(code == 2 && err.contains("the Project is for SQLite"), "{err}");
+
+    let (_, out, _) = s.run(&["--json", "lint"]);
+    assert!(!out.contains("\"error\"") && out.contains("no-comment"), "{out}");
+    let page = s.dir.path().join("docs.html");
+    let (code, _, err) = s.run(&["docs", "--out", page.to_str().unwrap()]);
+    // A build without the page's template says so.
+    if open_schema_cli::docs::TEMPLATE_BUILT {
+        assert!(code == 0 && std::fs::read_to_string(&page).unwrap().contains("cheap_book"), "{err}");
+    }
+}
+
+#[test]
+fn changes_are_not_applied_yet() {
+    let s = Setup::new(LIBRARY);
+    for cmd in ["plan", "apply"] {
+        let (code, _, err) = s.run(&[cmd, "--env", "dev"]);
+        assert!(code == 3 && err.contains("Changes to SQLite databases are not applied yet"), "{cmd}: {err}");
+    }
+}

@@ -277,7 +277,7 @@ keyring?: boolean, ssh?: SshTunnel | null, read_only?: boolean, ai_access?: bool
  */
 role_map?: { [key in string]: string }, ignore_owner?: boolean, ignore_grants?: boolean, 
 /**
- * Globs on `schema.name`; empty = everything. `exclude` wins.
+ * Globs on `schema.name`, or on the name alone where there are no schemas; empty = everything. `exclude` wins.
  */
 include?: Array<string>, exclude?: Array<string>, };
 

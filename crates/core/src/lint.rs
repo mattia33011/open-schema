@@ -96,7 +96,7 @@ impl Out<'_> {
 
 /// Every lint issue of the model.
 pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
-    let Ok(lang) = schema.dialect.script_language() else { return vec![] };
+    let Ok(lang) = schema.dialect.compare_language() else { return vec![] };
     let mut out = Out { levels: levels(config, schema.dialect), files: &schema.table_sources, issues: vec![] };
     let of_kind = |kinds: &'static [&'static str]| schema.opaque.iter().filter(move |o| kinds.contains(&o.kind.as_str()));
     let user = UserTypes {
@@ -237,10 +237,9 @@ pub fn lint(schema: &Schema, config: &Config) -> Vec<Issue> {
         .collect();
     for o in schema.opaque.iter().filter(|o| matches!(o.kind.as_str(), "view" | "trigger" | "function")) {
         for r in &lang.facts(&o.sql).relations {
-            if schema.tables.contains_key(r) {
-                continue;
-            }
-            if let Some(now) = priors.get(r) {
+            // Only the old names can be stale, and one of them may be of another table by now.
+            let old = priors.iter().find(|(p, _)| lang.same_name(p, r)).filter(|_| !schema.tables.keys().any(|t| lang.same_name(t, r)));
+            if let Some((_, now)) = old {
                 let obj = o.name.as_ref().map(|n| n.to_string()).unwrap_or_default();
                 out.push("stale-reference", None, None, obj.clone(), crate::tr!("{} {obj} usa ancora {r}, ora {now}: va aggiornato a mano", "{} {obj} still uses {r}, now {now}: update it by hand", o.kind), Some(now.to_string()));
             }
@@ -308,7 +307,7 @@ pub fn usages(schema: &Schema, diagrams: &BTreeMap<String, Diagram>, table: &QNa
         let name = o.name.as_ref().map(|n| n.to_string()).unwrap_or_default();
         match o.kind.as_str() {
             "trigger" if o.name.as_ref() == Some(table) && column.is_none_or(|c| word(&o.sql, c)) => out.push(u("trigger", table.to_string(), o.sql.lines().next().unwrap_or("").to_string(), column.is_none())),
-            "view" if lang.facts(&o.sql).relations.contains(table) => {
+            "view" if lang.facts(&o.sql).relations.iter().any(|r| lang.same_name(r, table)) => {
                 // Columns of a view are only found by text: exact for the table, possible for a column.
                 if column.is_none_or(|c| word(&o.sql, c)) {
                     out.push(u("view", name, String::new(), column.is_none()));

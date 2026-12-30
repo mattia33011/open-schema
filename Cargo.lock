@@ -3228,6 +3228,7 @@ dependencies = [
  "open-schema-drivers",
  "open-schema-pg",
  "rmcp",
+ "rusqlite",
  "schemars 1.2.3",
  "serde",
  "serde_json",

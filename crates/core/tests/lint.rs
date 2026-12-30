@@ -312,7 +312,7 @@ fn fk_type_mismatch_follows_the_language() {
 fn a_dialect_that_is_not_read_yet_has_no_lint() {
     let mut s = schema("CREATE TABLE public.t (id nope);");
     assert!(!lint(&s, &Config::new("p")).is_empty());
-    s.dialect = open_schema_core::dialect::Dialect::Sqlite;
+    s.dialect = open_schema_core::dialect::Dialect::Mysql;
     assert!(lint(&s, &Config::new("p")).is_empty());
     assert!(usages(&s, &Default::default(), &QName::new("public", "t"), None).is_empty());
 }

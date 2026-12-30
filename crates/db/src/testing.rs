@@ -122,7 +122,7 @@ impl<'a, D: Database> Case<'a, D> {
     /// The same, on a database that is already there.
     fn on(db: &'a D, ds: Datasource, files: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        Project::create(dir.path(), "shared").unwrap();
+        Project::create_for(ds.dialect, dir.path(), "shared").unwrap();
         for (path, sql) in db.files().iter().filter(|_| files) {
             let path = dir.path().join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();

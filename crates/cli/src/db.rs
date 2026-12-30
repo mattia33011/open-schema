@@ -67,7 +67,7 @@ fn side(s: Side) -> &'static str {
 }
 
 fn print_changes(out: &mut dyn Write, c: &Compared) -> std::io::Result<()> {
-    writeln!(out, "{}", open_schema_core::tr!("{} ({}, PostgreSQL {}): {} differenze", "{} ({}, PostgreSQL {}): {} differences", c.target.ds.label(), c.database, c.version, c.cmp.changes.len()))?;
+    writeln!(out, "{}", open_schema_core::tr!("{} ({}, {} {}): {} differenze", "{} ({}, {} {}): {} differences", c.target.ds.label(), c.database, c.target.ds.dialect.label(), c.version, c.cmp.changes.len()))?;
     for w in &c.warnings {
         writeln!(out, "{}", open_schema_core::tr!("avviso: {w}", "warning: {w}"))?;
     }
@@ -173,7 +173,7 @@ fn print_plan(out: &mut dyn Write, c: &Compared, p: &Plan, o: &PlanOptions, json
     for (id, why) in &p.excluded {
         writeln!(out, "{}", open_schema_core::tr!("-- escluso {id}: {why}", "-- left out {id}: {why}"))?;
     }
-    write!(out, "{}", script(p, &format!("→ {} (PostgreSQL {})", c.database, c.version), o))
+    write!(out, "{}", script(p, &format!("→ {} ({} {})", c.database, c.target.ds.dialect.label(), c.version), o))
 }
 
 fn sync(project: Project, c: &Compared, json: bool, out: &mut dyn Write) -> R {
@@ -190,10 +190,19 @@ fn sync(project: Project, c: &Compared, json: bool, out: &mut dyn Write) -> R {
         }
     }
     finish_sync(&s.project, c, &choice).map_err(|e| (3, e))?;
+    // Only the Project keeps comments: those written in the text of the database stay there.
+    let commented = c.commented.iter().filter(|q| c.cmp.changes.iter().any(|x| x.key.name == **q && choice.import.contains(&x.id))).count();
     if json {
-        writeln!(out, "{}", serde_json::json!({ "imported": choice.import, "conflicts": conflicts })).map_err(io)?;
+        let mut v = serde_json::json!({ "imported": choice.import, "conflicts": conflicts });
+        if commented > 0 {
+            v["commented_tables"] = commented.into();
+        }
+        writeln!(out, "{v}").map_err(io)?;
     } else {
         writeln!(out, "{}", open_schema_core::tr!("Importate {} modifiche da {}", "Imported {} changes from {}", choice.import.len(), c.database)).map_err(io)?;
+        if commented > 0 {
+            writeln!(out, "{}", open_schema_core::tr!("avviso: tabelle con commenti -- nel testo del database, non importati: {commented}", "warning: tables with -- comments in the text of the database, not imported: {commented}")).map_err(io)?;
+        }
         for id in &choice.import {
             writeln!(out, "  {id}").map_err(io)?;
         }
@@ -227,6 +236,7 @@ mod tests {
             meta: None,
             cmp: Comparison { changes, ..Default::default() },
             warnings: vec!["SSL".into()],
+            commented: vec![],
             ms: 1,
         }
     }

@@ -1,6 +1,6 @@
 //! PostgreSQL's [`Language`]: the functions of the modules beside this one.
 
-use super::language::{Domains, Language, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
+use super::language::{CompareLanguage, Domains, Language, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
 use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
 use crate::compare::ItemKey;
@@ -97,7 +97,7 @@ impl Language for Postgres {
     }
 }
 
-impl ScriptLanguage for Postgres {
+impl CompareLanguage for Postgres {
     fn write_comment(&self, table: &QName, column: Option<&str>, comment: &str) -> String {
         let q = pg::quote_qname(table);
         match column {
@@ -130,10 +130,6 @@ impl ScriptLanguage for Postgres {
         same::normalize_stmt(sql)
     }
 
-    fn function_signature(&self, sql: &str) -> Option<String> {
-        super::calls::signature(sql, &Domains::new())
-    }
-
     fn settle(&self, s: &mut Schema) {
         partitions::whole_indexes(s);
     }
@@ -144,14 +140,6 @@ impl ScriptLanguage for Postgres {
 
     fn comparable_object(&self, sql: &str, domains: &Domains) -> String {
         same::normalize_with(sql, domains)
-    }
-
-    fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
-        plan::held_columns(from, to, renames, version)
-    }
-
-    fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool) {
-        plan::follow_types(from, to, project, renames, unchanged)
     }
 
     fn comparable_table(&self, t: &Table, domains: &Domains) -> Table {
@@ -189,6 +177,7 @@ impl ScriptLanguage for Postgres {
     fn is_serial_sequence(&self, o: &Opaque, data_type: &str) -> bool {
         serial::is_usual(o, data_type)
     }
+
     fn long_name(&self, name: &str, what: Option<&str>) -> Option<String> {
         (name.len() > 63).then(|| match what {
             Some(what) => crate::tr!("Nome di {what} oltre 63 byte: Postgres lo tronca", "Name of the {what} over 63 bytes: Postgres truncates it"),
@@ -212,19 +201,38 @@ impl ScriptLanguage for Postgres {
         facts::plain_columns(index)
     }
 
-    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
-        rewrite::rename_index(definition, name)
-    }
-
-    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
-        rewrite::rename_tables_in(sql, renamed)
-    }
     fn full_script(&self, schema: &Schema) -> Vec<String> {
         let (mut schema, comments) = comments::last(schema);
         partitions::whole_indexes(&mut schema);
         let mut script = script::full_script(&schema);
         script.extend(comments);
         script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
+    }
+
+    fn index_place(&self, definition: &str) -> Option<(String, String)> {
+        facts::index_place(definition)
+    }
+}
+
+impl ScriptLanguage for Postgres {
+    fn function_signature(&self, sql: &str) -> Option<String> {
+        super::calls::signature(sql, &Domains::new())
+    }
+
+    fn held_columns(&self, from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
+        plan::held_columns(from, to, renames, version)
+    }
+
+    fn follow_types(&self, from: &Schema, to: &mut Schema, project: &Schema, renames: &Renames, unchanged: &dyn Fn(&ItemKey) -> bool) {
+        plan::follow_types(from, to, project, renames, unchanged)
+    }
+
+    fn rename_index(&self, definition: &str, name: &str) -> Result<String, String> {
+        rewrite::rename_index(definition, name)
+    }
+
+    fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String {
+        rewrite::rename_tables_in(sql, renamed)
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
@@ -248,10 +256,6 @@ impl ScriptLanguage for Postgres {
 
     fn about_tables(&self, sql: &str) -> Vec<QName> {
         facts::about_tables(sql)
-    }
-
-    fn index_place(&self, definition: &str) -> Option<(String, String)> {
-        facts::index_place(definition)
     }
 
     fn drop_object(&self, kind: &str, name: &QName, stmts: &[&Opaque]) -> Option<Vec<(String, bool)>> {

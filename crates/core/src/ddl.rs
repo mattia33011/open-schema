@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The whole schema as an ordered list of statements, each ending with `;`.
 pub fn full_script(schema: &Schema) -> Result<Vec<String>, String> {
-    Ok(schema.dialect.script_language()?.full_script(schema))
+    Ok(schema.dialect.compare_language()?.full_script(schema))
 }
 
 /// Kahn's algorithm with a deterministic tie-break (smallest name first). `deps[n]` are the nodes

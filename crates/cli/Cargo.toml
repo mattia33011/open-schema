@@ -26,4 +26,5 @@ toml_edit = "0.25"
 
 [dev-dependencies]
 open-schema-pg = { path = "../pg" }
+rusqlite = { version = "0.37", features = ["bundled"] }
 tempfile = "3"

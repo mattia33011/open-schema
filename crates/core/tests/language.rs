@@ -201,7 +201,8 @@ fn schemas_of_two_dialects_are_not_compared() {
     let e = open_schema_core::flyway::incremental(&postgres, &sqlite, "202601010000", "x", "abc", false).unwrap_err();
     assert!(e.len() == 1 && e[0].contains("sqlite"), "{e:?}");
     // The same dialect, not read yet: there is no language to compare with.
-    assert!(open_schema_core::compare::compare(&sqlite, &sqlite, None, &options(&ds)).unwrap_err().contains("not compared or applied yet"));
+    let mysql = Schema { dialect: Dialect::Mysql, ..Schema::default() };
+    assert!(open_schema_core::compare::compare(&mysql, &mysql, None, &options(&ds)).unwrap_err().contains("not read yet"));
 }
 
 #[test]
@@ -215,18 +216,17 @@ fn postgres_writes_what_compare_shows() {
 }
 
 #[test]
-fn a_dialect_that_is_not_compared_yet_has_no_script() {
+fn a_dialect_that_is_not_applied_yet_has_no_script() {
     let ds = datasource();
     let sqlite = Schema { dialect: Dialect::Sqlite, ..Schema::default() };
     let none = open_schema_core::compare::Comparison::default();
     let errors = [
-        open_schema_core::ddl::full_script(&sqlite).unwrap_err(),
         open_schema_core::flyway::baseline(&sqlite, "202601010000", "x").unwrap_err(),
         open_schema_core::flyway::repeatable_files(&sqlite).unwrap_err(),
         open_schema_core::plan::plan(&sqlite, &sqlite, &none, &[], &Default::default(), &options(&ds), None).unwrap_err(),
     ];
     for e in errors {
-        assert!(e.contains("sqlite") && e.contains("not compared or applied yet"), "{e}");
+        assert_eq!(e, "Changes to SQLite databases are not applied yet");
     }
 }
 

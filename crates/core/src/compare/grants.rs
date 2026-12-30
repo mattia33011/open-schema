@@ -3,14 +3,14 @@
 //! `ALL` spelled out, so the Project and the database compare whatever way they were written.
 
 use crate::model::{Opaque, QName};
-use crate::sql::ScriptLanguage;
+use crate::sql::CompareLanguage;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The grantee written for `PUBLIC`.
 pub const PUBLIC: &str = "PUBLIC";
 
 /// Role → privileges of one object's GRANT statements (the ones the language does not read are skipped).
-pub fn privileges(lang: &dyn ScriptLanguage, stmts: &[&Opaque]) -> BTreeMap<String, BTreeSet<String>> {
+pub fn privileges(lang: &dyn CompareLanguage, stmts: &[&Opaque]) -> BTreeMap<String, BTreeSet<String>> {
     let mut m: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for o in stmts {
         if let Some((privs, grantees)) = lang.read_grant(&o.sql) {
@@ -23,7 +23,7 @@ pub fn privileges(lang: &dyn ScriptLanguage, stmts: &[&Opaque]) -> BTreeMap<Stri
 }
 
 /// The GRANT statements of a schema in canonical form, roles passed through `role`.
-pub fn normalize_all(lang: &dyn ScriptLanguage, grants: &[&Opaque], role: &dyn Fn(&str) -> String) -> Vec<Opaque> {
+pub fn normalize_all(lang: &dyn CompareLanguage, grants: &[&Opaque], role: &dyn Fn(&str) -> String) -> Vec<Opaque> {
     let mut by_object: BTreeMap<QName, BTreeMap<String, BTreeSet<String>>> = BTreeMap::new();
     let mut out = vec![];
     for o in grants {

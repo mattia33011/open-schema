@@ -78,7 +78,7 @@ pub struct Datasource {
     pub ignore_owner: bool,
     #[serde(default, skip_serializing_if = "Not::not")]
     pub ignore_grants: bool,
-    /// Globs on `schema.name`; empty = everything. `exclude` wins.
+    /// Globs on `schema.name`, or on the name alone where there are no schemas; empty = everything. `exclude` wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -321,9 +321,10 @@ pub fn in_scope(ds: &Datasource, schema: &str) -> bool {
     ds.scope.is_empty() || ds.scope.iter().any(|s| s == schema)
 }
 
-/// Filters of the datasource on `schema.name`: empty `include` = everything, `exclude` wins.
+/// Filters of the datasource on `schema.name`, or on the name alone where there are no schemas: empty `include` = everything, `exclude` wins.
 pub fn included(ds: &Datasource, name: &QName) -> bool {
-    let n = name.to_string();
+    let schemas = ds.dialect.capabilities().map_or(true, |c| c.schemas);
+    let n = if schemas { name.to_string() } else { name.name.clone() };
     in_scope(ds, &name.schema) && (ds.include.is_empty() || ds.include.iter().any(|g| glob_match(g, &n))) && !ds.exclude.iter().any(|g| glob_match(g, &n))
 }
 

@@ -134,7 +134,11 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
             Ok(0)
         }
         Some("lint") => project().map_err(|e| (3, e)).and_then(|root| lint(&root, a.json, a.strict, out).map_err(|e| (3, e))),
-        Some("ddl") => a.dialect.as_deref().map_or(Ok(Dialect::Postgres), str::parse).and_then(only_postgres).map_err(|e| (2, e)).and_then(|_| project().map_err(|e| (3, e)).and_then(|root| ddl(&root, a.json, out).map_err(|e| (3, e)))),
+        Some("ddl") => a.dialect.as_deref().map(str::parse).transpose().map_err(|e| (2, e)).and_then(|dialect| {
+            let p = project().and_then(|root| Project::open(&root)).map_err(|e| (3, e))?;
+            own_dialect(&p, dialect).map_err(|e| (2, e))?;
+            ddl(&p, a.json, out).map_err(|e| (3, e))
+        }),
         Some("docs") => match a.out.as_deref() {
             None => Err((2, open_schema_core::lang::pick("docs vuole --out <file.html>", "docs needs --out <file.html>").into())),
             Some(o) => project().map_err(|e| (3, e)).and_then(|root| docs(&root, o, a.json, out).map_err(|e| (3, e))),
@@ -160,7 +164,16 @@ pub fn run_with(args: &[String], cwd: &Path, env: &(dyn Fn(&str) -> Option<Strin
     }
 }
 
-/// The scripts and the compatibility check exist for PostgreSQL only.
+/// A Project is written only in its own dialect: `asked` is another one, or none.
+fn own_dialect(p: &Project, asked: Option<Dialect>) -> Result<Dialect, String> {
+    let ours = p.config.dialect;
+    match asked {
+        Some(d) if d != ours => Err(open_schema_core::tr!("dialetto {d} non ancora supportato: il Progetto è per {}", "dialect {d} not supported yet: the Project is for {}", ours.label())),
+        _ => Ok(ours),
+    }
+}
+
+/// The compatibility check exists for PostgreSQL only.
 fn only_postgres(d: Dialect) -> Result<Dialect, String> {
     match d {
         Dialect::Postgres => Ok(d),
@@ -203,11 +216,10 @@ fn lint(root: &Path, json: bool, strict: bool, out: &mut dyn Write) -> Result<i3
     Ok(i32::from(found))
 }
 
-fn ddl(root: &Path, json: bool, out: &mut dyn Write) -> Result<i32, String> {
-    let p = Project::open(root)?;
+fn ddl(p: &Project, json: bool, out: &mut dyn Write) -> Result<i32, String> {
     p.check_sql_files()?;
     let script = open_schema_core::ddl::full_script(&p.schema)?.join("\n\n") + "\n";
-    let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": Dialect::Postgres, "sql": script })) } else { write!(out, "{script}") };
+    let r = if json { writeln!(out, "{}", serde_json::json!({ "dialect": p.config.dialect, "sql": script })) } else { write!(out, "{script}") };
     r.map_err(|e| e.to_string())?;
     Ok(0)
 }

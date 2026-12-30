@@ -170,7 +170,7 @@ async fn the_stored_text_becomes_the_schema() {
     assert_eq!(kinds, [("table", "words".to_string()), ("trigger", "Book".into()), ("view", "long".into())]);
 
     // Indexes and triggers go with their table.
-    let r = read("  exclude: ['main.Book', 'main.w*']\n").await;
+    let r = read("  exclude: ['Book', 'w*']\n").await;
     assert_eq!((r.schema.tables.len(), r.schema.opaque.len(), r.warnings.len()), (1, 1, 0), "{r:?}");
 }
 
