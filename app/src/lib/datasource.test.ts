@@ -336,8 +336,8 @@ describe('the datasources of an environment', () => {
 describe('environments being edited', () => {
   it('need a name each, and their own', () => {
     expect(envError([{ name: 'dev' }, { name: 'prod' }])).toBeUndefined();
-    expect(envError([{ name: 'dev' }, { name: '  ' }])).toBe('Every environment needs a name');
-    expect(envError([{ name: 'dev' }, { name: ' dev ' }])).toBe('Two environments are named dev');
+    expect(envError([{ name: 'dev' }, { name: '  ' }])).toBe('Ogni ambiente ha bisogno di un nome');
+    expect(envError([{ name: 'dev' }, { name: ' dev ' }])).toBe('Ci sono due ambienti con il nome dev');
   });
   it('share no datasource', () => {
     const envs = [{ datasource: 'a' }, { datasource: null }, { datasource: 'b' }];
