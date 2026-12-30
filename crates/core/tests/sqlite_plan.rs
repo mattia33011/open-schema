@@ -215,3 +215,47 @@ fn a_column_in_use_is_not_dropped() {
     assert_eq!(why(&["column:main.p.k", "constraint:main.p:p_k_key"]), ["column:main.p.k: f (main.a) still uses it"]);
     assert_eq!(why(&["column:main.a.p", "fk:main.a:f", "index:main.a:i", "column:main.p.k", "constraint:main.p:p_k_key"]), Vec::<String>::new());
 }
+
+/// The plan for some of the changes only: what is left out, with why.
+fn left_out(db: &str, project: &str, chosen: &[&str]) -> Vec<(String, String)> {
+    let (db, project) = (made(db), read(project));
+    let now = current(&db, &project);
+    let (ds, cmp) = (datasource(), differences(&project, &now));
+    let ids: Vec<String> = chosen.iter().map(|s| s.to_string()).collect();
+    assert!(ids.iter().all(|id| cmp.changes.iter().any(|c| &c.id == id)), "{:?}", cmp.changes);
+    let p = plan(&project, &now, &cmp, &ids, &PlanOptions::default(), &CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() }, None).unwrap();
+    run(&db, &p, Phase::Before).and_then(|()| run(&db, &p, Phase::Inside)).unwrap();
+    assert_eq!(failing(&db, &p), Vec::<String>::new());
+    p.excluded
+}
+
+#[test]
+fn what_is_not_chosen_holds_what_it_needs() {
+    let is = |found: Vec<(String, String)>, expected: &[(&str, &str)]| assert_eq!(found.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>(), expected);
+    let old = "CREATE TABLE t (a INT, b INT); CREATE VIEW v AS SELECT b FROM t;";
+    is(left_out(old, "CREATE TABLE t (a INT);", &["column:main.t.b"]), &[("column:main.t.b", "main.v still uses it")]);
+    is(left_out(old, "CREATE TABLE other (a INT);", &["table:main.t", "table:main.other"]), &[("table:main.t", "main.v still uses it")]);
+    // With the view the column can go.
+    is(left_out(old, "CREATE TABLE t (a INT);", &["column:main.t.b", "view:main.v"]), &[]);
+
+    let new = "CREATE TABLE t (a INT, b INT, x INT, y INT AS (x + 1)); CREATE INDEX i ON t (y); CREATE VIEW v AS SELECT b FROM t; CREATE VIEW w AS SELECT x FROM t;";
+    let needs = |c: &str| format!("It needs the column {c}, which is left out");
+    is(left_out(old, new, &["column:main.t.y", "index:main.t:i"]), &[("column:main.t.y", &needs("x")), ("index:main.t:i", &needs("y"))]);
+    is(left_out(old, new, &["view:main.w"]), &[("view:main.w", &needs("x"))]);
+}
+
+/// Each is woken before the commit, whatever it waits for.
+#[test]
+fn every_trigger_of_a_rebuilt_table_is_verified() {
+    let around = "CREATE TABLE log (a); CREATE VIEW v AS SELECT a FROM t;
+        CREATE TRIGGER g1 AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.a); END;
+        CREATE TRIGGER g2 AFTER DELETE ON t BEGIN INSERT INTO log VALUES (old.a); END;
+        CREATE TRIGGER g3 AFTER UPDATE ON t BEGIN INSERT INTO log VALUES (new.a); END;
+        CREATE TRIGGER g4 AFTER UPDATE OF b ON t BEGIN INSERT INTO log VALUES (new.b); END;
+        CREATE TRIGGER g5 INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE a = old.a; END;";
+    let db = made(&format!("CREATE TABLE t (a INT, b INT); {around} INSERT INTO t VALUES (1, 2);"));
+    let p = applied(&db, &format!("CREATE TABLE t (a TEXT, b INT); {around}"), None);
+    let of = |name: &str| p.verifications.iter().find(|v| v.what == format!("Trigger that works: {name}")).unwrap().sql.as_str();
+    assert_eq!([of("g1"), of("g2"), of("g3"), of("g4"), of("g5")], ["EXPLAIN INSERT INTO t DEFAULT VALUES;", "EXPLAIN DELETE FROM t;", "EXPLAIN UPDATE t SET a = a;", "EXPLAIN UPDATE t SET b = b;", "EXPLAIN DELETE FROM v;"]);
+    assert_eq!(number(&db, "SELECT count(*) FROM log"), 1, "only the insert before the plan");
+}
