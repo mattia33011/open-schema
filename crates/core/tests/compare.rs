@@ -554,6 +554,31 @@ fn sync_of_a_guessed_rename_leaves_nothing() {
 }
 
 #[test]
+fn a_renamed_table_is_imported_with_what_it_has_new() {
+    const P: &str = "CREATE TABLE s.r (id bigint, CONSTRAINT r_pk PRIMARY KEY (id));\n-- @note mine\nCREATE TABLE s.t (id bigint, a text);";
+    let db = "CREATE TABLE s.r (id bigint, CONSTRAINT r_pk PRIMARY KEY (id));
+        CREATE TABLE s.u (id bigint, a text, CONSTRAINT u_ok CHECK (id > 0), CONSTRAINT u_fk FOREIGN KEY (id) REFERENCES s.r (id)); CREATE INDEX i ON s.u (a);";
+    let d = ds("");
+    let o = opts(&d);
+    for split in [false, true] {
+        let (_dir, mut s) = session(P);
+        let start = base(P, P, &o);
+        let prepared = prepare_db(&sch(db), &o);
+        let cmp = compare(&s.project.schema, &sch(db), Some(&start), &o);
+        let all: Vec<&str> = cmp.changes.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(all, ["constraint:s.u:u_ok", "fk:s.u:u_fk", "index:s.u:i", "table:s.u"]);
+        let c = SyncChoice { split: if split { vec!["table:s.u".into()] } else { vec![] }, ..choice(&all) };
+        let ops = sync_ops(&s.project.schema, &prepared, &cmp, &c).unwrap();
+        s.apply(ops.into_iter().map(Op::Model).collect(), None).unwrap();
+        assert_eq!(s.project.schema.tables[&q("s", "u")].annotations.len(), if split { 0 } else { 2 });
+        let b = base_after_sync(Some(start), &prepared, &cmp, &c);
+        for b in [Some(&b), None] {
+            assert_eq!(compare(&s.project.schema, &sch(db), b, &o).changes, [], "{split}");
+        }
+    }
+}
+
+#[test]
 fn sync_of_a_renamed_table_in_a_schema_with_a_dot() {
     let out = sync("CREATE TABLE \"a.b\".c (id int, x text);", "CREATE TABLE \"a.b\".d (id int, x text);", None, &choice(&["table:a.b.d"])).unwrap();
     assert_eq!(out.tables.keys().collect::<Vec<_>>(), [&q("a.b", "d")]);
