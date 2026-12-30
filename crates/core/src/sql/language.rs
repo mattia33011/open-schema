@@ -234,6 +234,10 @@ pub trait CompareLanguage: Language {
     fn index_place(&self, _definition: &str) -> Option<(String, String)> {
         None
     }
+    /// Whether a constraint read with this name may have none in the database, which cannot give it one.
+    fn may_be_unnamed(&self, _name: &str) -> bool {
+        false
+    }
     /// Whether the text that made a table has comments, which reading it from the database leaves out.
     fn leaves_out_comments(&self, _sql: &str) -> bool {
         false
