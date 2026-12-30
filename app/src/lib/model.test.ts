@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, test } from 'vitest';
 import type { ProjectView, Table } from '../api/bindings';
-import { relatedTables, textType, diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
+import { acceptsNull, relatedTables, textType, diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
 import { defaultSchema, hasSchemas, showSchemas, shown } from './names';
 import { SQLITE } from '../e2e/dialects';
 import { targetLabel } from './review';
@@ -21,6 +21,26 @@ describe('keys', () => {
     expect(qkey({ schema: 'store', name: 'a.b' })).toBe('store.a.b');
     expect(parseKey('store.a.b')).toEqual({ schema: 'store', name: 'a.b' });
     expect(parseKey('a.b.t', [table('a.b', 't')])).toEqual({ schema: 'a.b', name: 't' });
+  });
+});
+
+describe('acceptsNull', () => {
+  afterEach(() => showSchemas(true));
+  const t = (type: string, key: string[], extra: Partial<Table> = {}) => table('main', 't', {
+    columns: [column('id', type), column('b', 'text'), column('n', 'text', { not_null: true })],
+    constraints: [{ name: 'pk', kind: { PrimaryKey: { columns: key } }, annotations: [] }], ...extra,
+  });
+  test('a column of the primary key cannot be NULL, whether the file says it or not', () => {
+    const x = t('bigint', ['id', 'n']);
+    expect(['id', 'b', 'n', 'gone'].map((c) => acceptsNull(x, c))).toEqual([false, true, false, true]);
+  });
+  test('on SQLite it can, except the rowid, STRICT and WITHOUT ROWID', () => {
+    showSchemas(false);
+    expect(acceptsNull(t('text', ['id']), 'id')).toBe(true);
+    expect(acceptsNull(t('text', ['n']), 'n')).toBe(false);
+    expect(acceptsNull(t('integer', ['id']), 'id')).toBe(false);
+    expect(acceptsNull(t('INTEGER', ['id', 'b']), 'id')).toBe(true);
+    for (const o of ['STRICT', 'without rowid']) expect(acceptsNull(t('text', ['id'], { native_options: [o] }), 'id')).toBe(false);
   });
 });
 
