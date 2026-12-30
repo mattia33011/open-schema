@@ -3,7 +3,7 @@ import type { Check, CompareChange, Datasource, Part, Plan, CompareSide as Side,
 import type { EnvView, Outcome, StepOutcome } from '../api/core';
 import {
   backupPath, blocking, bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
-  itemLabel, items, label, outcomeRows, outcomeSummary, parseRoles, phaseLabel, pickEnv, planSelection, ruleLines, scriptLines, seconds, sign, size, STATUS_LABEL, syncChoice, tableNotes, undone,
+  itemLabel, items, label, linkable, outcomeRows, outcomeSummary, parseRoles, phaseLabel, pickEnv, placeOf, planSelection, ruleLines, scriptLines, seconds, sign, size, STATUS_LABEL, syncChoice, tableNotes, undone,
 } from './datasource';
 import { showSchemas } from './names';
 import real from '../e2e/sqlite_apply.json';
@@ -314,5 +314,19 @@ describe('a database in a file', () => {
   it('the backup is beside the database, with its size', () => {
     expect(['/data/shop.db', 'C:\\data\\shop.db', '/data.d/shop', '/d/a.b.db', '/d/.shop'].map(backupPath)).toEqual(['/data/shop.backup-….db', 'C:\\data\\shop.backup-….db', '/data.d/shop.backup-…', '/d/a.b.backup-….db', '/d/.shop.backup-…']);
     expect([0, 999, 4096, 38_200_000, 1_500_000_000].map(size)).toEqual(['0 B', '999 B', '4,1 kB', '38 MB', '1,5 GB']);
+  });
+});
+
+describe('the datasources of an environment', () => {
+  const pg: Datasource = { id: 'a', name: 'A', host: 'db.local', port: 5432, database: 'shop', user: 'dev', ssl: 'prefer' };
+  const lite: Datasource = { ...pg, id: 'b', dialect: 'sqlite', host: '', database: '', path: 'C:\\data\\shop.db' };
+  it('are those of the Project\'s kind of database, plus the one already linked', () => {
+    expect(linkable([pg, lite], 'postgres').map((d) => d.id)).toEqual(['a']);
+    expect(linkable([pg, lite], 'postgres', 'b').map((d) => d.id)).toEqual(['a', 'b']);
+  });
+  it('say where they point to', () => {
+    expect(placeOf(pg)).toBe('db.local/shop');
+    expect(placeOf(lite)).toBe('shop.db');
+    expect(placeOf({ ...lite, path: '~/data/x.db' })).toBe('x.db');
   });
 });

@@ -28,7 +28,7 @@ import { TerminalPanel, type Dock, type Launch } from './components/TerminalPane
 import { AgentsDialog } from './components/AgentsDialog';
 import { mergeReading, nextEnd, type Reading } from './lib/reading';
 import { reviewGroups, reviewMarks, type ReviewGroup } from './lib/review';
-import { pickEnv } from './lib/datasource';
+import { linkable, pickEnv } from './lib/datasource';
 import { NewProjectDialog } from './components/NewProjectDialog';
 import { DatasourceDialog } from './components/DatasourceDialog';
 import { SyncDialog } from './components/SyncDialog';
@@ -566,6 +566,8 @@ export default function App() {
           agentPanel={hasPanel ? (panelOn ? 'shown' : 'hidden') : undefined} onAgentPanel={() => setPanelHidden(panelOn)} agentBusy={busy || agentReading.size > 0} toReview={review.length}
           agents={agents} onAgentList={readAgents} onAgentStart={startAgent} onShell={() => startAgents([{ title: 'Shell', launch: null }])} onAgents={() => setAgentsOpen(true)}
           envs={ds?.environments} env={env} datasources={dsLabels} onEnv={chooseEnv}
+          linkable={ds && view ? linkable(ds.datasources, view.dialect, env?.datasource).map((d) => ({ id: d.id, label: d.name || d.id })) : undefined}
+          onLink={(id) => env && void core.targetSet(env.name, id).then(setDs, (e) => setNotice(errorText(e)))}
           onDatasources={() => setDsDialog('config')} onSync={() => setDsDialog('choose')} onDiff={() => setDsDialog('diff')}
           git={git.menu} onExportDocs={exportDocs} exports={view ? exportItems : undefined} analysis={analysis}
         />

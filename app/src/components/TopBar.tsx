@@ -45,6 +45,9 @@ interface Props {
   env?: EnvView;
   datasources?: Record<string, string>;
   onEnv?: (name: string) => void;
+  /** The datasources the current environment can use, and how to give it one (null = none). */
+  linkable?: { id: string; label: string }[];
+  onLink?: (id: string | null) => void;
   onDatasources?: () => void;
   onSync?: () => void;
   onDiff?: () => void;
@@ -61,6 +64,7 @@ export function TopBar(p: Props) {
   const runnable = p.agents.filter(startable), analysis = p.analysis;
   const systemButtons = useSystemButtons();
   const status = p.toReview ? tr('{0} da rivedere', '{0} to review', p.toReview) : p.agentBusy ? tr('Al lavoro', 'Working') : undefined;
+  const dsName = p.env?.datasource ? p.datasources?.[p.env.datasource] ?? p.env.datasource : tr('Collega un datasource', 'Connect a datasource');
   return (
     <header className={`topbar${systemButtons ? ' system-buttons' : ''}`} data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region><Logo size={22} />{!p.projectName && <span className="brand-t">open-schema</span>}</div>
@@ -93,15 +97,20 @@ export function TopBar(p: Props) {
           {p.mode === 'docs' && p.onExportDocs && <button className="btn" onClick={p.onExportDocs} title={tr('Un solo file HTML da aprire offline', 'A single HTML file to open offline')}><FileDown size={14} />{tr('Esporta HTML', 'Export HTML')}</button>}
           {p.git}
           <Menu label={tr('Ambiente', 'Environment')} trigger={(open) => (
-            <button className="btn env-chip" aria-haspopup="menu" aria-label={tr('Ambiente', 'Environment')} onClick={open}>
+            <button className={`btn env-chip${p.env && !p.env.datasource ? ' todo' : ''}`} aria-haspopup="menu" aria-label={tr('Ambiente', 'Environment')} title={dsName} onClick={open}>
               {p.env && <span className="dot" style={{ background: envDot(p.env) }} aria-hidden />}
               <span className="env-name">{p.env ? p.env.name : tr('Ambiente', 'Environment')}</span>
-              <span className="muted env-ds">{p.env?.datasource ? p.datasources?.[p.env.datasource] ?? p.env.datasource : tr('Collega un datasource', 'Connect a datasource')}</span>
+              <span className="muted env-ds">{dsName}</span>
               <ChevronDown size={13} className="faint" />
             </button>
           )} items={[
-            ...(p.envs ?? []).map((e) => ({ label: <><span className="dot" style={{ background: envDot(e), display: 'inline-block', marginRight: 6 }} aria-hidden />{e.name}</>, checked: e.name === p.env?.name, onClick: () => p.onEnv?.(e.name) })),
+            ...(p.envs ?? []).map((e) => ({ label: <><span className="dot" style={{ background: envDot(e), display: 'inline-block', marginRight: 6 }} aria-hidden />{e.name}<span className="faint menu-ds">{e.datasource ? p.datasources?.[e.datasource] ?? e.datasource : tr('nessun datasource', 'no datasource')}</span></>, checked: e.name === p.env?.name, onClick: () => p.onEnv?.(e.name) })),
             ...(p.envs?.length ? ['sep' as const] : []),
+            ...(p.env && p.linkable?.length ? [
+              { heading: tr('Datasource per {0}', 'Datasource for {0}', p.env.name) },
+              ...p.linkable.map((d) => ({ label: d.label, checked: d.id === p.env!.datasource, onClick: () => p.onLink?.(d.id) })),
+              'sep' as const,
+            ] : []),
             { label: 'Datasource…', onClick: () => p.onDatasources?.() },
           ]} />
           <span className="split">

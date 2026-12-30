@@ -77,7 +77,9 @@ test('configures a datasource, tests the connection and links an environment', a
   await d.getByRole('button', { name: 'Salva', exact: true }).click();
   await expect(d.getByRole('alert')).toContainText('host mancante');
   await d.getByLabel('Host', { exact: true }).fill('localhost');
+  await d.getByRole('button', { name: /^SSL e tunnel SSH/ }).click(); // closed until something in it is set
   await choose(page, d.getByRole('combobox', { name: 'SSL', exact: true }), 'verify-full');
+  await d.getByRole('button', { name: /^Ruoli e filtri/ }).click();
   await d.getByLabel('Mappa dei ruoli (logico = reale)').fill('app = shop_app');
   await d.getByLabel('Escludi (un glob per riga)').fill('shop.tmp_*\nshop.old_*');
   await d.getByLabel('Password', { exact: true }).fill('segreta');
@@ -113,6 +115,7 @@ test('a failed test shows the server error and bad input stays in the form', asy
   await d.getByRole('button', { name: 'Salva', exact: true }).click();
   await expect(d.getByRole('alert')).toContainText('porta');
   await d.getByLabel('Porta', { exact: true }).fill('5432');
+  await d.getByRole('button', { name: /^Ruoli e filtri/ }).click();
   await d.getByLabel('Mappa dei ruoli (logico = reale)').fill('sbagliato');
   await d.getByRole('button', { name: 'Test connessione' }).click();
   await expect(d.getByRole('status', { name: 'Esito del test' })).toContainText('Ruolo non valido');
@@ -133,6 +136,32 @@ test('the environment is remembered and without a datasource the buttons are dis
   await page.reload();
   await page.getByRole('button', { name: /Apri Progetto/ }).click();
   await expect(page.getByRole('button', { name: 'Ambiente', exact: true })).toContainText('staging');
+});
+
+test('the environment menu shows the datasource of each environment and connects one', async ({ page }) => {
+  await boot(page);
+  const chip = page.getByRole('button', { name: 'Ambiente', exact: true });
+  await chip.click();
+  await expect(page.getByRole('menuitemradio', { name: /^prod/ })).toContainText('Shop shop-ro');
+  await page.getByRole('menuitemradio', { name: /^staging/ }).click();
+  await chip.click();
+  await expect(page.getByRole('menuitemradio', { name: /^staging/ })).toContainText('nessun datasource');
+  await expect(page.getByText('Datasource per staging')).toBeVisible();
+  await page.getByRole('menuitemradio', { name: 'Shop shop-dev', exact: true }).click();
+  expect(await last(page, 'target_set')).toEqual({ env: 'staging', id: 'shop-dev' });
+});
+
+test('SSL, roles and filters are open only when they hold something', async ({ page }) => {
+  await boot(page, { ds: { ...DS, datasources: [shop('shop-dev'), shop('shop-ro', { ssl: 'require', exclude: ['shop.tmp_*'] })] } });
+  await viaMore(page, 'Datasource…');
+  const d = dialog(page, 'Datasource');
+  const ssl = d.getByRole('button', { name: /^SSL e tunnel SSH/ }), filters = d.getByRole('button', { name: /^Ruoli e filtri/ });
+  await expect(ssl).toHaveAttribute('aria-expanded', 'false');
+  await expect(ssl).toContainText('SSL prefer');
+  await expect(filters).toHaveAttribute('aria-expanded', 'false');
+  await d.getByRole('listitem').filter({ hasText: 'Shop shop-ro' }).click();
+  await expect(ssl).toHaveAttribute('aria-expanded', 'true');
+  await expect(d.getByLabel('Escludi (un glob per riga)')).toHaveValue('shop.tmp_*');
 });
 
 test('Sync: groups, a conflict, a guessed rename and "Ignora sempre"', async ({ page }) => {
@@ -486,6 +515,9 @@ test.describe('a database in a file, without schemas, roles and Apply options', 
     await viaMore(page, 'Datasource…');
     const d = dialog(page, 'Datasource');
     await expect(d).toContainText('Le connessioni a PostgreSQL, SQLite.');
+    await expect(d.getByRole('button', { name: /^SSL e tunnel SSH/ })).toHaveCount(0);
+    await d.getByRole('button', { name: /^Filtri/ }).click();
+    await expect(d.getByLabel('Escludi (un glob per riga)')).toBeVisible();
     for (const l of ['Host', 'Porta', 'Database', 'Utente', 'Password', 'Mappa dei ruoli (logico = reale)', 'Ignora i proprietari']) await expect(d.getByLabel(l, { exact: true })).toHaveCount(0);
     await expect(d.getByRole('combobox', { name: 'SSL', exact: true })).toHaveCount(0);
     await expect(d.getByLabel('Sola lettura')).toBeVisible();
@@ -496,6 +528,7 @@ test.describe('a database in a file, without schemas, roles and Apply options', 
     await expect(kind).toContainText('SQLite');
     await choose(page, kind, 'PostgreSQL');
     await expect(d.getByLabel('Host', { exact: true })).toBeVisible();
+    await d.getByRole('button', { name: /^Ruoli e filtri/ }).click();
     await expect(d.getByLabel('Mappa dei ruoli (logico = reale)')).toBeVisible();
   });
 

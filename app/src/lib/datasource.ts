@@ -302,3 +302,10 @@ export function datasourceOf(f: Form, base?: Datasource, server = true): Datasou
 /** The environment to show: the remembered one if it still exists, else the first with a datasource, else the first. */
 export const pickEnv = (envs: EnvView[], saved?: string): EnvView | undefined => envs.find((e) => e.name === saved) ?? envs.find((e) => e.datasource) ?? envs[0];
 export const envDot = (e: EnvView) => e.color ?? (e.protected ? 'var(--red)' : 'var(--faint)');
+
+/** The datasources an environment can use: those of the Project's kind of database, and the one it already has. */
+export const linkable = (all: Datasource[], project: Dialect, current?: string | null): Datasource[] =>
+  all.filter((d) => (d.dialect ?? project) === project || d.id === current);
+
+/** Where a datasource points to, in a few words: `localhost/shop_dev`, or the name of the file. */
+export const placeOf = (d: Datasource): string => d.path ? d.path.split(/[\\/]/).pop()! : [d.host, d.database].filter(Boolean).join('/');
