@@ -2,7 +2,7 @@
 
 use open_schema_core::dialect::Dialect;
 use open_schema_core::model::*;
-use open_schema_core::ops::ModelOp;
+use open_schema_core::ops::{Edit, ColumnUpdate, ModelOp, State};
 use open_schema_core::project::Project;
 use open_schema_core::project::layout::render_schema;
 use open_schema_core::session::{Op, Session};
@@ -157,6 +157,77 @@ fn an_edited_project_is_still_one_for_sqlite() {
     assert_eq!((&p.schema.tables, &p.schema.opaque.len()), (&s.state().tables, &s.state().opaque.len()));
     let tables: Vec<String> = p.schema.tables.values().map(|t| lang().write_table(t)).collect();
     made_by(&tables.join("\n")).unwrap();
+}
+
+/// Every edit here reads back well: SQLite is the one that would refuse the table.
+#[cfg(debug_assertions)]
+#[test]
+fn edits_that_sqlite_refuses_are_refused() {
+    let set = |kind: &str, value: &str| ColumnUpdate { data_type: (kind == "type").then(|| value.into()), default: (kind == "default").then(|| Edit::Set(value.into())), ..Default::default() };
+    let alter = |t: &str, c: &str, kind: &str, value: &str| ModelOp::AlterColumn { table: q(t), column: c.into(), update: set(kind, value) };
+    let add = |t: &str, c: &str| ModelOp::AddColumn { table: q(t), column: table(&format!("CREATE TABLE x ({c});")).columns.remove(0), position: None };
+    let sql = |t: &str, sql: &str| ModelOp::SetTableSql { table: q(t), sql: sql.into() };
+    let index = |name: &str| ModelOp::AddIndex { table: q("t"), name: name.into(), columns: vec!["a".into()], unique: false };
+    let start = "CREATE TABLE t (a INTEGER, b TEXT, c AS (a) VIRTUAL, PRIMARY KEY (a AUTOINCREMENT));
+        CREATE TABLE s (a INT, PRIMARY KEY (a)) STRICT, WITHOUT ROWID;\nCREATE INDEX i ON t (b);\nCREATE VIEW v AS SELECT 1;";
+    let refused = [
+        ("table t exists", ModelOp::CreateTable { table: table("CREATE TABLE T (a);") }, "The name t is already used"),
+        ("table named as a view", ModelOp::CreateTable { table: table("CREATE TABLE V (a);") }, "The name v is already used"),
+        ("rename", ModelOp::RenameTable { table: q("s"), new_name: q("I") }, "The name i is already used"),
+        ("index", index("I"), "The name i is already used"),
+        ("view", ModelOp::AddObjects { sql: "CREATE VIEW T AS SELECT 1;".into() }, "The name t is already used"),
+        ("reserved", index("SQLite_x"), "sqlite_x: names that start with sqlite_"),
+        ("column", add("t", "A TEXT"), "The column t.A already exists"),
+        ("column renamed", ModelOp::RenameColumn { table: q("t"), column: "b".into(), new_name: "A".into() }, "The column t.A already exists"),
+        ("strict", alter("s", "a", "type", "VARCHAR(9)"), "s.a: in a STRICT table"),
+        ("strict without type", add("s", "b"), "s.b: in a STRICT table"),
+        ("counter", alter("t", "a", "type", "INT"), "t: AUTOINCREMENT needs"),
+        ("default", alter("t", "b", "default", "abc + 1"), "t.b: the default value cannot"),
+        ("default in double quotes", alter("t", "b", "default", "\"abc\" || 'x'"), "t.b: the default value cannot"),
+        ("default select", alter("t", "b", "default", "(SELECT 1)"), "t.b: the default value cannot"),
+        ("no key", ModelOp::DropConstraint { table: q("s"), name: "s_pkey".into() }, "s: a WITHOUT ROWID table needs"),
+        ("generated key", sql("t", "CREATE TABLE t (a, c AS (a), PRIMARY KEY (c));"), "t: a generated column cannot"),
+        ("only generated", sql("t", "CREATE TABLE t (c AS (1));"), "t: at least one column"),
+        ("counter without rowid", sql("t", "CREATE TABLE t (a INTEGER, PRIMARY KEY (a AUTOINCREMENT)) WITHOUT ROWID;"), "t: AUTOINCREMENT needs"),
+    ];
+    let session = |sql: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        Project::create_for(Dialect::Sqlite, dir.path(), "x").unwrap();
+        fs::write(dir.path().join("schema/all.sql"), sql).unwrap();
+        (Session::new(Project::open(dir.path()).unwrap()), dir)
+    };
+    for (what, op, message) in refused {
+        let (mut s, _dir) = session(start);
+        let mut wrong = s.state();
+        let e = s.apply(vec![Op::Model(op.clone())], None).map(|_| ()).expect_err(what);
+        assert!(e.starts_with(message), "{what}: {e}");
+        // SQLite agrees, and nothing changed.
+        open_schema_core::ops::apply_model_op(&mut wrong, op).unwrap();
+        let schema = Schema { dialect: Dialect::Sqlite, tables: wrong.tables, opaque: wrong.opaque, ..Default::default() };
+        made_by(&written(&schema)).expect_err(what);
+        assert!(!s.state().tables.contains_key(&q("T")) && s.state().tables[&q("t")].columns.len() == 3);
+    }
+    let allowed = [
+        ("another case", ModelOp::RenameTable { table: q("t"), new_name: q("T") }),
+        ("trigger named as a table", ModelOp::AddObjects { sql: "CREATE TRIGGER t AFTER INSERT ON t BEGIN SELECT 1; END;".into() }),
+        ("text", alter("t", "b", "default", "'abc'")),
+        ("name alone", alter("t", "b", "default", "abc")),
+        ("function", alter("t", "b", "default", "abs(-1)")),
+        ("word", alter("t", "b", "default", "current_date")),
+        ("true", alter("t", "b", "default", "true")),
+        ("any", add("s", "b any")),
+        ("counter", alter("t", "a", "type", "integer")),
+    ];
+    for (what, op) in allowed {
+        let (mut s, _dir) = session(start);
+        s.apply(vec![Op::Model(op)], None).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let State { tables, opaque, .. } = s.state();
+        made_by(&written(&Schema { dialect: Dialect::Sqlite, tables, opaque, ..Default::default() })).unwrap_or_else(|e| panic!("{what}: {e}"));
+    }
+    // What was wrong in the files does not stop the other edits.
+    let (mut s, _dir) = session("CREATE TABLE t (a, A);");
+    s.apply(vec![Op::Model(add("t", "b"))], None).unwrap();
+    s.apply(vec![Op::Model(add("t", "B"))], None).unwrap_err();
 }
 
 /// The edits an end-to-end test of the app sends (`app/e2e/sqlite.spec.ts`), on real files.

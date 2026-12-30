@@ -296,6 +296,17 @@ impl Session {
         if delta.is_empty() && acc_delta.is_empty() {
             return Ok(Patch::default());
         }
+        if !delta.tables.is_empty() || delta.opaque.is_some() {
+            // What the files already had wrong does not stop the edits of the rest.
+            let lang = next.dialect.language()?;
+            let now = lang.refused(&next.tables, &next.opaque);
+            if !now.is_empty() {
+                let was = lang.refused(&before.tables, &before.opaque);
+                if let Some(message) = now.difference(&was).next() {
+                    return Err(message.clone());
+                }
+            }
+        }
         // Every changed table must read back as itself: catches unvalidated fields (index
         // definitions, collations, names, NUL, malformed annotations) before they reach a file.
         for t in delta.tables.values().filter_map(|(_, after)| after.as_ref()) {
