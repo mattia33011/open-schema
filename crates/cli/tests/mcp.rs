@@ -15,6 +15,8 @@ struct Agent {
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
     id: u64,
+    /// What the server says of itself at the start.
+    instructions: String,
 }
 
 impl Agent {
@@ -30,9 +32,10 @@ impl Agent {
             .unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut a = Agent { child, stdin: Some(stdin), stdout, id: 0 };
+        let mut a = Agent { child, stdin: Some(stdin), stdout, id: 0, instructions: String::new() };
         let init = a.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": name, "version": "1" } }));
         assert_eq!(init["result"]["serverInfo"]["name"], "open-schema");
+        a.instructions = init["result"]["instructions"].as_str().unwrap().to_string();
         a.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         a
     }
@@ -126,6 +129,32 @@ fn lists_tools_with_schemas_and_the_guide_prompt() {
     assert!(some["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("only these tables: public.a, public.b"));
     let blank = a.request("prompts/get", json!({ "name": "analyze", "arguments": { "tables": " , " } }));
     assert!(blank["result"]["messages"][0]["content"]["text"].as_str().unwrap().contains("the whole Project"));
+}
+
+#[test]
+fn the_guide_names_the_database_of_the_project() {
+    use open_schema_core::dialect::Dialect;
+    for (dialect, name, other) in [(Dialect::Postgres, "PostgreSQL syntax", "SQLite"), (Dialect::Sqlite, "SQLite syntax", "PostgreSQL")] {
+        let dir = tempfile::tempdir().unwrap();
+        open_schema_core::project::Project::create_for(dialect, dir.path(), "p").unwrap();
+        let mut a = Agent::start(dir.path(), "test");
+        let p = a.request("prompts/get", json!({ "name": "open-schema-guide" }));
+        let guide = p["result"]["messages"][0]["content"]["text"].as_str().unwrap();
+        assert_eq!(guide, a.instructions);
+        let tools = a.request("tools/list", json!({}));
+        let edit = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "edit").unwrap();
+        assert!(edit["description"].as_str().unwrap().contains("DDL of the Project's database") && !edit.to_string().contains("PostgreSQL DDL"));
+        assert!(guide.matches(name).count() == 2 && !guide.contains(other), "{guide}");
+
+        // The section of `AGENTS.md` and `agent-setup` have the same text.
+        let plan = open_schema_cli::setup::plan_link(dir.path(), &["claude"]).unwrap();
+        open_schema_cli::setup::apply(dir.path(), &plan).unwrap();
+        assert!(fs::read_to_string(dir.path().join("AGENTS.md")).unwrap().contains(guide));
+        let mut out = vec![];
+        open_schema_cli::run(&["agent-setup".into()], dir.path(), &mut out, &mut vec![]);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains(guide) && out.contains(&format!("Schema SQL ({})", dialect.label())), "{out}");
+    }
 }
 
 #[test]

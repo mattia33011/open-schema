@@ -5,7 +5,7 @@
 //! canonical form and marked `mcp:<client>` for the user's review. Never available here: applying
 //! to a database, Accept / Reject, credentials, Git.
 
-use crate::guide::GUIDE;
+use crate::guide::{dialect_at, guide};
 use open_schema_core::dialect::Dialect;
 use open_schema_core::import::plan::plan;
 use open_schema_core::lint::{usages, Usage};
@@ -157,7 +157,7 @@ pub struct DialectParams {
     pub dialect: Dialect,
 }
 
-/// Adds new objects written as PostgreSQL DDL: `CREATE TABLE` (with its constraints, indexes,
+/// Adds new objects written as DDL of the Project's database: `CREATE TABLE` (with its constraints, indexes,
 /// foreign keys and `COMMENT ON`), views, functions, triggers, types. Names already in the Project
 /// are refused: change existing tables with the other operations or `SetTableSql`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -581,7 +581,7 @@ impl Server {
         Ok(Json(StatsResult { database: c.database, stats: serde_json::to_value(st).map_err(|e| e.to_string())? }))
     }
 
-    #[tool(description = "Change the model with one all-or-nothing batch of operations, the same as the app's: CreateTable, RenameTable, DropTable, AddColumn, AlterColumn, RenameColumn, DropColumn, MoveColumn, AddConstraint, DropConstraint, AddForeignKey, DropForeignKey, AddIndex, DropIndex, SetComment, SetAnnotations, SetTableSql (replace a table with new SQL text), AddObjects (views, functions…), plus `{\"op\":\"Sql\",\"sql\":\"CREATE TABLE …\"}` to add new objects written as PostgreSQL DDL (the easiest way to create tables). Renames keep `@prior` and update foreign keys, indexes and diagrams. Every change is marked for the user's review. Lint problems do not block the edit and are returned.", annotations(destructive_hint = true, idempotent_hint = false))]
+    #[tool(description = "Change the model with one all-or-nothing batch of operations, the same as the app's: CreateTable, RenameTable, DropTable, AddColumn, AlterColumn, RenameColumn, DropColumn, MoveColumn, AddConstraint, DropConstraint, AddForeignKey, DropForeignKey, AddIndex, DropIndex, SetComment, SetAnnotations, SetTableSql (replace a table with new SQL text), AddObjects (views, functions…), plus `{\"op\":\"Sql\",\"sql\":\"CREATE TABLE …\"}` to add new objects written as DDL of the Project's database (the easiest way to create tables). Renames keep `@prior` and update foreign keys, indexes and diagrams. Every change is marked for the user's review. Lint problems do not block the edit and are returned.", annotations(destructive_hint = true, idempotent_hint = false))]
     pub async fn edit(&self, Parameters(p): Parameters<EditParams>, ctx: RequestContext<RoleServer>) -> Result<Json<EditResult>, String> {
         let schema = Project::open(&self.root)?.schema;
         let ops = edit_ops(&schema, p.ops)?;
@@ -598,7 +598,7 @@ impl Server {
 impl Server {
     #[prompt(name = "open-schema-guide", description = "How to work on an open-schema Project.")]
     pub async fn guide(&self) -> Vec<PromptMessage> {
-        vec![PromptMessage::new_text(Role::User, GUIDE.to_string())]
+        vec![PromptMessage::new_text(Role::User, guide(dialect_at(&self.root)))]
     }
 
     #[prompt(name = "analyze", description = "Analyze the model to improve database performance (indexes, keys, types): report first, change only after the user agrees.")]
@@ -614,7 +614,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_prompts().build())
             .with_server_info(Implementation::new("open-schema", crate::VERSION))
-            .with_instructions(GUIDE)
+            .with_instructions(guide(dialect_at(&self.root)))
     }
 }
 
