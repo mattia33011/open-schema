@@ -1,6 +1,8 @@
 //! What a coding agent must know about a Project: the `AGENTS.md` section and the MCP prompt
 //! `open-schema-guide` share this text (SPEC §7.3).
 
+use open_schema_core::lang;
+
 pub const GUIDE: &str = "\
 ## open-schema
 
@@ -25,9 +27,12 @@ through open-schema: the user does that in the app.
 
 /// First message of an "Analizza" session and the MCP prompt `analyze` (SPEC §7.2): the agent
 /// collects what it needs with the read tools and changes nothing before the user agrees.
-/// `tables` limits the analysis (a diagram, one table); empty = the whole Project.
+/// `tables` limits the analysis (a diagram, one table); empty = the whole Project. The report is in the
+/// language chosen in the app.
 pub fn analyze_prompt(tables: &[String]) -> String {
     let scope = if tables.is_empty() { "the whole Project".to_string() } else { format!("only these tables: {}", tables.join(", ")) };
+    // As in `Lang::ALL`.
+    let language = ["English", "Italian", "Spanish", "French", "German", "Dutch"][lang::current() as usize];
     format!(
         "Analyze the open-schema Project model to improve database performance, {scope}. \
 Read it with the open-schema MCP tools (overview, describe, search, usages, validate); if the \
@@ -37,6 +42,6 @@ unsuitable types (e.g. text keys, numeric without precision), tables without a p
 very large tables that could be partitioned. Report your findings first, ordered by estimated \
 impact, each with the reason and the exact change. Do not change anything until the user agrees; \
 then apply the agreed changes with `edit` (they are marked for the user's review). Never apply \
-changes to a database. Write the report in Italian."
+changes to a database. Write the report in {language}."
     )
 }
