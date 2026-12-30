@@ -177,6 +177,11 @@ fn prepare(s: &Schema, grants: bool, role: &dyn Fn(&str) -> String, keep: &dyn F
         out.opaque.extend(grants::normalize_all(lang, &gr, role));
     }
     if let Ok(lang) = s.dialect.compare_language() {
+        for o in out.opaque.iter_mut().filter(|o| lang.table_part(o).is_some()) {
+            if let Some(sql) = lang.table_part_roles(&o.sql, role) {
+                o.sql = sql;
+            }
+        }
         lang.settle(&mut out);
     }
     out
@@ -321,7 +326,7 @@ fn objects(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, owners: &O
     let mut groups: BTreeMap<ItemKey, Vec<&Opaque>> = BTreeMap::new();
     for o in &s.opaque {
         let Some(n) = &o.name else { continue };
-        let part = if o.kind == "grant" { Part::Grants } else { Part::Object { object: group_kind(&o.kind).to_string() } };
+        let part = if o.kind == "grant" { Part::Grants } else if let Some(p) = lang.table_part(o) { p } else { Part::Object { object: group_kind(&o.kind).to_string() } };
         groups.entry(ItemKey::new(n.clone(), part)).or_default().push(o);
     }
     groups
@@ -338,7 +343,7 @@ fn objects(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, owners: &O
             {
                 return (k, Text { norm, show });
             }
-            let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_object(&o.sql, domains)).collect();
+            let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_table_part(o, s, domains).unwrap_or_else(|| lang.comparable_object(&o.sql, domains))).collect();
             norm.sort();
             (k, Text { norm: norm.join(";\n"), show })
         })
@@ -356,6 +361,13 @@ pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
             if let Ok(sql) = lang.rename_table_in_trigger(&o.sql, from, to) {
                 o.sql = sql;
             }
+            if o.name.as_ref() == Some(from) {
+                o.name = Some(to.clone());
+            }
+        }
+        let renamed = [(from.clone(), to.clone())].into();
+        for o in s.opaque.iter_mut().filter(|o| lang.table_part(o).is_some()) {
+            o.sql = lang.rename_tables(&o.sql, &renamed);
             if o.name.as_ref() == Some(from) {
                 o.name = Some(to.clone());
             }
@@ -408,6 +420,11 @@ pub(crate) fn rename_column_in(s: &mut Schema, q: &QName, from: &str, to: &str) 
         rename(&mut i.columns);
         if let Ok(d) = lang.rename_column_in_index(&i.definition, from, to) {
             i.definition = d;
+        }
+    }
+    for o in s.opaque.iter_mut().filter(|o| o.name.as_ref() == Some(q) && lang.table_part(o).is_some()) {
+        if let Some(sql) = lang.rename_column_in_table_part(&o.sql, from, to) {
+            o.sql = sql;
         }
     }
     t.foreign_keys.iter_mut().for_each(|f| rename(&mut f.columns));
@@ -571,8 +588,32 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     });
     cmp.unnamed = [&s.p, &s.d].iter().map(|x| x.opaque.iter().filter(|o| o.name.is_none()).count() as u32).sum();
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
+    let mut one_sided: Vec<(QName, usize, String)> = vec![];
     let in_use: BTreeSet<&str> = s.p.tables.keys().chain(s.p.opaque.iter().filter_map(|o| o.name.as_ref())).map(|q| q.schema.as_str()).collect();
+    let there = |s: &Schema, q: &QName| s.tables.contains_key(q) || s.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q));
+    // They come and go with a table that only one side has: they are shown there.
+    for (q, sides) in names.iter().map(|q| (q, [there(&s.p, q), there(&s.d, q)])).chain(okeys.iter().filter(|k| matches!(&k.part, Part::Object { object } if object == "table")).map(|k| (&k.name, [there(&s.p, &k.name), there(&s.d, &k.name)]))) {
+        if sides[0] == sides[1] {
+            continue;
+        }
+        let i = usize::from(sides[1]);
+        let more: Vec<String> = objs[i].iter().filter(|(k, _)| k.name == *q && matches!(k.part, Part::TablePart { .. })).map(|(_, t)| t.show.clone()).collect();
+        one_sided.extend(more.into_iter().map(|show| (q.clone(), i, show)));
+    }
     for k in okeys {
+        if matches!(k.part, Part::TablePart { .. }) {
+            if !(there(&s.p, &k.name) && there(&s.d, &k.name)) {
+                continue;
+            }
+            // A baseline written before they were compared may have it on one side only: it says nothing of it.
+            let mut four = [0, 1, 2, 3].map(|i| objs[i].get(k).cloned());
+            if four[2].is_some() != four[3].is_some() {
+                four[2] = None;
+                four[3] = None;
+            }
+            items.insert(k.clone(), four);
+            continue;
+        }
         // GRANTs are compared only for objects whose GRANTs the Project manages.
         if k.part == Part::Grants && !objs[0].contains_key(k) {
             continue;
@@ -582,6 +623,14 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             continue;
         }
         items.insert(k.clone(), [0, 1, 2, 3].map(|i| objs[i].get(k).cloned()));
+    }
+
+    for (q, side, show) in one_sided {
+        for part in [Part::Table, Part::Object { object: "table".into() }] {
+            if let Some(t) = items.get_mut(&ItemKey::new(q.clone(), part)).and_then(|i| i[side].as_mut()) {
+                t.show = format!("{}\n\n{show}", t.show.trim_end());
+            }
+        }
     }
 
     let renamed: BTreeMap<ItemKey, (Rename, Option<String>, Option<String>)> = renames.into_iter().map(|(k, r, p, d)| (k, (r, p, d))).collect();
@@ -613,7 +662,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             (!eq(&p, &d) || rename.is_some()).then_some(Side::TwoWay)
         };
         let Some(mut side) = side else { continue };
-        let rewritten = matches!((&k.part, &d), (Part::Object { object }, Some(d)) if lang.rewrites(object, &d.show));
+        let rewritten = matches!((&k.part, &d), (Part::Object { object } | Part::TablePart { object, .. }, Some(d)) if lang.rewrites(object, &d.show));
         let maybe_same = rewritten && rename.is_none() && p.is_some() && d.is_some() && bp.is_none() && bd.is_none();
         if maybe_same {
             side = Side::TwoWay;

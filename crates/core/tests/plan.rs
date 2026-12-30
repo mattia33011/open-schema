@@ -2,6 +2,7 @@
 
 use open_schema_core::compare::{Baseline, CompareOptions, Comparison};
 use open_schema_core::datasource::{Datasource, Datasources};
+use open_schema_core::dialect::Dialect;
 use open_schema_core::model::*;
 use open_schema_core::plan::*;
 use open_schema_core::sql::plan::widening;
@@ -1164,28 +1165,39 @@ fn another_expression_creates_the_column_again_before_17() {
 }
 
 #[test]
-fn a_column_a_policy_uses_waits() {
+fn a_column_a_policy_uses_changes_between_its_drop_and_its_creation() {
     let d = ds("");
     let o = opts(&d);
-    let run = |project: &str, db: &str| {
+    // Only the changes of the columns are chosen, or all of them.
+    let run = |project: &str, db: &str, all: bool| {
         let (p, db) = (sch(project), sch(db));
         let cmp = compare(&p, &db, None, &o);
-        let made = plan(&p, &db, &cmp, &all_ids(&cmp), &PlanOptions::default(), &o, Some("18.1")).unwrap();
+        let ids: Vec<String> = all_ids(&cmp).into_iter().filter(|i| all || !i.starts_with("policy:")).collect();
+        let made = plan(&p, &db, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap();
         (made.steps.into_iter().map(|s| s.sql).filter(|s| !s.starts_with("SET ")).collect::<Vec<_>>(), made.excluded)
     };
     let policy = "CREATE POLICY own ON s.t USING (a > 1);\nCREATE POLICY again ON s.t USING (a > 2);";
-    let why = |id: &str| vec![(id.to_string(), "The policy own uses the column: drop it, apply the change and create it again by hand".to_string())];
+    let old = format!("CREATE TABLE s.t (a int, b int);\n{policy}");
+    let around = |steps: &[&str]| [&["DROP POLICY own ON s.t;", "DROP POLICY again ON s.t;"], steps, &["CREATE POLICY own ON s.t USING (a > 1);", "CREATE POLICY again ON s.t USING (a > 2);"]].concat().iter().map(|s| s.to_string()).collect::<Vec<_>>();
 
-    // Its type, and the column itself: said once, whatever the number of policies.
-    assert_eq!(run("CREATE TABLE s.t (a bigint, b bigint);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}")), (vec!["ALTER TABLE s.t ALTER COLUMN b TYPE bigint USING b::bigint;".to_string()], why("column:s.t.a")));
-    assert_eq!(run("CREATE TABLE s.t (b int);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}")), (vec![], why("column:s.t.a")));
-    // A rename is fine for PostgreSQL: only the type waits.
-    let renamed = "-- @prior t\nCREATE TABLE s.t2 (\n  -- @prior a\n  a2 bigint\n);";
-    let (steps, left) = run(renamed, &format!("CREATE TABLE s.t (a int);\n{policy}"));
-    assert_eq!(left, why("column:s.t2.a2"));
-    assert_eq!(steps, ["ALTER TABLE s.t RENAME TO t2;", "ALTER TABLE s.t2 RENAME COLUMN a TO a2;"]);
-    // A policy that does not use what changes holds nothing.
-    let (steps, left) = run("CREATE TABLE s.t (a int DEFAULT 1, b bigint);", &format!("CREATE TABLE s.t (a int, b int);\n{policy}"));
+    // Its type. The policies come back, whether the Project has them or their removal is not chosen.
+    let both = ["ALTER TABLE s.t ALTER COLUMN a TYPE bigint USING a::bigint;", "ALTER TABLE s.t ALTER COLUMN b TYPE bigint USING b::bigint;"];
+    for project in [format!("CREATE TABLE s.t (a bigint, b bigint);\n{policy}"), "CREATE TABLE s.t (a bigint, b bigint);".into()] {
+        assert_eq!(run(&project, &old, false), (around(&both), vec![]));
+    }
+    // The column itself: said once, whatever the number of policies. With them it goes.
+    let why = vec![("column:s.t.a".to_string(), "The policy own uses the column: also choose the change of the policy".to_string())];
+    assert_eq!(run("CREATE TABLE s.t (b int);", &old, false), (vec![], why));
+    let (steps, left) = run("CREATE TABLE s.t (b int);", &old, true);
+    assert_eq!((steps, left), (["DROP POLICY own ON s.t;", "DROP POLICY again ON s.t;", "ALTER TABLE s.t DROP COLUMN a;"].map(String::from).to_vec(), vec![]));
+    // A rename is fine for PostgreSQL: the policies follow it, and only the type needs them away.
+    let renamed = format!("-- @prior t\nCREATE TABLE s.t2 (\n  -- @prior a\n  a2 bigint\n);\n{}", policy.replace("s.t ", "s.t2 ").replace("(a ", "(a2 "));
+    let (steps, left) = run(&renamed, &format!("CREATE TABLE s.t (a int);\n{policy}"), true);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(steps[..4], ["ALTER TABLE s.t RENAME TO t2;", "ALTER TABLE s.t2 RENAME COLUMN a TO a2;", "DROP POLICY own ON s.t2;", "DROP POLICY again ON s.t2;"]);
+    assert_eq!(steps[5..], ["CREATE POLICY own ON s.t2 TO public USING (a2 > 1);", "CREATE POLICY again ON s.t2 TO public USING (a2 > 2);"]);
+    // A policy that does not use what changes stays where it is.
+    let (steps, left) = run(&format!("CREATE TABLE s.t (a int DEFAULT 1, b bigint);\n{policy}"), &old, true);
     assert!(left.is_empty() && steps.len() == 2, "{steps:?} {left:?}");
 }
 
@@ -1593,8 +1605,10 @@ fn the_statements_without_a_name_come_with_their_table() {
         assert_eq!(made.steps.iter().filter(|s| s.sql.contains("FUNCTION") || s.sql.contains("ATTACH") || s.sql.contains(" u ") || s.sql.contains("INDEX i")).count(), 0);
         // The table is there: nothing of it is run again.
         let changed = sch(&project.replace("b int,", "b int, c int,"));
-        assert!(mig(create, &project).is_empty());
-        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("POLICY")));
+        // A policy and the row level security are compared one by one: they come also where the table is.
+        let whole = Dialect::Postgres.script_language().unwrap().migrate(&sch(create), &sch(&project), &Renames::default(), &PlanOptions::default(), Some("18.1"), &plain);
+        assert_eq!(steps_sql(&whole.steps), ["ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;", "CREATE POLICY p ON s.t USING (a > 0);"]);
+        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("RULE")));
     }
 }
 

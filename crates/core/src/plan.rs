@@ -246,7 +246,8 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         // partial table.
         // A trigger is one too, when its table is modelled.
         let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. }) || matches!(&c.key.part, Part::Object { object } if object == "trigger" && p.tables.contains_key(&c.key.name));
-        if table_part && !target.tables.contains_key(&c.key.name) {
+        let as_text = matches!(c.key.part, Part::TablePart { .. }) && target.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(&c.key.name));
+        if table_part && !as_text && !target.tables.contains_key(&c.key.name) {
             excluded.push((c.id.clone(), crate::tr!("Scegli anche la creazione o il rename di {}", "Also choose the creation or the rename of {}", c.key.name)));
             continue;
         }
@@ -256,6 +257,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
     let new: BTreeSet<&QName> = ok.iter().filter(|c| c.db.is_none() && matches!(&c.key.part, Part::Table | Part::Object { .. })).map(|c| &c.key.name).collect();
     if !new.is_empty() {
         target.opaque.extend(p.opaque.iter().filter(|o| o.name.is_none() && lang.about_tables(&o.sql).iter().any(|q| new.contains(q))).cloned());
+        target.opaque.extend(p.opaque.iter().filter(|o| lang.table_part(o).is_some() && o.name.as_ref().is_some_and(|q| new.contains(q))).cloned());
     }
     // What stays as it is in the database, under the name the Project gives it.
     for (q, column, why) in lang.held_columns(&d, &target, &renames, version) {

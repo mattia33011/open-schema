@@ -2,8 +2,8 @@
 
 use super::language::{CompareLanguage, Domains, Language, MigrationLanguage, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, text_table, write};
-use crate::compare::ItemKey;
+use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, table_parts, text_table, write};
+use crate::compare::{ItemKey, Part};
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames, Step};
 use std::collections::{BTreeMap, BTreeSet};
@@ -122,8 +122,24 @@ impl CompareLanguage for Postgres {
         rewrite::rename_in_trigger(definition, from, to)
     }
 
+    fn table_part(&self, o: &Opaque) -> Option<Part> {
+        table_parts::part_of(o)
+    }
+
+    fn comparable_table_part(&self, o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
+        table_parts::key(o, s, domains)
+    }
+
+    fn table_part_roles(&self, sql: &str, role: &dyn Fn(&str) -> String) -> Option<String> {
+        table_parts::with_roles(sql, role)
+    }
+
+    fn rename_column_in_table_part(&self, sql: &str, from: &str, to: &str) -> Option<String> {
+        table_parts::rename_column(sql, from, to)
+    }
+
     fn rewrites(&self, kind: &str, sql: &str) -> bool {
-        kind == "view" || (kind == "function" && plan::reads_body(sql))
+        kind == "view" || (kind == "function" && plan::reads_body(sql)) || (kind == table_parts::POLICY && table_parts::rewrites(sql))
     }
 
     fn comparable_statement(&self, sql: &str) -> String {
@@ -236,7 +252,7 @@ impl ScriptLanguage for Postgres {
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = comments::after(from, to, o, |from, to| plan::migrate(from, to, renames, o, version, roles));
+        let (steps, excluded) = comments::after(from, to, o, |from, to| table_parts::around(from, to, renames, roles, |from, to| plan::migrate(from, to, renames, o, version, roles)));
         // Not known: the statements are only those that every version has.
         let old = version.and_then(|v| v.split('.').next()?.parse::<u32>().ok()).is_none_or(|v| v < 16);
         let apart = |s: Step| match write::storage_apart(&s.sql).filter(|_| old) {

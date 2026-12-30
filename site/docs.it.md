@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @06fcab0372 -->
+<!-- Databases (PostgreSQL) @1d920381a7 -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -118,6 +118,10 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   diventa un `REVOKE`, confermato come ogni passo distruttivo. Senza, non sono mai una differenza, e una vista che
   Applica deve creare di nuovo riottiene i suoi. `open-schema migrate` non può conoscerli: il suo file dice quali
   viste li perdono.
+- **Le policy e la sicurezza delle righe** (dalla versione 0.2.0) sono confrontate una per una, come parti della loro
+  tabella, e scritte nel suo file. Eliminare una policy, o disattivare la sicurezza, si conferma come ogni passo
+  distruttivo. Una policy che usa ciò che cambia, come una colonna con un nuovo tipo, viene eliminata prima e ricreata
+  dopo, nella stessa transazione.
 
 <!-- SQLite @1f99b463ba -->
 ## SQLite

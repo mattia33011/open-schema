@@ -95,8 +95,10 @@ pub struct Relation {
     /// `pg_get_triggerdef`.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
-    /// `CREATE POLICY` statements. Compare does not show them; the plan needs to know the columns they use.
+    /// `CREATE POLICY` statements.
     pub policies: Vec<String>,
+    /// `ROW LEVEL SECURITY` is on, and also for the owner of the table.
+    pub row_security: (bool, bool),
     /// What the model does not have. A table with any of these is kept as text.
     pub options: TableOptions,
 }
@@ -437,6 +439,9 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         for t in &r.triggers {
             add(&label, format!("{t};"));
         }
+        for (_, word) in [(r.row_security.0, "ENABLE"), (r.row_security.1, "FORCE")].into_iter().filter(|(on, _)| *on) {
+            add(&label, format!("ALTER TABLE {q} {word} ROW LEVEL SECURITY;"));
+        }
         for p in &r.policies {
             add(&label, format!("{p};"));
         }
@@ -501,8 +506,6 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
     let commented = |label: &str, class: &str| format!("EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = '{class}'::regclass AND d.objoid = {label}.oid AND d.objsubid = 0)");
     let mut all = vec![
         of_relation("RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN'"),
-        of_relation("ROW LEVEL SECURITY", "(SELECT 1) x", "c.oid", "c.relrowsecurity"),
-        of_relation("POLICY", "pg_policy x", "x.polrelid", "true"),
         of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> 'O'"),
         of_relation("FOREIGN TABLE", "pg_foreign_table x", "x.ftrelid", "true"),
         of_schema("STATISTICS", "pg_statistic_ext", "stxnamespace", "true"),
@@ -664,6 +667,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             triggers: vec![],
             grants: vec![],
             policies: vec![],
+            row_security: (false, false),
             options: TableOptions { of_type: r.get(13), inherits: vec![], access_method: r.get(14), with: r.get(15), tablespace: r.get(16) },
         });
     }
@@ -747,8 +751,14 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     }
     let policies = "SELECT p.polrelid, format('CREATE POLICY %I ON %I.%I AS %s FOR %s', p.polname, n.nspname, c.relname, CASE WHEN p.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END, \
         CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE' WHEN 'd' THEN 'DELETE' ELSE 'ALL' END) \
+        || CASE WHEN 0 = ANY (p.polroles) THEN '' ELSE ' TO ' || (SELECT string_agg(quote_ident(r.rolname), ', ' ORDER BY r.rolname) FROM pg_roles r WHERE r.oid = ANY (p.polroles)) END \
         || coalesce(' USING (' || pg_get_expr(p.polqual, p.polrelid) || ')', '') || coalesce(' WITH CHECK (' || pg_get_expr(p.polwithcheck, p.polrelid) || ')', '') \
         FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid JOIN pg_namespace n ON n.oid = c.relnamespace ORDER BY p.polrelid, p.polname";
+    for r in rows(tx, "SELECT oid, relrowsecurity, relforcerowsecurity FROM pg_class WHERE relrowsecurity OR relforcerowsecurity").await? {
+        if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            cat.relations[i].row_security = (r.get(1), r.get(2));
+        }
+    }
     for r in rows(tx, policies).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             cat.relations[i].policies.push(r.get(1));
@@ -918,7 +928,7 @@ mod tests {
     }
 
     fn relation(name: QName) -> Relation {
-        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], from_parent: vec![], triggers: vec![], grants: vec![], policies: vec![], options: TableOptions::default() }
+        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], from_parent: vec![], triggers: vec![], grants: vec![], policies: vec![], row_security: (false, false), options: TableOptions::default() }
     }
 
     #[test]

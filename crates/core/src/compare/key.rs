@@ -18,6 +18,8 @@ pub enum Part {
     /// Table comment, owner and native options.
     Props,
     Grants,
+    /// What belongs to a table and is kept as text, one by one: a `policy`, or its `row-security`, which has no name.
+    TablePart { object: String, name: String },
     /// Statements kept as text, grouped by kind (`view`, `function`, `trigger`, `type`, …).
     Object { object: String },
 }
@@ -46,6 +48,8 @@ impl ItemKey {
             Part::Index { name } => format!("index:{q}:{name}"),
             Part::Props => format!("props:{q}"),
             Part::Grants => format!("grants:{q}"),
+            Part::TablePart { object, name } if name.is_empty() => format!("{object}:{q}"),
+            Part::TablePart { object, name } => format!("{object}:{q}:{name}"),
             // A table kept as text (partitioned, inherited…) must not share the id of the modeled table of the same name.
             Part::Object { object } if object == "table" => format!("table-text:{}", object_name(q)),
             Part::Object { object } => format!("{object}:{}", object_name(q)),
@@ -58,6 +62,7 @@ impl ItemKey {
         match &self.part {
             Part::Column { name } => format!("{q}.{name}"),
             Part::Constraint { name } | Part::ForeignKey { name } | Part::Index { name } => format!("{q}:{name}"),
+            Part::TablePart { object, name } => format!("{q}:{}", if name.is_empty() { object } else { name }),
             Part::Object { .. } => object_name(q),
             Part::Table | Part::Props | Part::Grants => q.to_string(),
         }

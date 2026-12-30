@@ -987,7 +987,7 @@ fn what_postgres_writes_in_its_own_words_compares_as_unchanged() {
 }
 
 #[test]
-fn a_column_a_policy_uses_is_left_out() {
+fn a_column_a_policy_uses_changes_and_one_it_needs_stays() {
     let Some(pg) = Pg::start(None) else { return };
     let policies = "ALTER TABLE public.x ENABLE ROW LEVEL SECURITY;
         CREATE POLICY own ON public.x FOR UPDATE USING (a > 1) WITH CHECK (public.x.b <> 'q');
@@ -1001,22 +1001,22 @@ fn a_column_a_policy_uses_is_left_out() {
     let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
     let (p, d) = (sch(&project), read(&pg, "policies"));
     let cmp = compare(&p, &d, None, &o);
-    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+    // Without the policies, which the Project does not have: they are not chosen.
+    let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).filter(|i| i.starts_with("column:")).collect();
     let plan = plan(&p, &d, &cmp, &ids, &PlanOptions::default(), &o, Some("18.1")).unwrap();
-    let mut left: Vec<&str> = plan.excluded.iter().map(|(id, _)| id.as_str()).collect();
-    left.sort();
-    assert_eq!(left, ["column:public.x.a", "column:public.x.b", "column:public.x.d"], "{:?}", plan.excluded);
-    assert!(plan.excluded.iter().any(|(id, why)| id == "column:public.x.d" && why.contains("The policy other uses the column")), "{:?}", plan.excluded);
+    let left: Vec<&str> = plan.excluded.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(left, ["column:public.x.b"], "{:?}", plan.excluded);
+    assert!(plan.excluded[0].1.contains("The policy own uses the column"), "{:?}", plan.excluded);
     // The rest applies, and the policies are still there.
     pg.psql("policies", &format!("BEGIN;\n{}\nCOMMIT;", plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n"))).unwrap();
     let after = read(&pg, "policies");
     let columns: Vec<String> = after.tables.values().find(|t| t.name.name == "x").unwrap().columns.iter().map(|c| format!("{} {}", c.name, c.data_type)).collect();
-    assert_eq!(columns, ["a integer", "b text", "c bigint", "d integer"]);
+    assert_eq!(columns, ["a bigint", "b text", "c bigint", "d bigint"]);
     assert_eq!(after.opaque.iter().filter(|s| s.sql.contains("CREATE POLICY")).count(), 2);
 
     // The files of a migration say so instead of failing on the database.
     let e = incremental(&sch(&format!("{project} {policies}")), &sch(&db), "202601010000", "change", "x", true).unwrap_err();
-    assert!(e.iter().any(|m| m.contains("column:public.x.a") && m.contains("policy own")), "{e:?}");
+    assert!(e.iter().any(|m| m.contains("column:public.x.b") && m.contains("policy own")), "{e:?}");
 }
 
 /// Comments of views, functions and types are read, compared and applied without making their object again.
