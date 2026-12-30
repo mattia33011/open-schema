@@ -8,7 +8,7 @@ import { Eye, Group, KeyRound, LayoutTemplate, Link2, Maximize, Minus, Plus, Spa
 import { toJpeg, toPng, toSvg } from 'html-to-image';
 import { fromBase64, jpegPdf, toBase64 } from '../lib/pdf';
 import type { Diagram, ForeignKey, Op, Show, Table } from '../api/bindings';
-import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, parseKey, pkColumns, qkey, refColumns, schemaColor, tkey, visibleColumns, type Pos } from '../lib/model';
+import { areaBox, fkColumns, flagsOf, MAIN_DIAGRAM, nodeSize, parseKey, pkColumns, qkey, refColumns, relatedTables, schemaColor, tkey, visibleColumns, type Pos } from '../lib/model';
 import { ContextMenu, Menu, type MenuItem } from './ui';
 import { cardinality, cardinalityLock, optional, type Cardinality, type LinkKind } from '../lib/links';
 import { looksLikeDdl } from '../lib/importing';
@@ -61,7 +61,7 @@ const Rows = memo(({ t, cols, hl, touched, lite }: { t: Table; cols: string[]; h
       <Handle type="target" position={Position.Right} id={`${c.name}-r`} />
       <Handle type="source" position={Position.Right} id={`${c.name}-rs`} />
       {!lite && <>
-      {pk.has(c.name) ? <KeyRound size={11} className="muted" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
+      {pk.has(c.name) ? <KeyRound size={11} className="pk" /> : fk.has(c.name) ? <Link2 size={11} className="muted" /> : <span />}
       <span>{c.name}</span>
       <span style={{ display: 'flex', gap: 2 }}>{flagsOf(t, c.name).map((f) => <span key={f} className="flag">{f}</span>)}</span>
       <span className="t">{c.data_type}</span>
@@ -232,6 +232,8 @@ interface Props {
 
 /** Below this zoom the tables are unreadable: a bigger diagram opens centred on one table instead of squeezed. */
 const MIN_FIT_ZOOM = 0.45;
+/** On the minimap a table has the colour of its schema; areas and notes stay in the background. */
+const miniColor = (n: Node) => (n.type === 'table' ? `color-mix(in srgb, ${schemaColor((n.data as TableData).table.name.schema)} 55%, var(--panel))` : 'var(--raised)');
 
 /** Zoom out, level, zoom in, fit: the bottom-left corner of the diagram. */
 function ZoomControls() {
@@ -327,8 +329,12 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
       const { zoom } = getViewportForBounds({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, el.clientWidth, el.clientHeight, 0.01, 1, 0.08);
       if (zoom >= MIN_FIT_ZOOM) return void rf.fitView({ padding: 0.08, maxZoom: 1 });
       // Too big to fit legibly: show one table (the one nearest the middle) at a readable size; "Adatta alla vista" fits all.
-      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-      const near = boxes.reduce((a, b) => (Math.hypot(b.p.x + b.s.w / 2 - cx, b.p.y + b.s.h / 2 - cy) < Math.hypot(a.p.x + a.s.w / 2 - cx, a.p.y + a.s.h / 2 - cy) ? b : a));
+      // The relations are what one looks for: tables without them do not count, unless there are no others.
+      const related = relatedTables(tables);
+      const shownFirst = related.size ? boxes.filter((b) => related.has(b.key)) : boxes;
+      const cx = (Math.min(...shownFirst.map((b) => b.p.x)) + Math.max(...shownFirst.map((b) => b.p.x + b.s.w))) / 2;
+      const cy = (Math.min(...shownFirst.map((b) => b.p.y)) + Math.max(...shownFirst.map((b) => b.p.y + b.s.h))) / 2;
+      const near = shownFirst.reduce((a, b) => (Math.hypot(b.p.x + b.s.w / 2 - cx, b.p.y + b.s.h / 2 - cy) < Math.hypot(a.p.x + a.s.w / 2 - cx, a.p.y + a.s.h / 2 - cy) ? b : a));
       void rf.setCenter(near.p.x + near.s.w / 2, near.p.y + near.s.h / 2, { zoom: MIN_FIT_ZOOM });
     });
     // The focus is read once, when the diagram is first shown.
@@ -588,7 +594,7 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
         onlyRenderVisibleElements={!exporting}
       >
         <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--grid)" />
-        <MiniMap pannable zoomable position="bottom-right" nodeBorderRadius={3} nodeColor="var(--raised)" nodeStrokeColor="var(--border-strong)" maskColor="var(--mask)" />
+        <MiniMap pannable zoomable position="bottom-right" nodeBorderRadius={3} nodeColor={miniColor} nodeStrokeColor="transparent" maskColor="var(--mask)" />
       </ReactFlow>
       </SketchProvider>
       <div className="canvas-tools" role="toolbar" aria-label={tr('Strumenti', 'Tools')} aria-orientation="vertical">
