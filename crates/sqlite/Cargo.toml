@@ -9,7 +9,7 @@ license.workspace = true
 [dependencies]
 open-schema-core = { path = "../core" }
 open-schema-db = { path = "../db" }
-rusqlite = { version = "0.44", features = ["bundled", "limits"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled", "limits"] }
 tokio = { version = "1", features = ["rt", "time"] }
 
 [target.'cfg(unix)'.dependencies]

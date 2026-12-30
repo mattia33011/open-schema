@@ -165,22 +165,26 @@ fn what_deletes_data_or_may_fail_is_said_with_its_count() {
     let db = made("CREATE TABLE t (a INT, b INT, c INT); CREATE TABLE gone (x); INSERT INTO t VALUES (1, NULL, NULL), (2, 3, NULL); INSERT INTO gone VALUES (1);");
     let project = read("-- @prior t\nCREATE TABLE u (a INT NOT NULL,\n-- @prior c\nd INT NOT NULL, e INT NOT NULL);");
     let p = planned(&project, &current(&db, &project), Some(rusqlite::version()));
-    let found: Vec<(&str, bool, i64)> = p.steps.iter().filter_map(|s| Some((s.sql.as_str(), s.destructive, db.query_row(&s.impact.as_ref()?.sql, [], |r| r.get(0)).unwrap()))).collect();
+    let found: Vec<(&str, i64)> = p.steps.iter().filter_map(|s| Some((s.sql.as_str(), number(&db, &s.impact.as_ref().filter(|_| s.destructive)?.sql)))).collect();
+    assert_eq!(found, [("DROP TABLE gone;", 1), ("ALTER TABLE u DROP COLUMN b;", 1)]);
+    assert_eq!(p.steps.iter().filter(|s| s.destructive).count(), 2);
+    let stops: Vec<(&str, &str, i64)> = p.checks.iter().map(|c| (c.step.as_str(), c.message.as_str(), number(&db, &c.sql))).collect();
     assert_eq!(
-        found,
+        stops,
         [
-            ("DROP TABLE gone;", true, 1),
-            ("ALTER TABLE u ALTER COLUMN a SET NOT NULL;", false, 0),
-            ("ALTER TABLE u ALTER COLUMN d SET NOT NULL;", false, 2),
-            ("ALTER TABLE u ADD COLUMN e INT NOT NULL;", false, 2),
-            ("ALTER TABLE u DROP COLUMN b;", true, 1),
+            ("ALTER TABLE u ALTER COLUMN a SET NOT NULL;", "{n} rows of t with NULL in a", 0),
+            ("ALTER TABLE u ALTER COLUMN d SET NOT NULL;", "{n} rows of t with NULL in c", 2),
+            ("ALTER TABLE u ADD COLUMN e INT NOT NULL;", "{n} rows of t without a value for the new column e", 2),
         ]
     );
+    assert!(p.checks.iter().all(|c| c.blocks) && p.backup);
     let text = script(&p, "x", &PlanOptions::default());
     assert!(text.contains("DESTRUCTIVE: Drops the table") && !text.contains("@prior"), "{text}");
     let p = planned(&project, &current(&db, &project), Some("3.52.9"));
     let lost: Vec<(&str, i64)> = p.steps.iter().filter(|s| s.destructive && s.sql.starts_with("INSERT")).map(|s| (s.note.as_deref().unwrap(), number(&db, &s.impact.as_ref().unwrap().sql))).collect();
     assert_eq!(lost, [("Without the columns b: their data is lost", 1)]);
+    assert!(p.checks.len() == 3 && p.checks.iter().all(|c| c.step.starts_with("INSERT OR ABORT INTO u")), "{p:?}");
+    assert_eq!((number(&db, &p.rebuilds[0].count), p.rebuilds[0].was.name.as_str()), (2, "t"));
     assert_eq!(p.rebuilds[0].items, ["column:main.u.a", "column:main.u.b", "column:main.u.d", "column:main.u.e"]);
 }
 
@@ -214,4 +218,142 @@ fn a_column_in_use_is_not_dropped() {
     assert_eq!(why(&["column:main.a.p", "fk:main.a:f"]), ["column:main.a.p: i still uses it"]);
     assert_eq!(why(&["column:main.p.k", "constraint:main.p:p_k_key"]), ["column:main.p.k: f (main.a) still uses it"]);
     assert_eq!(why(&["column:main.a.p", "fk:main.a:f", "index:main.a:i", "column:main.p.k", "constraint:main.p:p_k_key"]), Vec::<String>::new());
+}
+
+/// The rows the plan counts, without the ones that are none: whether they block, and the message.
+fn counted(db: &Connection, p: &Plan) -> Vec<(bool, String)> {
+    p.checks.iter().filter_map(|c| Some((c.blocks, number(db, &c.sql))).filter(|(_, n)| *n > 0).map(|(b, n)| (b, c.message.replace("{n}", &n.to_string())))).collect()
+}
+
+/// Every kind of value, from every type to every other: the plan says what SQLite then does. Without `-0.0`: SQLite
+/// refuses it in an integer column but shows it as `0.0`, so only the copy finds it.
+#[test]
+fn what_a_new_type_does_to_a_value_is_known_before() {
+    use rusqlite::types::Value;
+    let values = "7 -3 0 9007199254740993 9223372036854775807 5.0 5.5 1e300 9.3e18 0.1 '7' '007' ' 7' '7 ' '+7' '5.0' '5.5' '1.10' '1e2' '0x10' '' 'a' '7a' '9007199254740993' '99999999999999999999' x'37' x'' NULL";
+    let same = |a: &Value, b: &Value, shown: &str| match (a, b) {
+        (Value::Integer(i), Value::Real(r)) | (Value::Real(r), Value::Integer(i)) => *r as i128 == i128::from(*i) && r.fract() == 0.0,
+        (Value::Integer(i), Value::Text(t)) | (Value::Text(t), Value::Integer(i)) => *t == i.to_string(),
+        (Value::Real(r), Value::Text(t)) => t.parse() == Ok(*r),
+        // As SQLite writes it.
+        (Value::Text(t), Value::Real(r)) => t == shown || (r.fract() == 0.0 && *t == (*r as i128).to_string()),
+        _ => a == b,
+    };
+    let kinds = ["INT", "TEXT", "REAL", "BLOB", "NUMERIC", "", "INTEGER PRIMARY KEY", "INT STRICT", "TEXT STRICT", "REAL STRICT", "BLOB STRICT", "ANY STRICT"];
+    let table = |kind: &str| match kind.strip_suffix(" STRICT") {
+        Some(kind) => format!("CREATE TABLE t (n INT, a {kind}) STRICT;"),
+        None => format!("CREATE TABLE t (n INT, a {kind});"),
+    };
+    let mut seen = [0; 3];
+    for (from, to) in kinds.iter().flat_map(|a| kinds.iter().map(move |b| (*a, *b))).filter(|(a, b)| a != b) {
+        for value in values.replace("' 7'", "'_7'").replace("'7 '", "'7_'").split(' ').map(|v| v.replace('_', " ")) {
+            let db = made(&table(from));
+            if db.execute(&format!("INSERT INTO t VALUES (1, {value})"), []).is_err() {
+                continue;
+            }
+            let read_value = || db.query_row("SELECT a FROM t", [], |r| r.get::<_, Value>(0)).unwrap();
+            let (p, was, what) = (planned(&read(&table(to)), &current(&db, &read(&table(to))), None), read_value(), format!("{value} from {from} to {to}"));
+            let found = counted(&db, &p);
+            db.execute_batch("PRAGMA foreign_keys = OFF; BEGIN").unwrap();
+            // Not the triggers and views, that need no rows: only the copy can refuse one.
+            let done = run(&db, &p, Phase::Inside);
+            let stops = done.is_err() || (was == Value::Null && read_value() != Value::Null);
+            assert_eq!(found.iter().any(|f| f.0), stops, "{what}: {found:?} {done:?}");
+            if stops {
+                seen[0] += 1;
+            } else {
+                let now = read_value();
+                let shown = db.query_row("SELECT CAST(a AS TEXT) FROM t", [], |r| r.get::<_, Option<String>>(0)).ok().flatten().unwrap_or_default();
+                assert_eq!(!found.is_empty(), !same(&was, &now, &shown), "{what}: {found:?} {was:?} {now:?}");
+                seen[if found.is_empty() { 1 } else { 2 }] += 1;
+            }
+        }
+    }
+    assert!(seen.iter().all(|n| *n > 50), "{seen:?}");
+}
+
+#[test]
+fn rows_that_break_a_constraint_are_counted_before() {
+    let rows = "INSERT INTO t VALUES (1, 'x', 1), (2, 'X', 1), (3, 'y', NULL), (3, NULL, 9), (NULL, NULL, 9);";
+    let old = format!("CREATE TABLE p (id INTEGER PRIMARY KEY); INSERT INTO p VALUES (1); CREATE TABLE t (a INT, b TEXT, c INT); {rows}");
+    let p = "CREATE TABLE p (id INTEGER PRIMARY KEY);";
+    for (project, expected) in [
+        ("CREATE TABLE t (a INT, b TEXT, c INT NOT NULL);", "1 rows of t with NULL in c"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT, d INT NOT NULL);", "5 rows of t without a value for the new column d"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT, d INT NOT NULL DEFAULT (1 + 1));", ""),
+        ("CREATE TABLE t (a INT CONSTRAINT k UNIQUE, b TEXT, c INT);", "2 rows of t with repeated values in a"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT, CONSTRAINT k UNIQUE (a, c));", ""),
+        ("CREATE TABLE t (a INT, b TEXT CONSTRAINT k UNIQUE, c INT);", ""),
+        ("CREATE TABLE t (a INT, b TEXT COLLATE NOCASE CONSTRAINT k UNIQUE, c INT);", "2 rows of t with repeated values in b"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT, CONSTRAINT k CHECK (c < 9));", "2 rows of t against the constraint k"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT CONSTRAINT k REFERENCES p (id));", "2 rows of t without a matching row in p"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT CONSTRAINT k REFERENCES p);", "2 rows of t without a matching row in p"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT CONSTRAINT k REFERENCES q (id)); CREATE TABLE q (id INTEGER PRIMARY KEY);", "4 rows of t without a matching row in q"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT, CONSTRAINT k PRIMARY KEY (a)) WITHOUT ROWID;", "1 rows of t with NULL in a|2 rows of t with repeated values in a"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT); CREATE UNIQUE INDEX i ON t (a);", "2 rows of t with repeated values in the index i"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT); CREATE UNIQUE INDEX i ON t (lower(b) DESC, c);", "2 rows of t with repeated values in the index i"),
+        ("CREATE TABLE t (a INT, b TEXT, c INT); CREATE UNIQUE INDEX i ON t (a, coalesce(b, 'y')) WHERE a > 3;", ""),
+        ("CREATE TABLE t (a INT, b TEXT, c INT); CREATE UNIQUE INDEX i ON t (a, coalesce(b, 'y')) WHERE a > 2;", "2 rows of t with repeated values in the index i"),
+        // A column that is calculated from now on: its values of today go.
+        ("CREATE TABLE t (a INT, b TEXT, c INT AS (a + 1)); CREATE UNIQUE INDEX i ON t (b);", ""),
+        ("CREATE TABLE t (a INT, b TEXT, c INT AS (length(b) + a) CONSTRAINT k UNIQUE);", ""),
+        // The new name of a column, with the rows of the old one.
+        ("-- @prior t\nCREATE TABLE z (a INT, b TEXT,\n-- @prior c\ne INT CONSTRAINT k CHECK (e < 9));", "2 rows of t against the constraint k"),
+    ] {
+        for version in [None, Some(rusqlite::version())] {
+            let db = made(&old);
+            let project = read(&format!("{p}{project}"));
+            let plan = planned(&project, &current(&db, &project), version);
+            let found = counted(&db, &plan);
+            assert_eq!(found.iter().map(|f| f.1.as_str()).collect::<Vec<_>>().join("|"), expected, "{version:?} {project:?}");
+            assert!(found.iter().all(|f| f.0) && plan.checks.iter().all(|c| plan.steps.iter().any(|s| s.sql == c.step)), "{plan:?}");
+            db.execute_batch("PRAGMA foreign_keys = OFF; BEGIN").unwrap();
+            let done = run(&db, &plan, Phase::Inside).is_ok() && failing(&db, &plan).is_empty();
+            assert_eq!(done, expected.is_empty(), "{version:?} {plan:?}");
+        }
+    }
+}
+
+/// The plan for some of the changes only: what is left out, with why.
+fn left_out(db: &str, project: &str, chosen: &[&str]) -> Vec<(String, String)> {
+    let (db, project) = (made(db), read(project));
+    let now = current(&db, &project);
+    let (ds, cmp) = (datasource(), differences(&project, &now));
+    let ids: Vec<String> = chosen.iter().map(|s| s.to_string()).collect();
+    assert!(ids.iter().all(|id| cmp.changes.iter().any(|c| &c.id == id)), "{:?}", cmp.changes);
+    let p = plan(&project, &now, &cmp, &ids, &PlanOptions::default(), &CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: Default::default() }, None).unwrap();
+    run(&db, &p, Phase::Before).and_then(|()| run(&db, &p, Phase::Inside)).unwrap();
+    assert_eq!(failing(&db, &p), Vec::<String>::new());
+    p.excluded
+}
+
+#[test]
+fn what_is_not_chosen_holds_what_it_needs() {
+    let is = |found: Vec<(String, String)>, expected: &[(&str, &str)]| assert_eq!(found.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect::<Vec<_>>(), expected);
+    let old = "CREATE TABLE t (a INT, b INT); CREATE VIEW v AS SELECT b FROM t;";
+    is(left_out(old, "CREATE TABLE t (a INT);", &["column:main.t.b"]), &[("column:main.t.b", "main.v still uses it")]);
+    is(left_out(old, "CREATE TABLE other (a INT);", &["table:main.t", "table:main.other"]), &[("table:main.t", "main.v still uses it")]);
+    // With the view the column can go.
+    is(left_out(old, "CREATE TABLE t (a INT);", &["column:main.t.b", "view:main.v"]), &[]);
+
+    let new = "CREATE TABLE t (a INT, b INT, x INT, y INT AS (x + 1)); CREATE INDEX i ON t (y); CREATE VIEW v AS SELECT b FROM t; CREATE VIEW w AS SELECT x FROM t;";
+    let needs = |c: &str| format!("It needs the column {c}, which is left out");
+    is(left_out(old, new, &["column:main.t.y", "index:main.t:i"]), &[("column:main.t.y", &needs("x")), ("index:main.t:i", &needs("y"))]);
+    is(left_out(old, new, &["view:main.w"]), &[("view:main.w", &needs("x"))]);
+}
+
+/// Each is woken before the commit, whatever it waits for.
+#[test]
+fn every_trigger_of_a_rebuilt_table_is_verified() {
+    let around = "CREATE TABLE log (a); CREATE VIEW v AS SELECT a FROM t;
+        CREATE TRIGGER g1 AFTER INSERT ON t BEGIN INSERT INTO log VALUES (new.a); END;
+        CREATE TRIGGER g2 AFTER DELETE ON t BEGIN INSERT INTO log VALUES (old.a); END;
+        CREATE TRIGGER g3 AFTER UPDATE ON t BEGIN INSERT INTO log VALUES (new.a); END;
+        CREATE TRIGGER g4 AFTER UPDATE OF b ON t BEGIN INSERT INTO log VALUES (new.b); END;
+        CREATE TRIGGER g5 INSTEAD OF DELETE ON v BEGIN DELETE FROM t WHERE a = old.a; END;";
+    let db = made(&format!("CREATE TABLE t (a INT, b INT); {around} INSERT INTO t VALUES (1, 2);"));
+    let p = applied(&db, &format!("CREATE TABLE t (a TEXT, b INT); {around}"), None);
+    let of = |name: &str| p.verifications.iter().find(|v| v.what == format!("Trigger that works: {name}")).unwrap().sql.as_str();
+    assert_eq!([of("g1"), of("g2"), of("g3"), of("g4"), of("g5")], ["EXPLAIN INSERT INTO t DEFAULT VALUES;", "EXPLAIN DELETE FROM t;", "EXPLAIN UPDATE t SET a = a;", "EXPLAIN UPDATE t SET b = b;", "EXPLAIN DELETE FROM v;"]);
+    assert_eq!(number(&db, "SELECT count(*) FROM log"), 1, "only the insert before the plan");
 }

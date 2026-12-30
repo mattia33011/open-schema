@@ -280,7 +280,7 @@ fn constraints_indexes_and_foreign_keys() {
 
 #[test]
 fn not_valid_and_concurrently_options() {
-    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false };
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false, backup: true };
     let a = "CREATE TABLE s.t (a int);\nCREATE INDEX i ON s.t (a);";
     let b = "CREATE TABLE s.t (a int, CONSTRAINT ck CHECK (a > 1), CONSTRAINT u UNIQUE (a));\nALTER TABLE s.t ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES s.t (a);\nCREATE INDEX i ON s.t (a);\nCREATE UNIQUE INDEX j ON s.t (a);\nCREATE INDEX k ON s.t (a) WHERE a > 0;\nCREATE TABLE s.n (id int, CONSTRAINT c CHECK (id > 0));\nCREATE INDEX n_i ON s.n (id);";
     let (steps, _) = mig_full(a, b, &Renames::default(), &o);
@@ -854,7 +854,7 @@ fn hostile_schema(variant: u8) -> String {
 fn hostile_names_are_always_quoted() {
     let roles = |r: &str| format!("map_{r}");
     let (a, b) = (hostile_schema(0), hostile_schema(1));
-    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false };
+    let o = PlanOptions { concurrently: true, not_valid: true, single_transaction: true, whole_objects: false, backup: true };
     for (from, to) in [("", a.as_str()), (a.as_str(), ""), (a.as_str(), b.as_str()), (b.as_str(), a.as_str())] {
         let (steps, _) = migrate(&sch(from), &sch(to), &Renames::default(), &o, &roles);
         assert!(!steps.is_empty());

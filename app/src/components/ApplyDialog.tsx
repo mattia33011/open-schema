@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Copy } from 'lucide-react';
-import type { ApplyResult, DialectInfo, PlanOptions } from '../api/bindings';
+import type { ApplyChoices, ApplyResult, DialectInfo, PlanOptions } from '../api/bindings';
 import { core, errorText, type ApplyView, type CompareView, type PlanView } from '../api/core';
 import { bySchema, canRun, conflicts as conflictsOf, defaultSelection, destructiveItems, destructiveSteps, duration, groups, inputsKey, items, label, outcomeSummary, phaseLabel, planSelection, scriptLines, STATUS_LABEL, type Pick } from '../lib/datasource';
 import { ChangeRow } from './ChangeRow';
@@ -9,13 +9,13 @@ import { useCompare } from './useCompare';
 import { Dialog, Sql, Steps } from './ui';
 import { count, tr } from '../lib/lang';
 
-const OPTIONS = (): [keyof PlanOptions, string][] => [['single_transaction', tr('Esegui in un’unica transazione', 'Run in a single transaction')], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', tr('Vincoli NOT VALID + VALIDATE', 'NOT VALID constraints + VALIDATE')]];
+const OPTIONS = (): [keyof ApplyChoices, string][] => [['single_transaction', tr('Esegui in un’unica transazione', 'Run in a single transaction')], ['concurrently', 'CREATE INDEX CONCURRENTLY'], ['not_valid', tr('Vincoli NOT VALID + VALIDATE', 'NOT VALID constraints + VALIDATE')]];
 
 /** Applica (SPEC §5.5, screens 03 and 03b): choose, read the DDL script, confirm, run, see the outcome. */
 export function ApplyDialog({ id, dialect, schemas, onClose, onImported, onNotice }: { id: string; dialect: DialectInfo; schemas: string[]; onClose: () => void; onImported: (r: ApplyResult) => void; onNotice: (m: string) => void }) {
   const [selected, setSelected] = useState(new Set<string>());
   const [picks, setPicks] = useState<Record<string, Pick>>({});
-  const [options, setOptions] = useState<PlanOptions>({ single_transaction: true, concurrently: false, not_valid: false });
+  const [options, setOptions] = useState<PlanOptions>({ single_transaction: true, concurrently: false, not_valid: false, backup: true });
   const [pv, setPv] = useState<PlanView>();
   const [typed, setTyped] = useState('');
   const [confirmedFor, setConfirmedFor] = useState('');

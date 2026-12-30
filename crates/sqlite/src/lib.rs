@@ -11,6 +11,7 @@ use open_schema_core::sql::read::Item;
 use open_schema_core::tr;
 use open_schema_db::driver::{Answer, Driver, Ran, ReadSchema, Reader, Server, TableRows, TestReport, Writer};
 use open_schema_db::secret::Password;
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::limits::Limit;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
@@ -166,6 +167,49 @@ impl Writer for Writing {
     fn rollback(&mut self) -> Answer<'_, ()> {
         Box::pin(self.file.with(|c| c.execute_batch("ROLLBACK").map_err(|e| text(&e))))
     }
+
+    fn backup(&mut self) -> Answer<'_, String> {
+        let path = self.path.clone();
+        Box::pin(self.file.with(move |c| copy(c, &path).map(|p| p.display().to_string())))
+    }
+}
+
+/// Copies the database beside itself, page by page: every `rowid` stays. The name has the date.
+fn copy(c: &Connection, path: &Path) -> Result<PathBuf, String> {
+    // Beside the file itself, not a link to it.
+    let path = if path.is_symlink() { path.canonicalize().map_err(|e| format!("{}: {e}", path.display()))? } else { path.to_path_buf() };
+    let now: String = c.query_row("SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime')", [], |r| r.get(0)).map_err(|e| text(&e))?;
+    let part = |p: Option<&std::ffi::OsStr>| p.map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let (stem, extension) = (part(path.file_stem()), path.extension().map(|_| format!(".{}", part(path.extension()))).unwrap_or_default());
+    let mut names = (1..).map(|n| path.with_file_name(if n == 1 { format!("{stem}.backup-{now}{extension}") } else { format!("{stem}.backup-{now}-{n}{extension}") }));
+    // A new file, never one that is there.
+    let (to, file) = loop {
+        let to = names.next().unwrap_or_default();
+        match OpenOptions::new().write(true).create_new(true).open(&to) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            other => break (to.clone(), other.map_err(|e| format!("{}: {e}", to.display()))?),
+        }
+    };
+    // Who cannot read the database cannot read its copy.
+    let made = std::fs::metadata(&path).and_then(|m| file.set_permissions(m.permissions())).map_err(|e| e.to_string());
+    drop(file);
+    made.and_then(|()| fill(c, &path, &to)).inspect_err(|_| drop(std::fs::remove_file(&to)))?;
+    Ok(to)
+}
+
+fn fill(c: &Connection, path: &Path, to: &Path) -> Result<(), String> {
+    let mut copy = Connection::open_with_flags(to, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|e| text(&e))?;
+    let start = Instant::now();
+    let backup = Backup::new(c, &mut copy).map_err(|e| text(&e))?;
+    // All the pages at once: nobody writes in the middle.
+    while backup.step(-1).map_err(|e| in_use(path, &e))? != StepResult::Done {
+        if start.elapsed() > BUSY_LIMIT {
+            return Err(used(path));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(backup);
+    copy.close().map_err(|(_, e)| text(&e))
 }
 
 /// Runs one statement to its end. The rows it changed are known only for the ones that change rows.
@@ -178,11 +222,15 @@ fn run(c: &Connection, sql: &str) -> rusqlite::Result<Option<u64>> {
 }
 
 fn in_use(path: &Path, e: &rusqlite::Error) -> String {
-    let shown = path.display();
     match e.sqlite_error_code() {
-        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => tr!("Il file {shown} è in uso da un altro programma: non è stato modificato niente", "The file {shown} is in use by another program: nothing was changed"),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => used(path),
         _ => text(e),
     }
+}
+
+fn used(path: &Path) -> String {
+    let shown = path.display();
+    tr!("Il file {shown} è in uso da un altro programma: non è stato modificato niente", "The file {shown} is in use by another program: nothing was changed")
 }
 
 /// Opens a file that is there. Without `write` SQLite refuses every write, whatever the datasource says.
@@ -281,8 +329,9 @@ fn read_schema(c: &Connection, ds: &Datasource) -> Result<ReadSchema, String> {
         }
         match language.parse(sql) {
             Ok((s, _)) => {
-                if s.iter().any(|s| matches!(s.item, Item::Table(_))) && language.leaves_out_comments(sql) {
-                    commented.push(owner);
+                let comments = language.left_out_comments(sql);
+                if comments > 0 && s.iter().any(|s| matches!(s.item, Item::Table(_))) {
+                    commented.push((owner, comments));
                 }
                 stmts.extend(s);
             }

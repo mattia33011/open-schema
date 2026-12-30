@@ -381,7 +381,11 @@ not_valid: boolean,
 /**
  * Everything in one transaction (the default).
  */
-single_transaction: boolean, };
+single_transaction: boolean, 
+/**
+ * The copy of the database, for the plans that would make one.
+ */
+backup: boolean, };
 
 export type Impact = { sql: string, message: string, };
 
@@ -407,9 +411,51 @@ export type Rebuild = {
  */
 item: string, table: string, 
 /**
+ * The table of today.
+ */
+was: QName, 
+/**
+ * Counts its rows.
+ */
+count: string, 
+/**
+ * How many are copied, once counted.
+ */
+rows: bigint | null, 
+/**
+ * The `--` comments in its text, that go with it.
+ */
+comments: number, 
+/**
  * The chosen items it carries out: they have no step of their own.
  */
 items: Array<string>, };
+
+export type Check = { 
+/**
+ * The statement of the step.
+ */
+step: string, 
+/**
+ * Where the rows are, with the names of today.
+ */
+table: QName, filter: string, 
+/**
+ * Returns their number.
+ */
+sql: string, 
+/**
+ * It has `{n}` for the number, until they are counted.
+ */
+message: string, 
+/**
+ * Nothing runs until these rows are corrected; otherwise their values change, and it is confirmed.
+ */
+blocks: boolean, 
+/**
+ * How many, once counted.
+ */
+rows: bigint | null, };
 
 export type Step = { 
 /**
@@ -434,7 +480,7 @@ export type Plan = { steps: Array<Step>,
 /**
  * Chosen items left out, with the reason.
  */
-excluded: Array<[string, string]>, verifications: Array<Verification>, rebuilds: Array<Rebuild>, 
+excluded: Array<[string, string]>, verifications: Array<Verification>, rebuilds: Array<Rebuild>, checks: Array<Check>, 
 /**
  * The database is copied first: without the copy nothing runs.
  */

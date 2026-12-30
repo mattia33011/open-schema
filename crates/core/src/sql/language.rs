@@ -242,9 +242,9 @@ pub trait CompareLanguage: Language {
     fn rename_index(&self, definition: &str, name: &str) -> Result<String, String>;
     /// An object kept as text, with every mention of the renamed tables changed.
     fn rename_tables(&self, sql: &str, renamed: &BTreeMap<QName, QName>) -> String;
-    /// Whether the text that made a table has comments, which reading it from the database leaves out.
-    fn leaves_out_comments(&self, _sql: &str) -> bool {
-        false
+    /// How many comments the text that made a table has, which reading it from the database leaves out.
+    fn left_out_comments(&self, _sql: &str) -> u32 {
+        0
     }
     /// Whether the columns of a primary key are `NOT NULL` even when the text does not say it.
     fn key_is_not_null(&self) -> bool {

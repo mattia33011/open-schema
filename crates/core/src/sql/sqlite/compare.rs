@@ -97,8 +97,8 @@ impl CompareLanguage for Sqlite {
         name.trim_end_matches(|c: char| c.is_ascii_digit()).rsplit_once('_').is_some_and(|(_, label)| ["pkey", "key", "check", "fkey"].contains(&label))
     }
 
-    fn leaves_out_comments(&self, sql: &str) -> bool {
-        !super::tokens::comments(sql).is_empty()
+    fn left_out_comments(&self, sql: &str) -> u32 {
+        super::tokens::comments(sql).len() as u32
     }
 
     fn is_plain_index(&self, index: &Index) -> bool {

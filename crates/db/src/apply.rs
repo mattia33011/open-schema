@@ -61,6 +61,7 @@ fn ms(t: Instant) -> u32 {
 /// Runs the impact checks and writes their result into each step's note. Read-only: a failed
 /// check is reported in the note, never fatal.
 pub async fn impacts(c: &mut dyn Reader, plan: &mut Plan) -> Result<(), String> {
+    data(c, plan).await?;
     let queries: Vec<String> = plan.steps.iter().filter_map(|s| s.impact.as_ref()).map(|i| i.sql.clone()).collect();
     let mut results = c.counts(&queries).await?.into_iter();
     for s in &mut plan.steps {
@@ -75,6 +76,37 @@ pub async fn impacts(c: &mut dyn Reader, plan: &mut Plan) -> Result<(), String> 
             (Some(a), Some(b)) => Some(format!("{a} — {b}")),
             (a, b) => b.or(a),
         };
+    }
+    Ok(())
+}
+
+/// Counts the rows the plan is about: the ones to copy, the ones that stop it, the ones whose values change.
+async fn data(c: &mut dyn Reader, plan: &mut Plan) -> Result<(), String> {
+    let queries: Vec<String> = plan.checks.iter().map(|c| c.sql.clone()).chain(plan.rebuilds.iter().map(|r| r.count.clone())).collect();
+    if queries.is_empty() {
+        return Ok(());
+    }
+    let mut results = c.counts(&queries).await?.into_iter();
+    for (check, r) in plan.checks.iter_mut().zip(results.by_ref()) {
+        let text = match r {
+            Ok(n) => {
+                check.rows = Some(n);
+                check.message = impact_text(&check.message, n);
+                if n == 0 {
+                    continue;
+                }
+                check.message.clone()
+            }
+            Err(e) => open_schema_core::tr!("controllo non riuscito: {}", "check failed: {}", e),
+        };
+        for s in plan.steps.iter_mut().filter(|s| s.sql == check.step) {
+            // Not known is as if they changed.
+            s.destructive |= !check.blocks;
+            s.note = Some(s.note.take().map_or(text.clone(), |note| format!("{note} — {text}")));
+        }
+    }
+    for (rebuild, r) in plan.rebuilds.iter_mut().zip(results) {
+        rebuild.rows = r.ok();
     }
     Ok(())
 }
@@ -138,6 +170,10 @@ async fn verify(c: &mut dyn Writer, plan: &Plan, failed: &mut bool) -> Vec<Verif
 /// `Err` means that no change was made.
 pub async fn execute(c: &mut dyn Writer, ds: &Datasource, protected: bool, confirm: Option<&str>, plan: &Plan, o: &PlanOptions) -> Result<Outcome, String> {
     check_apply(ds, protected, &c.server().database, confirm)?;
+    let blocked = plan.blocked();
+    if !blocked.is_empty() {
+        return Err(open_schema_core::tr!("Righe da correggere prima di applicare:\n{}", "Rows to correct before applying:\n{}", blocked.join("\n")));
+    }
     let start = Instant::now();
     let mut backup = None;
     if plan.backup {
@@ -359,7 +395,8 @@ mod tests {
     #[test]
     fn only_fully_applied_items_count() {
         let o = Outcome { steps: vec![so("a", Status::Ok), so("b", Status::Ok), so("b", Status::Failed), so("c", Status::Skipped), so("a", Status::Ok)], ms: 3, ..Outcome::default() };
-        let rebuild = |item: &str| open_schema_core::plan::Rebuild { item: item.into(), table: "t".into(), items: vec![format!("{item}1"), format!("{item}2")] };
+        use open_schema_core::model::QName;
+        let rebuild = |item: &str| open_schema_core::plan::Rebuild { item: item.into(), table: "t".into(), was: QName::new("main", "t"), count: "ROWS".into(), rows: None, comments: 0, items: vec![format!("{item}1"), format!("{item}2")] };
         assert_eq!(applied_items(&o, &Plan { rebuilds: vec![rebuild("a"), rebuild("b")], ..Plan::default() }), ["a", "a1", "a2"]);
     }
 

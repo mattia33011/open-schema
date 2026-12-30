@@ -26,7 +26,7 @@ fn literal(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn has_rowid(t: &Table) -> bool {
+pub fn has_rowid(t: &Table) -> bool {
     !t.native_options.iter().any(|o| o.eq_ignore_ascii_case("WITHOUT ROWID"))
 }
 
@@ -35,7 +35,7 @@ fn is_stored(c: &&Column) -> bool {
 }
 
 /// The column that is the `rowid` itself.
-fn rowid_column(t: &Table) -> Option<&str> {
+pub fn rowid_column(t: &Table) -> Option<&str> {
     let key = t.constraints.iter().find_map(|c| match &c.kind {
         ConstraintKind::PrimaryKey { columns } => Some(columns),
         _ => None,
@@ -109,7 +109,7 @@ pub fn statements_of(was: &Table, t: &Table, schemas: [&Schema; 2]) -> Vec<(Stri
 }
 
 /// Whether SQLite can check the foreign keys of a table: otherwise it gives an error, not the rows.
-fn can_check(t: &Table, s: &Schema) -> bool {
+pub fn can_check(t: &Table, s: &Schema) -> bool {
     t.foreign_keys.iter().all(|f| {
         // Of a table kept as text nothing is known.
         let Some(parent) = s.tables.values().find(|p| Sqlite.same_name(&p.name, &f.ref_table)) else {

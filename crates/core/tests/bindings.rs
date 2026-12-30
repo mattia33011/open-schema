@@ -80,6 +80,7 @@ fn bindings_are_up_to_date() {
         open_schema_core::plan::Phase::decl(&cfg),
         open_schema_core::plan::Verification::decl(&cfg),
         open_schema_core::plan::Rebuild::decl(&cfg),
+        open_schema_core::plan::Check::decl(&cfg),
         open_schema_core::plan::Step::decl(&cfg),
         open_schema_core::plan::Plan::decl(&cfg),
         open_schema_core::export::ExportDoc::decl(&cfg),

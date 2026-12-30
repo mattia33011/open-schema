@@ -4,6 +4,7 @@ mod compare;
 mod names;
 mod plan;
 mod read;
+mod data;
 mod rebuild;
 mod tokens;
 mod write;

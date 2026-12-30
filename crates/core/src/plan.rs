@@ -22,11 +22,18 @@ pub struct PlanOptions {
     /// A comment that changes makes its view or function again: a repeatable file has both.
     #[serde(skip)]
     pub whole_objects: bool,
+    /// The copy of the database, for the plans that would make one.
+    #[serde(default = "yes")]
+    pub backup: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for PlanOptions {
     fn default() -> Self {
-        Self { concurrently: false, not_valid: false, single_transaction: true, whole_objects: false }
+        Self { concurrently: false, not_valid: false, single_transaction: true, whole_objects: false, backup: true }
     }
 }
 
@@ -84,6 +91,26 @@ pub struct Verification {
     pub message: String,
 }
 
+/// What the rows already there say about a step: how many cannot stay as they are.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    /// The statement of the step.
+    pub step: String,
+    /// Where the rows are, with the names of today.
+    pub table: QName,
+    pub filter: String,
+    /// Returns their number.
+    pub sql: String,
+    /// It has `{n}` for the number, until they are counted.
+    pub message: String,
+    /// Nothing runs until these rows are corrected; otherwise their values change, and it is confirmed.
+    pub blocks: bool,
+    /// How many, once counted.
+    pub rows: Option<i64>,
+}
+
 /// A table made again, with its rows copied: the database cannot change it in place.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -92,6 +119,14 @@ pub struct Rebuild {
     /// The item its steps have.
     pub item: String,
     pub table: String,
+    /// The table of today.
+    pub was: QName,
+    /// Counts its rows.
+    pub count: String,
+    /// How many are copied, once counted.
+    pub rows: Option<i64>,
+    /// The `--` comments in its text, that go with it.
+    pub comments: u32,
     /// The chosen items it carries out: they have no step of their own.
     pub items: Vec<String>,
 }
@@ -112,8 +147,16 @@ pub struct Plan {
     pub excluded: Vec<(String, String)>,
     pub verifications: Vec<Verification>,
     pub rebuilds: Vec<Rebuild>,
+    pub checks: Vec<Check>,
     /// The database is copied first: without the copy nothing runs.
     pub backup: bool,
+}
+
+impl Plan {
+    /// What has to be corrected in the rows before anything runs.
+    pub fn blocked(&self) -> Vec<&str> {
+        self.checks.iter().filter(|c| c.blocks && c.rows.is_some_and(|n| n > 0)).map(|c| c.message.as_str()).collect()
+    }
 }
 
 /// The privileges on the views of the database when the Project does not manage them.
@@ -227,14 +270,24 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
     excluded.extend(lang.leave_out(&d, &mut target, &p, &renames, version));
     let made = lang.migrate(&d, &target, &renames, o, version, &|r| role_to_db(co.ds, r));
     excluded.extend(made.excluded);
-    Ok(Plan { excluded, ..made })
+    Ok(Plan { excluded, backup: made.backup && o.backup, ..made })
 }
 
 /// The plan as one SQL script for reading or export.
 pub fn script(plan: &Plan, header: &str, o: &PlanOptions) -> String {
     let mut out = format!("-- {}\n", header.replace(['\n', '\r'], " "));
     let body = |out: &mut String, phase: Phase| {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         for s in plan.steps.iter().filter(|s| s.phase == phase) {
+            for r in plan.rebuilds.iter().filter(|r| s.item.as_ref() == Some(&r.item) && seen.insert(&r.item)) {
+                out.push_str(&format!("\n-- {}", crate::tr!("RICOSTRUZIONE della tabella {}", "REBUILD of the table {}", r.table)));
+                if let Some(n) = r.rows {
+                    out.push_str(&crate::tr!(", righe da copiare: {n}", ", rows to copy: {n}"));
+                }
+                if r.comments > 0 {
+                    out.push_str(&crate::tr!(", commenti -- che spariscono dal database: {}", ", -- comments that disappear from the database: {}", r.comments));
+                }
+            }
             if s.restores {
                 out.push_str(&format!("\n-- {}", crate::lang::pick("Da eseguire anche se qualcosa prima non riesce", "To run also when something before it fails")));
             }
