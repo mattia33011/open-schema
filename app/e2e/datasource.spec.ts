@@ -498,6 +498,48 @@ test.describe('a database in a file, without schemas, roles and Apply options', 
     await expect(d.getByLabel('Mappa dei ruoli (logico = reale)')).toBeVisible();
   });
 
+  test('a file is chosen, made, checked and saved', async ({ page }) => {
+    const report = { version: '3.51.0', latency_ms: 2, database: 'shop.db', user: '', superuser: false, can_create: false, read_only: true, ssl: false };
+    await boot(page, { ...extra, pick: '/data/shop.db', createFile: '/data/new.db', test: { ...report, warnings: ['Il file o la sua cartella non sono scrivibili'] } });
+    await viaMore(page, 'Datasource…');
+    const d = dialog(page, 'Datasource');
+    await d.getByRole('button', { name: 'Aggiungi' }).click();
+    const path = d.getByLabel('File del database', { exact: true });
+    await d.getByLabel('Id', { exact: true }).fill('books');
+    await d.getByRole('button', { name: 'Salva' }).click();
+    await expect(d.getByRole('alert')).toContainText('path mancante');
+    await d.getByRole('button', { name: 'Scegli file…' }).click();
+    await expect(path).toHaveValue('/data/shop.db');
+    await d.getByRole('button', { name: 'Crea nuovo…' }).click();
+    await expect(path).toHaveValue('/data/new.db');
+    await expect(d.getByRole('button', { name: 'Test connessione' })).toHaveCount(0);
+    await d.getByRole('button', { name: 'Controlla file' }).click();
+    await expect(d.getByRole('status', { name: 'Esito del test' })).toHaveText('Il file si apre. SQLite 3.51.0 · 2 msIl file o la sua cartella non sono scrivibili');
+    await path.fill('~/new.db');
+    await d.getByRole('button', { name: 'Salva' }).click();
+    await expect(d.getByRole('listitem').filter({ hasText: 'books' })).toBeVisible();
+    const saved = (await calls(page)).filter((c) => c.cmd === 'ds_save').at(-1)!.args as unknown as { ds: object };
+    // crates/core/tests/datasource.rs reads the same text.
+    expect(saved.ds).toEqual(JSON.parse('{"id":"books","name":"","dialect":"sqlite","read_only":false,"ai_access":false,"include":[],"exclude":[],"path":"~/new.db","host":"","port":5432,"database":"","user":"","ssl":"prefer","ssh":null}'));
+  });
+
+  test('a file that is missing, or that is already there, is said', async ({ page }) => {
+    await boot(page, { ...extra, createFile: '!Il file /data/shop.db esiste già: non è stato toccato', test: 'Il file /data/gone.db non esiste' });
+    await viaMore(page, 'Datasource…');
+    const d = dialog(page, 'Datasource');
+    await d.getByRole('button', { name: 'Aggiungi' }).click();
+    const path = d.getByLabel('File del database', { exact: true });
+    await path.fill('/data/gone.db');
+    await page.evaluate(() => { (window as unknown as { __OPEN_SCHEMA_E2E__: { pick: null } }).__OPEN_SCHEMA_E2E__.pick = null; }); // cancelled
+    await d.getByRole('button', { name: 'Scegli file…' }).click();
+    await expect(path).toHaveValue('/data/gone.db');
+    await d.getByRole('button', { name: 'Controlla file' }).click();
+    await expect(d.getByRole('status', { name: 'Esito del test' })).toHaveText('Il file /data/gone.db non esiste');
+    await d.getByRole('button', { name: 'Crea nuovo…' }).click();
+    await expect(d.getByRole('alert')).toContainText('esiste già');
+    await expect(path).toHaveValue('/data/gone.db');
+  });
+
   test('an environment is linked only to datasources of the dialect of the Project', async ({ page }) => {
     await boot(page, extra);
     await viaMore(page, 'Datasource…');

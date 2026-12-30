@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Plus } from 'lucide-react';
+import { FilePlus2, FolderOpen, Plus } from 'lucide-react';
 import type { Datasource, Dialect, DialectInfo } from '../api/bindings';
-import { core, errorText, type DatasourcesView, type TestReport } from '../api/core';
+import { core, errorText, pickFile, type DatasourcesView, type TestReport } from '../api/core';
 import { datasourceOf, envDot, formOf, SSL_MODES, type Form } from '../lib/datasource';
 import { ConfirmDialog, Dialog, Select } from './ui';
 import { tr } from '../lib/lang';
@@ -20,7 +20,7 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
   const [asking, setAsking] = useState(false);
   const saved = view.datasources.find((d) => d.id === sel);
   const kind = dialects.find((d) => d.id === form.dialect);
-  const server = kind?.capabilities.source !== 'file', roles = kind?.capabilities.roles ?? true;
+  const server = kind?.capabilities.source !== 'file', roles = kind?.capabilities.roles ?? true, schemas = kind?.capabilities.schemas ?? true;
 
   const pick = (d?: Datasource) => { setSel(d?.id ?? null); setForm(formOf(d, project)); setPassword(''); setSavePw(!!d?.keyring); setError(undefined); setReport(undefined); };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm({ ...form, [k]: v });
@@ -46,6 +46,11 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
     try { setReport(await core.dsTest(built(), password || null)); } catch (e) { setReport({ error: errorText(e) }); }
   });
 
+  const file = (choose: () => Promise<string | null>) => run(async () => {
+    const path = await choose();
+    if (path) { setForm((f) => ({ ...f, path })); setReport(undefined); }
+  });
+
   const text = (k: keyof Form, label: string, extra: { placeholder?: string; mono?: boolean } = {}) => (
     <label><div className="field-l">{label}</div>
       <input className={`input${extra.mono ? ' mono' : ''}`} aria-label={label} placeholder={extra.placeholder} spellCheck={false} value={form[k] as string} onChange={(e) => set(k, e.target.value as never)} /></label>
@@ -69,7 +74,7 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
         {error && <span className="field-err" role="alert" style={{ margin: 0 }}>{error}</span>}
         {/* The actions stay in the footer, always on screen, however long the form is. */}
         {saved && <button className="btn danger" disabled={busy} onClick={() => setAsking(true)}>{tr('Elimina…', 'Delete…')}</button>}
-        <button className="btn" disabled={busy} onClick={test}>{tr('Test connessione', 'Test connection')}</button>
+        <button className="btn" disabled={busy} onClick={test}>{server ? tr('Test connessione', 'Test connection') : tr('Controlla file', 'Check file')}</button>
         <button className="btn primary" disabled={busy} onClick={save}>{tr('Salva', 'Save')}</button>
         <span className="vsep" aria-hidden />
         <button className="btn" onClick={onClose}>{tr('Chiudi', 'Close')}</button>
@@ -90,6 +95,13 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
               {saved ? <div>{kind?.label ?? form.dialect}</div>
                 : <Select label={tr('Tipo di database', 'Kind of database')} value={form.dialect} options={dialects.map((d) => ({ value: d.id, label: d.label }))} onChange={(v) => set('dialect', v)} className="input" style={{ width: '100%' }} />}</label>
           )}
+          {!server && <div>
+            {text('path', tr('File del database', 'Database file'), { mono: true, placeholder: '~/data/shop.db' })}
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+              <button className="btn" disabled={busy} onClick={() => file(() => pickFile(tr('File del database', 'Database file')))}><FolderOpen size={13} />{tr('Scegli file…', 'Choose file…')}</button>
+              <button className="btn" disabled={busy} onClick={() => file(core.dsCreateFile)}><FilePlus2 size={13} />{tr('Crea nuovo…', 'Create new…')}</button>
+            </div>
+          </div>}
           {server && <>
           <div className="two">{text('host', 'Host', { mono: true })}{text('port', tr('Porta', 'Port'), { mono: true })}</div>
           <div className="two">{text('database', 'Database', { mono: true })}{text('user', tr('Utente', 'User'), { mono: true })}</div>
@@ -114,12 +126,13 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
           {area('roles', tr('Mappa dei ruoli (logico = reale)', 'Role map (logical = actual)'), 'app_owner = shop_dev_owner')}
           <div className="two">{flag('ignore_owner', tr('Ignora i proprietari', 'Ignore owners'))}{flag('ignore_grants', tr('Ignora i permessi (GRANT)', 'Ignore permissions (GRANT)'))}</div>
           </>}
-          <div className="two">{area('include', tr('Includi (un glob per riga)', 'Include (one glob per line)'), 'public.*')}{area('exclude', tr('Escludi (un glob per riga)', 'Exclude (one glob per line)'), 'public.tmp_*')}</div>
+          <div className="two">{area('include', tr('Includi (un glob per riga)', 'Include (one glob per line)'), schemas ? 'public.*' : 'shop_*')}{area('exclude', tr('Escludi (un glob per riga)', 'Exclude (one glob per line)'), schemas ? 'public.tmp_*' : 'tmp_*')}</div>
           {report && (
             <div className="report" ref={(el) => el?.scrollIntoView({ block: 'nearest' })} role="status" aria-label={tr('Esito del test', 'Test result')}>
               {'error' in report ? <span className="field-err" style={{ margin: 0 }}>{report.error}</span> : <>
-                <b style={{ color: 'var(--green)' }}>{tr('Connessione riuscita.', 'Connection successful.')}</b> {kind?.label} {report.version} · {report.latency_ms}{server ? <>{tr(' ms · utente ', ' ms · user ')}<span className="mono">{report.user}</span>
+                <b style={{ color: 'var(--green)' }}>{server ? tr('Connessione riuscita.', 'Connection successful.') : tr('Il file si apre.', 'The file opens.')}</b> {kind?.label} {report.version} · {report.latency_ms}{server ? <>{tr(' ms · utente ', ' ms · user ')}<span className="mono">{report.user}</span>
                 {report.superuser ? ' (superuser)' : ''} · {report.can_create ? tr('può creare schemi', 'can create schemas') : tr('non può creare schemi', 'cannot create schemas')} · {report.read_only ? tr('sessione in sola lettura', 'read-only session') : tr('sessione in scrittura', 'read-write session')} · {report.ssl ? tr('SSL attivo', 'SSL on') : tr('senza SSL', 'without SSL')}</> : ' ms'}
+                {report.warnings?.map((w) => <div key={w} style={{ color: 'var(--yellow)', marginTop: 6 }}>{w}</div>)}
               </>}
             </div>
           )}

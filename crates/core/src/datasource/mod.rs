@@ -193,6 +193,16 @@ impl Datasource {
     }
 }
 
+/// Makes the empty file of a new database, only where there is nothing. Only the app does it, when the
+/// user asks: connecting never makes a file.
+pub fn create_file(path: &Path) -> Result<(), String> {
+    let shown = path.display();
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(drop).map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => crate::tr!("Il file {shown} esiste già: non è stato toccato", "The file {shown} already exists: it was not touched"),
+        _ => format!("{shown}: {e}"),
+    })
+}
+
 fn as_value(x: &impl Serialize) -> serde_norway::Value {
     serde_norway::to_value(x).expect("datasources are always serializable")
 }

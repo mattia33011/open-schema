@@ -16,7 +16,7 @@ export interface FileChange { path: string; before: string | null; after: string
 /** The view structs of src-tauri/src/datasource.rs and the pg crate (not generated). */
 export interface EnvView { name: string; color: string | null; protected: boolean; datasource: string | null }
 export interface DatasourcesView { datasources: Datasource[]; environments: EnvView[]; protected: Record<string, boolean>; baselines: Record<string, BaselineMeta>; path: string }
-export interface TestReport { version: string; latency_ms: number; database: string; user: string; superuser: boolean; can_create: boolean; read_only: boolean; ssl: boolean }
+export interface TestReport { version: string; latency_ms: number; database: string; user: string; superuser: boolean; can_create: boolean; read_only: boolean; ssl: boolean; warnings?: string[] }
 export interface CompareView {
   id: string; name: string; env: string | null; protected: boolean; read_only: boolean; database: string; version: string; ms: number; first: boolean; synced_at: string | null;
   changes: CompareChange[]; ignored: number; unnamed: number; warnings: string[]; uncommitted: string[];
@@ -78,6 +78,8 @@ export const core = {
   dsDelete: (id: string) => invoke<DatasourcesView>('ds_delete', { id }),
   dsPassword: (id: string, password: string | null) => invoke<DatasourcesView>('ds_password', { id, password }),
   dsTest: (ds: Datasource, password: string | null) => invoke<TestReport>('ds_test', { ds, password }),
+  /** Asks where to put a new database in a file and makes it, empty; null if cancelled. */
+  dsCreateFile: () => invoke<string | null>('ds_create_file'),
   targetSet: (env: string, id: string | null) => invoke<DatasourcesView>('target_set', { env, id }),
   tableRead: (id: string, schema: string, name: string, filter: string, limit: number) => invoke<RowsView>('table_read', { id, schema, name, filter, limit }),
   schemas: (id: string) => invoke<SchemaView[]>('schemas_list', { id }),
@@ -128,8 +130,9 @@ export async function pickFolder(title: string): Promise<string | null> {
   return typeof r === 'string' ? r : null;
 }
 
-export async function pickFile(title: string, name: string, extensions: string[]): Promise<string | null> {
-  const r = await open({ directory: false, multiple: false, title, filters: [{ name, extensions }] });
+/** Without `extensions` every file can be chosen. */
+export async function pickFile(title: string, name = '', extensions?: string[]): Promise<string | null> {
+  const r = await open({ directory: false, multiple: false, title, ...(extensions && { filters: [{ name, extensions }] }) });
   return typeof r === 'string' ? r : null;
 }
 
