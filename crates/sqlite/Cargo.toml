@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-sqlite"
-version = "0.1.4"
+version = "0.1.5"
 description = "open-schema SQLite datasources: opening a file, introspection, rows"
 edition.workspace = true
 rust-version.workspace = true
