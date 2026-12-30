@@ -14,10 +14,12 @@ pub mod key;
 pub mod options;
 pub mod serial;
 pub mod sync;
+pub mod unnamed;
 
 pub use key::{object_name, ItemKey, Part};
 pub use options::{follow_project, Attached, PlainTable};
 pub use serial::follow_serials;
+pub use unnamed::follow_names;
 
 use crate::datasource::{glob_match, in_scope, included, role_from_db, Datasource};
 use crate::model::*;
@@ -244,6 +246,15 @@ fn primary_key(lang: &dyn CompareLanguage, s: &Schema, table: &QName) -> Vec<Str
     keys.filter_map(|c| if let ConstraintKind::PrimaryKey { columns } = &c.kind { Some(columns.clone()) } else { None }).next().unwrap_or_default()
 }
 
+/// Without columns a foreign key refers to the primary key, and the database names its columns.
+fn comparable_foreign_key(lang: &dyn CompareLanguage, s: &Schema, f: &ForeignKey) -> ForeignKey {
+    let mut full = f.clone();
+    if full.ref_columns.is_empty() {
+        full.ref_columns = primary_key(lang, s, &f.ref_table);
+    }
+    full
+}
+
 /// The parts of one table present on both sides; `s` is the schema it belongs to.
 fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
@@ -255,11 +266,7 @@ fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, o
         m.insert(Part::Constraint { name: c.name.clone() }, Text { norm: lang.write_constraint(k), show: lang.write_constraint(c) });
     }
     for f in &t.foreign_keys {
-        let mut full = f.clone();
-        // Without columns a foreign key refers to the primary key, and the database names its columns.
-        if full.ref_columns.is_empty() {
-            full.ref_columns = primary_key(lang, s, &f.ref_table);
-        }
+        let full = comparable_foreign_key(lang, s, f);
         m.insert(Part::ForeignKey { name: f.name.clone() }, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) });
     }
     for (i, k) in t.indexes.iter().zip(&k.indexes) {

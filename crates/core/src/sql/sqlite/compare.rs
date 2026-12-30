@@ -80,6 +80,11 @@ impl CompareLanguage for Sqlite {
         false
     }
 
+    /// As `name_parts` makes them.
+    fn may_be_unnamed(&self, name: &str) -> bool {
+        name.trim_end_matches(|c: char| c.is_ascii_digit()).rsplit_once('_').is_some_and(|(_, label)| ["pkey", "key", "check", "fkey"].contains(&label))
+    }
+
     fn leaves_out_comments(&self, sql: &str) -> bool {
         !super::tokens::comments(sql).is_empty()
     }

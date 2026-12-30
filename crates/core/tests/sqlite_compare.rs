@@ -1,7 +1,7 @@
 //! Comparing, checking and writing whole a SQLite schema: only text, no database.
 
 use open_schema_core::compare::sync::{sync_ops, SyncChoice};
-use open_schema_core::compare::{compare, prepare_db, CompareOptions, Comparison};
+use open_schema_core::compare::{compare, follow_names, prepare_db, CompareOptions, Comparison};
 use open_schema_core::datasource::{Datasource, Datasources};
 use open_schema_core::dialect::Dialect;
 use open_schema_core::lint::{lint, usages};
@@ -192,4 +192,42 @@ fn the_whole_script_makes_the_same_database() {
     };
     let c = compared(&made(&script), &made(LIBRARY));
     assert_eq!(ids(&c), ["table:main.noted"], "{:?}", c.changes);
+}
+
+/// The database after `alter`, as SQLite gives it back.
+fn altered(sql: &str, alter: &str) -> Schema {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch(sql).unwrap();
+    db.execute_batch(alter).unwrap();
+    let mut st = db.prepare("SELECT sql || ';' FROM sqlite_schema WHERE sql IS NOT NULL").unwrap();
+    read(&st.query_map([], |r| r.get::<_, String>(0)).unwrap().collect::<Result<Vec<_>, _>>().unwrap().join("\n"))
+}
+
+#[test]
+fn a_constraint_without_a_name_is_the_same_after_a_rename() {
+    const DB: &str = "CREATE TABLE t (id INTEGER PRIMARY KEY, a INT CHECK (a > 0) REFERENCES t, b UNIQUE, CHECK (b > 1), CHECK (b > 1));
+        CREATE TABLE r (t_id REFERENCES t);";
+    let written = |sql: &str| -> String { read(sql).tables.values().map(|t| Dialect::Sqlite.language().unwrap().write_table(t)).collect() };
+    let names = written(DB);
+    assert!(names.contains("CONSTRAINT t_a_check"), "{names}");
+    // The names of the import stay in the Project, or it has none either; the rename is done, or only declared.
+    let table = |s: &str| s.replace("TABLE t ", "TABLE u ").replace("REFERENCES t", "REFERENCES u");
+    let column = |s: &str| s.replace("a INT", "c INT").replace("(a", "(c");
+    for (project, alter) in [
+        (table(&names), "ALTER TABLE t RENAME TO u"),
+        (column(&names), "ALTER TABLE t RENAME COLUMN a TO c"),
+        (table(DB).replace("CREATE TABLE u", "-- @prior t\nCREATE TABLE u"), ""),
+        (column(DB).replace("(id INTEGER PRIMARY KEY,", "(id INTEGER PRIMARY KEY,\n-- @prior a\n"), ""),
+    ] {
+        let (project, mut db) = (read(&project), altered(DB, alter));
+        let differences = |db: &Schema| compare(&project, db, None, &options(&datasource(""))).unwrap().changes;
+        assert!(differences(&db).iter().any(|c| c.rename.is_none()), "{alter}");
+        follow_names(&project, &mut db);
+        assert!(differences(&db).iter().all(|c| c.rename.is_some()), "{alter}: {:?}", differences(&db));
+    }
+    // One that is not the same stays a difference.
+    let mut db = read("CREATE TABLE u (id INTEGER PRIMARY KEY, a INT CHECK (a > 5));");
+    let project = read("CREATE TABLE u (id INTEGER, a INT, CONSTRAINT t_pkey PRIMARY KEY (id), CONSTRAINT t_a_check CHECK (a > 0));");
+    follow_names(&project, &mut db);
+    assert_eq!(ids(&compare(&project, &db, None, &options(&datasource(""))).unwrap()), ["constraint:main.u:t_a_check", "constraint:main.u:u_a_check"]);
 }
