@@ -103,10 +103,12 @@ async fn the_app_is_tested_on_a_real_plan() {
     done.ms = 1900;
     done.steps.iter_mut().for_each(|s| s.ms = 1);
     done.verifications.iter_mut().for_each(|v| v.ms = 1);
-    let found = serde_json::to_string_pretty(&serde_json::json!({ "changes": c.cmp.changes, "plans": plans, "outcome": done })).unwrap() + "\n";
+    let found = serde_json::json!({ "changes": c.cmp.changes, "plans": plans, "outcome": done });
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../app/src/e2e/sqlite_apply.json");
     if std::env::var_os("UPDATE").is_some() {
-        std::fs::write(file, &found).unwrap();
+        std::fs::write(file, serde_json::to_string_pretty(&found).unwrap() + "\n").unwrap();
     }
-    assert_eq!(std::fs::read_to_string(file).unwrap().replace("\r\n", "\n"), found);
+    // Not the texts: the order of the keys depends on what else is compiled.
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    assert!(kept == found, "app/src/e2e/sqlite_apply.json is out of date: UPDATE=1 cargo test -p open-schema-sqlite --test app");
 }
