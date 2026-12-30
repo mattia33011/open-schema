@@ -1,5 +1,6 @@
 //! SQLite's [`Language`]: files are read with `syntaqlite` and written from the model.
 
+mod check;
 mod compare;
 mod names;
 mod plan;
@@ -16,7 +17,7 @@ use super::Language;
 use crate::dialect::Dialect;
 use crate::model::*;
 use read::spell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub struct Sqlite;
@@ -50,7 +51,7 @@ impl Language for Sqlite {
             }
         }
         let tables: Vec<String> = schema.tables.keys().map(|q| q.name.clone()).collect();
-        let columns: std::collections::BTreeMap<QName, Vec<String>> = schema.tables.iter().map(|(q, t)| (q.clone(), t.columns.iter().map(|c| c.name.clone()).collect())).collect();
+        let columns: BTreeMap<QName, Vec<String>> = schema.tables.iter().map(|(q, t)| (q.clone(), t.columns.iter().map(|c| c.name.clone()).collect())).collect();
         for fk in schema.tables.values_mut().flat_map(|t| &mut t.foreign_keys) {
             spell(&mut fk.ref_table.name, &tables);
             let of = columns.get(&fk.ref_table).map_or(&[][..], Vec::as_slice);
@@ -124,6 +125,10 @@ impl Language for Sqlite {
 
     fn same_name(&self, a: &QName, b: &QName) -> bool {
         a.schema == b.schema && a.name.eq_ignore_ascii_case(&b.name)
+    }
+
+    fn refused(&self, tables: &BTreeMap<QName, Table>, texts: &[Opaque]) -> BTreeSet<String> {
+        check::refused(tables, texts)
     }
 
     fn quote(&self, name: &str) -> String {
