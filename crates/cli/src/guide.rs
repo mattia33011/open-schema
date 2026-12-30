@@ -1,11 +1,16 @@
 //! What a coding agent must know about a Project: the `AGENTS.md` section and the MCP prompt
 //! `open-schema-guide` share this text (SPEC §7.3).
 
-pub const GUIDE: &str = "\
+use open_schema_core::dialect::Dialect;
+use open_schema_core::project::{Config, CONFIG_FILE};
+use std::path::Path;
+
+/// `{DATABASE}`: see [`guide`].
+const GUIDE: &str = "\
 ## open-schema
 
 This folder is an open-schema Project. The database model lives in Schema SQL files \
-(`schema/<schema>/<table>.sql`, PostgreSQL syntax, one table per file, with its indexes, foreign \
+(`schema/<schema>/<table>.sql`, {DATABASE} syntax, one table per file, with its indexes, foreign \
 keys and comments), diagrams in `diagrams/*.yaml`, settings in `open-schema.yaml`.
 
 - **Change the model through the `open-schema` MCP server** when it is available: `overview`, \
@@ -15,13 +20,24 @@ environment, when the user allowed agents on it. A batch is all-or-nothing, file
 renames also update foreign keys, indexes and diagrams.
 - Rename with `RenameTable` / `RenameColumn` (or keep a `-- @prior <old name>` line above the \
 object): the database migration then renames instead of dropping data.
-- Editing the files directly also works: keep one table per file and PostgreSQL syntax, then run \
+- Editing the files directly also works: keep one table per file and {DATABASE} syntax, then run \
 `open-schema lint`.
 - Every change you make is marked for the user's review. Never edit or remove `-- @ai …` lines or \
 `ai:` keys, and never touch `.open-schema/`.
 - You cannot apply changes to a database, accept or reject reviews, see credentials or run Git \
 through open-schema: the user does that in the app.
 ";
+
+/// The text for a Project of this dialect.
+pub fn guide(dialect: Dialect) -> String {
+    GUIDE.replace("{DATABASE}", dialect.label())
+}
+
+/// The dialect of the Project at `root`. The default one where there is none, or its file cannot be read.
+pub fn dialect_at(root: &Path) -> Dialect {
+    let text = std::fs::read_to_string(root.join(CONFIG_FILE)).unwrap_or_default();
+    Config::parse(&text).map(|c| c.dialect).unwrap_or_default()
+}
 
 /// First message of an "Analizza" session and the MCP prompt `analyze` (SPEC §7.2): the agent
 /// collects what it needs with the read tools and changes nothing before the user agrees.
