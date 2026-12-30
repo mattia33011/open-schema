@@ -131,7 +131,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .react-flow__handle.target { pointer-events: all; }
 .tnode .react-flow__handle-right { right: 3px; } .tnode .react-flow__handle-left { left: 3px; }
 .react-flow .react-flow__attribution { background: transparent; } .react-flow__attribution a { color: var(--faint); }
-.tnode { position: relative; width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; animation: rise .45s cubic-bezier(.2,.8,.2,1) both; transition: border-color .2s; font: 11px var(--mono); color: var(--text); box-shadow: var(--shadow-node); }
+.tnode { position: relative; width: 100%; background: var(--panel); border: 1px solid var(--border); border-radius: 18px; overflow: hidden; animation: rise .45s cubic-bezier(.2,.8,.2,1) both; transition: border-color .2s; font: 12px var(--mono); color: var(--text); box-shadow: var(--shadow-node); }
 .tnode.bad { border-color: var(--red); }
 .tnode.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .tnode.ghost { border-style: dashed; border-color: var(--accent); opacity: .8; }
@@ -142,7 +142,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .tnode-h svg { color: var(--sc); }
 .trow { position: relative; display: grid; grid-template-columns: 14px 1fr auto auto; align-items: center; gap: 6px; height: 24px; padding: 0 10px; }
 .trow.hl { background: var(--accent-soft); }
-.trow .t { color: var(--muted); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trow .pk { color: var(--sc); }
+.trow .flag { padding: 0 1px; font-size: 9.5px; color: var(--faint); background: none; }
+.trow .t { color: var(--muted); max-width: 131px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow.bad .t { color: var(--yellow); }
 .edge-tip { position: absolute; padding: 10px 12px; background: var(--panel-2); border: 1px solid var(--border-strong); border-radius: var(--r-field); box-shadow: 0 8px 24px rgba(0,0,0,.35); font: 11px var(--mono); pointer-events: none; white-space: nowrap; }
 .edge-tip b { font-weight: 600; }

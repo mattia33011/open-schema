@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, test } from 'vitest';
 import type { ProjectView, Table } from '../api/bindings';
-import { textType, diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
+import { relatedTables, textType, diagramFolders, folderError, movedPath, schemaColor, applyPatch, areaBox, cachedAutoLayout, column, createOps, diagramList, layoutOps, searchTables, fkColumns, flagsOf, freeName, freeSpot, autoLayout, layoutOf, MAIN_DIAGRAM, nameError, newDiagramPath, newTable, nodeSize, parseKey, placeOps, qkey, refColumns, schemasOf, tablesOf, tablesWithErrors, tkey, visibleColumns } from './model';
 import { defaultSchema, hasSchemas, showSchemas, shown } from './names';
 import { SQLITE } from '../e2e/dialects';
 import { targetLabel } from './review';
@@ -123,6 +123,20 @@ describe('placement', () => {
     for (const p of boxes) for (const q of boxes) if (p !== q) expect(p.x + p.w <= q.x || q.x + q.w <= p.x || p.y + p.h <= q.y || q.y + q.h <= p.y).toBe(true);
     // Fewer rows shown, smaller nodes.
     expect(autoLayout([a], () => []).get('public.a')).toBeDefined();
+  });
+
+  test('tables without relations stay beside the others, in a grid', () => {
+    const a = table('public', 'a'), b = table('public', 'b', { foreign_keys: [fk('public.a')] });
+    const loose = Array.from({ length: 40 }, (_, i) => table('public', `loose_${i}`));
+    const all = [...loose, a, b], pos = autoLayout(all);
+    expect([...relatedTables(all)].sort()).toEqual(['public.a', 'public.b']);
+    const right = pos.get('public.b')!.x + nodeSize(b).w;
+    const boxes = loose.map((t) => ({ ...pos.get(tkey(t))!, ...nodeSize(t) }));
+    expect(Math.min(...boxes.map((p) => p.x))).toBeGreaterThan(right);
+    const w = Math.max(...boxes.map((p) => p.x + p.w)) - Math.min(...boxes.map((p) => p.x)), h = Math.max(...boxes.map((p) => p.y + p.h));
+    expect(w).toBeGreaterThan(h); // not one long column
+    for (const p of boxes) for (const q of boxes) if (p !== q) expect(p.x + p.w <= q.x || q.x + q.w <= p.x || p.y + p.h <= q.y || q.y + q.h <= p.y).toBe(true);
+    expect(autoLayout(loose).get('public.loose_0')).toEqual({ x: 20, y: 40 });
   });
 
   test('the auto-layout is reused until a table without a position changes size', () => {
