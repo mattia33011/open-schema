@@ -141,6 +141,9 @@ fn the_guide_names_the_database_of_the_project() {
         let p = a.request("prompts/get", json!({ "name": "open-schema-guide" }));
         let guide = p["result"]["messages"][0]["content"]["text"].as_str().unwrap();
         assert_eq!(guide, a.instructions);
+        let tools = a.request("tools/list", json!({}));
+        let edit = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "edit").unwrap();
+        assert!(edit["description"].as_str().unwrap().contains("DDL of the Project's database") && !edit.to_string().contains("PostgreSQL DDL"));
         assert!(guide.matches(name).count() == 2 && !guide.contains(other), "{guide}");
 
         // The section of `AGENTS.md` and `agent-setup` have the same text.

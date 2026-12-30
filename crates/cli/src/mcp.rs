@@ -157,7 +157,7 @@ pub struct DialectParams {
     pub dialect: Dialect,
 }
 
-/// Adds new objects written as PostgreSQL DDL: `CREATE TABLE` (with its constraints, indexes,
+/// Adds new objects written as DDL of the Project's database: `CREATE TABLE` (with its constraints, indexes,
 /// foreign keys and `COMMENT ON`), views, functions, triggers, types. Names already in the Project
 /// are refused: change existing tables with the other operations or `SetTableSql`.
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -581,7 +581,7 @@ impl Server {
         Ok(Json(StatsResult { database: c.database, stats: serde_json::to_value(st).map_err(|e| e.to_string())? }))
     }
 
-    #[tool(description = "Change the model with one all-or-nothing batch of operations, the same as the app's: CreateTable, RenameTable, DropTable, AddColumn, AlterColumn, RenameColumn, DropColumn, MoveColumn, AddConstraint, DropConstraint, AddForeignKey, DropForeignKey, AddIndex, DropIndex, SetComment, SetAnnotations, SetTableSql (replace a table with new SQL text), AddObjects (views, functions…), plus `{\"op\":\"Sql\",\"sql\":\"CREATE TABLE …\"}` to add new objects written as PostgreSQL DDL (the easiest way to create tables). Renames keep `@prior` and update foreign keys, indexes and diagrams. Every change is marked for the user's review. Lint problems do not block the edit and are returned.", annotations(destructive_hint = true, idempotent_hint = false))]
+    #[tool(description = "Change the model with one all-or-nothing batch of operations, the same as the app's: CreateTable, RenameTable, DropTable, AddColumn, AlterColumn, RenameColumn, DropColumn, MoveColumn, AddConstraint, DropConstraint, AddForeignKey, DropForeignKey, AddIndex, DropIndex, SetComment, SetAnnotations, SetTableSql (replace a table with new SQL text), AddObjects (views, functions…), plus `{\"op\":\"Sql\",\"sql\":\"CREATE TABLE …\"}` to add new objects written as DDL of the Project's database (the easiest way to create tables). Renames keep `@prior` and update foreign keys, indexes and diagrams. Every change is marked for the user's review. Lint problems do not block the edit and are returned.", annotations(destructive_hint = true, idempotent_hint = false))]
     pub async fn edit(&self, Parameters(p): Parameters<EditParams>, ctx: RequestContext<RoleServer>) -> Result<Json<EditResult>, String> {
         let schema = Project::open(&self.root)?.schema;
         let ops = edit_ops(&schema, p.ops)?;
