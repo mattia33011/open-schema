@@ -33,6 +33,8 @@ describe('cardinality', () => {
     expect(optional(t('c'), fk(['code']))).toBe(false);
     expect(optional(t('c'), fk(['code', 'ref']))).toBe(true);
     expect(optional(t('c'), fk(['gone']))).toBe(true);
+    // A column of the primary key does not, even when the file does not say NOT NULL.
+    expect(optional(t('c', { constraints: [pk('ref')] }), fk(['ref']))).toBe(false);
   });
 });
 

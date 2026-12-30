@@ -2,7 +2,7 @@
 import dagre from '@dagrejs/dagre';
 import type { Area, Capabilities, Column, Diagram, Entity, Issue, Op, Patch, ProjectView, QName, Show, Table } from '../api/bindings';
 import { tr } from './lang';
-import { defaultSchema, shown } from './names';
+import { defaultSchema, hasSchemas, shown } from './names';
 
 export const MAIN_DIAGRAM = 'diagrams/main.yaml';
 
@@ -29,6 +29,19 @@ export function parseKey(key: string, tables: Table[] = []): QName {
 
 export const pkColumns = (t: Table): string[] =>
   t.constraints.flatMap((c) => ('PrimaryKey' in c.kind ? c.kind.PrimaryKey.columns : []));
+
+/**
+ * Whether a column can hold NULL. One of the primary key cannot, except on SQLite (the database without
+ * schemas): there it can, unless the table is STRICT or WITHOUT ROWID or the column is the `rowid` itself.
+ */
+export function acceptsNull(t: Table, col: string): boolean {
+  const c = t.columns.find((x) => x.name === col);
+  if (!c) return true;
+  const key = pkColumns(t);
+  if (c.not_null || !key.includes(col)) return !c.not_null;
+  const strict = (t.native_options ?? []).some((o) => /^(STRICT|WITHOUT ROWID)$/i.test(o));
+  return !hasSchemas() && !strict && !(key.length === 1 && c.data_type.toUpperCase() === 'INTEGER');
+}
 
 export const fkColumns = (t: Table): string[] => t.foreign_keys.flatMap((f) => f.columns);
 
