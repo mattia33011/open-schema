@@ -29,6 +29,22 @@ fn object_kind(k: &ItemKey) -> Option<&str> {
     }
 }
 
+/// Whether the item is a whole table: what belongs to it comes and goes with it.
+fn is_table(k: &ItemKey) -> bool {
+    matches!(&k.part, Part::Table) || matches!(&k.part, Part::Object { object } if object == "table")
+}
+
+/// The parts of the table that are kept as text and compared one by one.
+fn table_parts<'a>(s: &'a Schema, q: &'a QName) -> impl Iterator<Item = &'a Opaque> {
+    let lang = s.dialect.compare_language().ok();
+    s.opaque.iter().filter(move |o| o.name.as_ref() == Some(q) && lang.is_some_and(|l| l.table_part(o).is_some()))
+}
+
+fn drop_table_parts(s: &mut Schema, q: &QName) {
+    let Ok(lang) = s.dialect.compare_language() else { return };
+    s.opaque.retain(|o| o.name.as_ref() != Some(q) || lang.table_part(o).is_none());
+}
+
 fn matches_object(o: &Opaque, k: &ItemKey, kind: &str) -> bool {
     o.name.as_ref() == Some(&k.name) && group_kind(&o.kind) == kind
 }
@@ -36,6 +52,11 @@ fn matches_object(o: &Opaque, k: &ItemKey, kind: &str) -> bool {
 pub fn get_part(s: &Schema, k: &ItemKey) -> Option<PartValue> {
     if let Some(kind) = object_kind(k) {
         let v: Vec<Opaque> = s.opaque.iter().filter(|o| matches_object(o, k, kind)).cloned().collect();
+        return (!v.is_empty()).then_some(PartValue::Opaque(v));
+    }
+    if let Part::TablePart { .. } = &k.part {
+        let lang = s.dialect.compare_language().ok()?;
+        let v: Vec<Opaque> = table_parts(s, &k.name).filter(|o| lang.table_part(o).as_ref() == Some(&k.part)).cloned().collect();
         return (!v.is_empty()).then_some(PartValue::Opaque(v));
     }
     let t = s.tables.get(&k.name)?;
@@ -51,6 +72,17 @@ pub fn get_part(s: &Schema, k: &ItemKey) -> Option<PartValue> {
 
 /// Replaces (or with `None` removes) one item. A part of a missing table creates the table empty.
 pub fn set_part(s: &mut Schema, k: &ItemKey, v: Option<PartValue>) {
+    if is_table(k) && v.is_none() {
+        drop_table_parts(s, &k.name);
+    }
+    if let Part::TablePart { .. } = &k.part {
+        let Ok(lang) = s.dialect.compare_language() else { return };
+        s.opaque.retain(|o| o.name.as_ref() != Some(&k.name) || lang.table_part(o).as_ref() != Some(&k.part));
+        if let Some(PartValue::Opaque(v)) = v {
+            s.opaque.extend(v);
+        }
+        return;
+    }
     if let Some(kind) = object_kind(k) {
         s.opaque.retain(|o| !matches_object(o, k, kind));
         if let Some(PartValue::Opaque(v)) = v {
@@ -224,6 +256,7 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
     let mut tables: BTreeSet<QName> = BTreeSet::new();
     let mut work = project.clone();
     let mut objects: BTreeMap<ItemKey, (String, String)> = BTreeMap::new();
+    let mut parts: BTreeSet<(QName, String)> = BTreeSet::new();
     for ch in chosen(cmp, &c.import) {
         if ch.side == Side::Project {
             return Err(crate::tr!("{} è una modifica del Progetto: si porta nel database con Applica", "{} is a change of the Project: it goes to the database with Apply", ch.id));
@@ -259,7 +292,17 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
                 }
             }
         }
+        // A table that only one side has comes, or goes, with what belongs to it.
+        if is_table(&ch.key) && (ch.project.is_none() || ch.db.is_none() || split) {
+            parts.extend(table_parts(&work, &ch.key.name).chain(table_parts(db, &ch.key.name)).map(|o| (ch.key.name.clone(), o.kind.clone())));
+            drop_table_parts(&mut work, &ch.key.name);
+            work.opaque.extend(table_parts(db, &ch.key.name).cloned());
+        }
         match &ch.key.part {
+            Part::TablePart { object, .. } => {
+                set_part(&mut work, &ch.key, get_part(db, &ch.key));
+                parts.insert((ch.key.name.clone(), object.clone()));
+            }
             Part::Grants | Part::Object { .. } => {
                 let sql = match get_part(db, &ch.key) {
                     Some(PartValue::Opaque(v)) => v.iter().filter(|o| !unmanaged_role(lang, project, o)).map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n"),
@@ -302,6 +345,10 @@ pub fn sync_ops(project: &Schema, db: &Schema, cmp: &Comparison, c: &SyncChoice)
     for (k, (kind, sql)) in objects {
         ops.push(ModelOp::ReplaceObjects { kind, name: k.name, sql });
     }
+    for (name, kind) in parts {
+        let sql = work.opaque.iter().filter(|o| o.kind == kind && o.name.as_ref() == Some(&name)).map(|o| terminate(&o.sql)).collect::<Vec<_>>().join("\n\n");
+        ops.push(ModelOp::ReplaceObjects { kind, name, sql });
+    }
     Ok(ops)
 }
 
@@ -313,7 +360,8 @@ pub fn follow_created_again(b: &mut Baseline, project: &Schema, db_after: &Schem
     let changed: BTreeSet<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
     for o in project.opaque.iter().filter(|o| ran.iter().any(|s| s.trim_end_matches(';') == o.sql.trim_end().trim_end_matches(';'))) {
         let Some(name) = o.name.clone() else { continue };
-        let k = ItemKey::new(name, Part::Object { object: o.kind.clone() });
+        let part = project.dialect.compare_language().ok().and_then(|l| l.table_part(o)).unwrap_or_else(|| Part::Object { object: o.kind.clone() });
+        let k = ItemKey::new(name, part);
         if !changed.contains(&k.id()) {
             copy(&mut b.db, db_after, &k);
         }
@@ -322,6 +370,10 @@ pub fn follow_created_again(b: &mut Baseline, project: &Schema, db_after: &Schem
 
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
     set_part(into, k, get_part(from, k));
+    if is_table(k) {
+        drop_table_parts(into, &k.name);
+        into.opaque.extend(table_parts(from, &k.name).cloned());
+    }
     // The owner of a sequence is stated apart, without a name.
     if let (Some("sequence"), Ok(lang)) = (object_kind(k), from.dialect.compare_language()) {
         let its = |o: &Opaque| lang.read_sequence_owner(o).is_some_and(|(q, _)| q == k.name);

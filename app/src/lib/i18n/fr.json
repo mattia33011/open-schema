@@ -799,6 +799,8 @@
  "{0}foreign key {1}": "{0}clé étrangère {1}",
  "{0}index {1}": "{0}index {1}",
  "{0}permissions": "{0}permissions",
+ "{0}policy {1}": "{0}policy {1}",
+ "{0}row level security": "{0}sécurité au niveau des lignes",
  "· you now have ": "· vous avez actuellement la ",
  "— no result —": "— aucun résultat —",
  "… and others: ": "… et d’autres : ",

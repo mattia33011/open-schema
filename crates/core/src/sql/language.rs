@@ -1,7 +1,7 @@
 //! The language side of a dialect: everything about its SQL that needs no database.
 
 use super::read::Stmt;
-use crate::compare::ItemKey;
+use crate::compare::{ItemKey, Part};
 use crate::dialect::Dialect;
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames};
@@ -182,6 +182,22 @@ pub trait CompareLanguage: Language {
     fn is_plain_index(&self, index: &Index) -> bool;
     /// The trigger with every mention of the table `from` changed to `to`.
     fn rename_table_in_trigger(&self, definition: &str, from: &QName, to: &QName) -> Result<String, String>;
+    /// The part of its table that a statement kept as text is, as a policy; `None` for any other.
+    fn table_part(&self, _o: &Opaque) -> Option<Part> {
+        None
+    }
+    /// Such a part as compared; `s` is the schema it belongs to.
+    fn comparable_table_part(&self, _o: &Opaque, _s: &Schema, _domains: &Domains) -> Option<String> {
+        None
+    }
+    /// The statement with the roles it names changed by `role`; `None` when it stays as it is.
+    fn table_part_roles(&self, _sql: &str, _role: &dyn Fn(&str) -> String) -> Option<String> {
+        None
+    }
+    /// The statement after a column of its table has a new name.
+    fn rename_column_in_table_part(&self, _sql: &str, _from: &str, _to: &str) -> Option<String> {
+        None
+    }
     /// Whether the database writes the object again in its own words instead of keeping the text it was given.
     fn rewrites(&self, _kind: &str, _sql: &str) -> bool {
         false

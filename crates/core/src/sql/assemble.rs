@@ -59,7 +59,8 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
         }))
         .collect();
     named.sort_by_key(|(_, kind)| rank(kind)); // the last one stays
-    let opaque_kinds: std::collections::BTreeMap<QName, String> = named.into_iter().collect();
+    // A policy of a table says nothing of how the table is kept.
+    let opaque_kinds: std::collections::BTreeMap<QName, String> = named.into_iter().filter(|(_, kind)| !super::table_parts::KINDS.contains(&kind.as_str())).collect();
 
     for (file, stmt) in rest {
         let Stmt { item, sql, annotations, line } = stmt;

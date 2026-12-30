@@ -302,7 +302,7 @@ role_map?: { [key in string]: string }, ignore_owner?: boolean, ignore_grants?: 
  */
 include?: Array<string>, exclude?: Array<string>, };
 
-export type Part = { "kind": "Table" } | { "kind": "Column", name: string, } | { "kind": "Constraint", name: string, } | { "kind": "ForeignKey", name: string, } | { "kind": "Index", name: string, } | { "kind": "Props" } | { "kind": "Grants" } | { "kind": "Object", object: string, };
+export type Part = { "kind": "Table" } | { "kind": "Column", name: string, } | { "kind": "Constraint", name: string, } | { "kind": "ForeignKey", name: string, } | { "kind": "Index", name: string, } | { "kind": "Props" } | { "kind": "Grants" } | { "kind": "TablePart", object: string, name: string, } | { "kind": "Object", object: string, };
 
 export type ItemKey = { name: QName, part: Part, };
 

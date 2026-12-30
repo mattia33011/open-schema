@@ -389,7 +389,7 @@ fn type_in_use(s: &Schema, q: &QName, stale: &BTreeSet<(String, QName)>) -> bool
 }
 
 /// What one item creates, changes or removes, as far as other items can depend on it.
-enum Thing {
+pub(super) enum Thing {
     Relation(QName),
     Type(QName),
     Column(QName, String),
@@ -407,9 +407,9 @@ impl Thing {
 
 /// The relations and column names a statement reads.
 #[derive(Default)]
-struct Refs {
-    relations: BTreeSet<QName>,
-    columns: BTreeSet<String>,
+pub(super) struct Refs {
+    pub(super) relations: BTreeSet<QName>,
+    pub(super) columns: BTreeSet<String>,
     /// `*`: any column of them.
     star: bool,
     /// Referenced by a foreign key that does not name the columns: any column of these.
@@ -417,7 +417,7 @@ struct Refs {
 }
 
 impl Refs {
-    fn add(&mut self, sql: &str) {
+    pub(super) fn add(&mut self, sql: &str) {
         fn strings<'a>(v: &'a serde_json::Value, out: &mut Vec<&'a str>) {
             match v {
                 serde_json::Value::Object(m) => {
@@ -469,7 +469,7 @@ impl Refs {
         }
     }
 
-    fn uses(&self, t: &Thing) -> bool {
+    pub(super) fn uses(&self, t: &Thing) -> bool {
         match t {
             Thing::Relation(q) => self.relations.contains(q),
             Thing::Column(q, c) => self.whole.contains(q) || (self.relations.contains(q) && (self.star || self.columns.contains(c))),
@@ -1034,7 +1034,7 @@ fn retyped_columns(from: &Schema, to: &Schema, renames: &Renames, sets: bool) ->
     out
 }
 
-/// [`super::Language::held_columns`]: the columns that change type or go away while a policy uses them, or a
+/// [`super::Language::held_columns`]: the columns that go away while a policy uses them, or change while a
 /// function that cannot be dropped, which PostgreSQL refuses.
 pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames, version: Option<&str>) -> Vec<(QName, String, String)> {
     let mut out = vec![];
@@ -1064,25 +1064,7 @@ pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames, versio
             }
         }
     }
-    for o in from.opaque.iter().filter(|o| o.name.is_none() && o.sql.to_uppercase().contains("POLICY")) {
-        let Ok(parsed) = pg_query::parse(&o.sql, 0) else { continue };
-        let Some(NodeEnum::CreatePolicyStmt(p)) = parsed.protobuf.stmts.first().and_then(|s| s.stmt.as_ref()?.node.clone()) else { continue };
-        let mut used = Refs::default();
-        used.add(&o.sql);
-        for (q, a) in &from.tables {
-            let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
-            let Some(b) = to.tables.get(now).filter(|_| used.relations.contains(q)) else { continue };
-            let again = cur.tables.get(now).map(|a| created_again(a, b, sets_expression(version))).unwrap_or_default();
-            for c in &a.columns {
-                let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
-                let changes = b.columns.iter().find(|x| x.name == *name).is_none_or(|x| retypes(c, x) || again.contains_key(name));
-                if changes && used.columns.contains(&c.name) {
-                    let by = &p.policy_name;
-                    out.push((q.clone(), c.name.clone(), crate::tr!("La policy {by} usa la colonna: eliminala, applica la modifica e ricreala a mano", "The policy {by} uses the column: drop it, apply the change and create it again by hand")));
-                }
-            }
-        }
-    }
+    out.extend(super::table_parts::held_columns(from, to, renames));
     out
 }
 
@@ -1116,6 +1098,7 @@ pub(super) fn follow_types(from: &Schema, to: &mut Schema, project: &Schema, ren
     if read.is_empty() {
         return;
     }
+    super::table_parts::follow(&read, &cur, to, project, unchanged);
     let objects = groups(&cur);
     let users: Vec<(String, QName)> = views_reading(&read, &objects).into_iter().chain(others_reading(&read, &objects)).filter(|(k, q)| unchanged(&key(q, Part::Object { object: k.clone() }))).collect();
     // The owner and the comments stay as they are.
