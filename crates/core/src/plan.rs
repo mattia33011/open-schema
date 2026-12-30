@@ -98,6 +98,8 @@ pub struct Verification {
 pub struct Check {
     /// The statement of the step.
     pub step: String,
+    /// Id of the compare item the rows are about.
+    pub item: String,
     /// Where the rows are, with the names of today.
     pub table: QName,
     pub filter: String,
@@ -108,6 +110,7 @@ pub struct Check {
     /// Nothing runs until these rows are corrected; otherwise their values change, and it is confirmed.
     pub blocks: bool,
     /// How many, once counted.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub rows: Option<i64>,
 }
 
@@ -118,17 +121,23 @@ pub struct Check {
 pub struct Rebuild {
     /// The item its steps have.
     pub item: String,
+    /// Its name as people read it.
     pub table: String,
     /// The table of today.
     pub was: QName,
     /// Counts its rows.
     pub count: String,
     /// How many are copied, once counted.
+    #[cfg_attr(feature = "ts", ts(type = "number | null"))]
     pub rows: Option<i64>,
     /// The `--` comments in its text, that go with it.
     pub comments: u32,
     /// The chosen items it carries out: they have no step of their own.
     pub items: Vec<String>,
+    /// The ones that cannot be done in place: why it is made again.
+    pub because: Vec<String>,
+    /// The ones whose values go.
+    pub loses: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

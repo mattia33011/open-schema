@@ -396,7 +396,7 @@ mod tests {
     fn only_fully_applied_items_count() {
         let o = Outcome { steps: vec![so("a", Status::Ok), so("b", Status::Ok), so("b", Status::Failed), so("c", Status::Skipped), so("a", Status::Ok)], ms: 3, ..Outcome::default() };
         use open_schema_core::model::QName;
-        let rebuild = |item: &str| open_schema_core::plan::Rebuild { item: item.into(), table: "t".into(), was: QName::new("main", "t"), count: "ROWS".into(), rows: None, comments: 0, items: vec![format!("{item}1"), format!("{item}2")] };
+        let rebuild = |item: &str| open_schema_core::plan::Rebuild { item: item.into(), table: "t".into(), was: QName::new("main", "t"), count: "ROWS".into(), rows: None, comments: 0, items: vec![format!("{item}1"), format!("{item}2")], because: vec![], loses: vec![] };
         assert_eq!(applied_items(&o, &Plan { rebuilds: vec![rebuild("a"), rebuild("b")], ..Plan::default() }), ["a", "a1", "a2"]);
     }
 

@@ -219,6 +219,18 @@ pub struct CompareView {
     warnings: Vec<String>,
     /// Files with uncommitted changes (warned on protected environments).
     uncommitted: Vec<String>,
+    /// Of a database in a file: where it is, and its size in bytes.
+    path: Option<String>,
+    size: Option<u64>,
+    /// How many of the tables that differ have `--` comments in the text of the database, never imported.
+    commented: u32,
+}
+
+/// The file itself, not a link to it: the backup is made beside it.
+fn file_of(ds: &Datasource) -> Option<std::path::PathBuf> {
+    ds.path.as_ref()?;
+    let path = ds.file().ok()?;
+    Some(if path.is_symlink() { path.canonicalize().unwrap_or(path) } else { path })
 }
 
 #[derive(Serialize)]
@@ -265,6 +277,8 @@ pub async fn compare_run(state: State<'_, AppState>, pending: State<'_, Pending>
     target.ds.scope = schemas;
     let secrets = Secrets { keyring: &OsKeyring, pgpass: pgpass_path(&vars), env: &vars };
     let (conn, c) = run_compare(driver(target.ds.dialect)?, &project, target, &secrets).await?;
+    let file = file_of(&c.target.ds);
+    let differs = |q: &open_schema_core::model::QName| c.cmp.changes.iter().any(|x| x.key.name == *q && x.db.is_some());
     let v = CompareView {
         id: c.target.ds.id.clone(),
         name: c.target.ds.label().to_string(),
@@ -281,6 +295,9 @@ pub async fn compare_run(state: State<'_, AppState>, pending: State<'_, Pending>
         unnamed: c.cmp.unnamed,
         warnings: c.warnings.clone(),
         uncommitted: uncommitted(&project.root),
+        size: file.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len()),
+        path: file.map(|p| p.display().to_string()),
+        commented: c.commented.iter().filter(|(q, _)| differs(q)).count() as u32,
     };
     *pending.lock().await = Some(Current { conn, compared: c, plan: None });
     Ok(v)

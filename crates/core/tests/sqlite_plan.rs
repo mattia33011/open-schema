@@ -130,7 +130,7 @@ fn what_is_done_in_place_and_what_needs_a_rebuild() {
                 let _ = db.execute(&format!("INSERT INTO \"{}\" ({}) VALUES ({})", t.name.name, columns.join(", "), vec!["5"; columns.len()].join(", ")), []);
             }
             let p = applied(&db, after, version);
-            let mut out: Vec<String> = p.rebuilds.iter().map(|r| r.table.clone()).chain(p.excluded.iter().map(|(id, _)| format!("!{id}"))).collect();
+            let mut out: Vec<String> = p.rebuilds.iter().map(|r| r.item.trim_start_matches("table:").to_string()).chain(p.excluded.iter().map(|(id, _)| format!("!{id}"))).collect();
             out.sort_by_key(|x| (x.starts_with('!'), x.clone()));
             assert_eq!(out.join(" "), expected, "{version:?}\n{before}\n{after}\n{:?}", p.excluded);
             assert!(p.excluded.iter().all(|(_, why)| !why.is_empty()));

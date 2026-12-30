@@ -1,0 +1,1004 @@
+{
+  "changes": [
+    {
+      "blocked": null,
+      "db": "email TEXT",
+      "id": "column:main.customer.email",
+      "key": {
+        "name": {
+          "name": "customer",
+          "schema": "main"
+        },
+        "part": {
+          "kind": "Column",
+          "name": "email"
+        }
+      },
+      "maybe_same": false,
+      "project": "email TEXT NOT NULL",
+      "rename": null,
+      "side": "Project"
+    },
+    {
+      "blocked": null,
+      "db": "phone TEXT",
+      "id": "column:main.customer.phone",
+      "key": {
+        "name": {
+          "name": "customer",
+          "schema": "main"
+        },
+        "part": {
+          "kind": "Column",
+          "name": "phone"
+        }
+      },
+      "maybe_same": false,
+      "project": null,
+      "rename": null,
+      "side": "Project"
+    },
+    {
+      "blocked": null,
+      "db": "points TEXT",
+      "id": "column:main.customer.points",
+      "key": {
+        "name": {
+          "name": "customer",
+          "schema": "main"
+        },
+        "part": {
+          "kind": "Column",
+          "name": "points"
+        }
+      },
+      "maybe_same": false,
+      "project": "points INTEGER",
+      "rename": null,
+      "side": "Project"
+    },
+    {
+      "blocked": null,
+      "db": null,
+      "id": "column:main.order.note",
+      "key": {
+        "name": {
+          "name": "order",
+          "schema": "main"
+        },
+        "part": {
+          "kind": "Column",
+          "name": "note"
+        }
+      },
+      "maybe_same": false,
+      "project": "note TEXT",
+      "rename": null,
+      "side": "Project"
+    },
+    {
+      "blocked": null,
+      "db": null,
+      "id": "table:main.coupon",
+      "key": {
+        "name": {
+          "name": "coupon",
+          "schema": "main"
+        },
+        "part": {
+          "kind": "Table"
+        }
+      },
+      "maybe_same": false,
+      "project": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);\n",
+      "rename": null,
+      "side": "Project"
+    }
+  ],
+  "outcome": {
+    "backup": "/data/shop.backup-2026-12-30-101500.db",
+    "ms": 1900,
+    "ok": true,
+    "steps": [
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "before",
+        "rows": null,
+        "sql": "PRAGMA foreign_keys = OFF;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "column:main.order.note",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "ALTER TABLE \"order\" ADD COLUMN note TEXT;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "CREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "CREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "PRAGMA legacy_alter_table = ON;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "ALTER TABLE customer RENAME TO customer_old;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "PRAGMA legacy_alter_table = OFF;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "CREATE TABLE customer (\n  id INTEGER,\n  email TEXT,\n  phone TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": 3,
+        "sql": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.customer",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "DROP TABLE customer_old;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": "table:main.coupon",
+        "ms": 1,
+        "notices": [],
+        "phase": "inside",
+        "rows": null,
+        "sql": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "after",
+        "rows": null,
+        "sql": "DROP TABLE temp.open_schema_before;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "after",
+        "rows": null,
+        "sql": "DROP TABLE temp.open_schema_violations;",
+        "status": "Ok"
+      },
+      {
+        "error": null,
+        "item": null,
+        "ms": 1,
+        "notices": [],
+        "phase": "after",
+        "rows": null,
+        "sql": "PRAGMA foreign_keys = ON;",
+        "status": "Ok"
+      }
+    ],
+    "verifications": [
+      {
+        "error": null,
+        "ms": 1,
+        "status": "Ok",
+        "what": "Stesso numero di righe in customer"
+      }
+    ],
+    "warning": null
+  },
+  "plans": {
+    "column:main.customer.email column:main.customer.phone column:main.customer.points column:main.order.note table:main.coupon": {
+      "plan": {
+        "backup": true,
+        "checks": [
+          {
+            "blocks": true,
+            "filter": "email IS NULL",
+            "item": "column:main.customer.email",
+            "message": "2 righe di customer con NULL in email",
+            "rows": 2,
+            "sql": "SELECT count(*) FROM customer WHERE (email IS NULL)",
+            "step": "INSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          },
+          {
+            "blocks": false,
+            "filter": "typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT)",
+            "item": "column:main.customer.points",
+            "message": "0 righe di customer con un valore in points che cambia, scritto come INTEGER",
+            "rows": 0,
+            "sql": "SELECT count(*) FROM customer WHERE (typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT))",
+            "step": "INSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "excluded": [],
+        "rebuilds": [
+          {
+            "because": [
+              "column:main.customer.points"
+            ],
+            "comments": 2,
+            "count": "SELECT count(*) FROM customer",
+            "item": "table:main.customer",
+            "items": [
+              "column:main.customer.email",
+              "column:main.customer.phone",
+              "column:main.customer.points"
+            ],
+            "loses": [
+              "column:main.customer.phone"
+            ],
+            "rows": 3,
+            "table": "customer",
+            "was": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "before",
+            "restores": false,
+            "sql": "PRAGMA foreign_keys = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "column:main.order.note",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE \"order\" ADD COLUMN note TEXT;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = ON;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE customer RENAME TO customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE customer (\n  id INTEGER,\n  email TEXT NOT NULL,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);"
+          },
+          {
+            "destructive": true,
+            "impact": {
+              "message": "Elimina i dati di {n} righe",
+              "sql": "SELECT count(*) FROM customer WHERE phone IS NOT NULL"
+            },
+            "item": "table:main.customer",
+            "note": "Senza le colonne phone: i loro dati si perdono — 2 righe di customer con NULL in email — Elimina i dati di 2 righe",
+            "phase": "inside",
+            "restores": false,
+            "sql": "INSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "DROP TABLE customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.coupon",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_before;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_violations;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": true,
+            "sql": "PRAGMA foreign_keys = ON;"
+          }
+        ],
+        "verifications": [
+          {
+            "message": "Righe di differenza in customer: {n}",
+            "sql": "SELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';",
+            "what": "Stesso numero di righe in customer"
+          }
+        ]
+      },
+      "script": "-- shop → shop.db\n-- Prima di tutto fai una copia del database\n\nPRAGMA foreign_keys = OFF;\nBEGIN;\n\nALTER TABLE \"order\" ADD COLUMN note TEXT;\n\nCREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;\n\nCREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;\n\n-- RICOSTRUZIONE della tabella customer, righe da copiare: 3, commenti -- che spariscono dal database: 2\nPRAGMA legacy_alter_table = ON;\n\nALTER TABLE customer RENAME TO customer_old;\n\nPRAGMA legacy_alter_table = OFF;\n\nCREATE TABLE customer (\n  id INTEGER,\n  email TEXT NOT NULL,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);\n\n-- DISTRUTTIVA: Senza le colonne phone: i loro dati si perdono — 2 righe di customer con NULL in email — Elimina i dati di 2 righe\nINSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;\n\nDROP TABLE customer_old;\n\nCREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);\n\n-- VERIFICA: Stesso numero di righe in customer. Deve dare 0, altrimenti ROLLBACK al posto di COMMIT\nSELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';\n\nCOMMIT;\n\nDROP TABLE temp.open_schema_before;\n\nDROP TABLE temp.open_schema_violations;\n\n-- Da eseguire anche se qualcosa prima non riesce\nPRAGMA foreign_keys = ON;\n"
+    },
+    "column:main.customer.email column:main.customer.points column:main.order.note table:main.coupon": {
+      "plan": {
+        "backup": true,
+        "checks": [
+          {
+            "blocks": true,
+            "filter": "email IS NULL",
+            "item": "column:main.customer.email",
+            "message": "2 righe di customer con NULL in email",
+            "rows": 2,
+            "sql": "SELECT count(*) FROM customer WHERE (email IS NULL)",
+            "step": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          },
+          {
+            "blocks": false,
+            "filter": "typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT)",
+            "item": "column:main.customer.points",
+            "message": "0 righe di customer con un valore in points che cambia, scritto come INTEGER",
+            "rows": 0,
+            "sql": "SELECT count(*) FROM customer WHERE (typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT))",
+            "step": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "excluded": [],
+        "rebuilds": [
+          {
+            "because": [
+              "column:main.customer.points"
+            ],
+            "comments": 2,
+            "count": "SELECT count(*) FROM customer",
+            "item": "table:main.customer",
+            "items": [
+              "column:main.customer.email",
+              "column:main.customer.points"
+            ],
+            "loses": [],
+            "rows": 3,
+            "table": "customer",
+            "was": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "before",
+            "restores": false,
+            "sql": "PRAGMA foreign_keys = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "column:main.order.note",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE \"order\" ADD COLUMN note TEXT;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = ON;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE customer RENAME TO customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE customer (\n  id INTEGER,\n  email TEXT NOT NULL,\n  phone TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": "2 righe di customer con NULL in email",
+            "phase": "inside",
+            "restores": false,
+            "sql": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "DROP TABLE customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.coupon",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_before;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_violations;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": true,
+            "sql": "PRAGMA foreign_keys = ON;"
+          }
+        ],
+        "verifications": [
+          {
+            "message": "Righe di differenza in customer: {n}",
+            "sql": "SELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';",
+            "what": "Stesso numero di righe in customer"
+          }
+        ]
+      },
+      "script": "-- shop → shop.db\n-- Prima di tutto fai una copia del database\n\nPRAGMA foreign_keys = OFF;\nBEGIN;\n\nALTER TABLE \"order\" ADD COLUMN note TEXT;\n\nCREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;\n\nCREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;\n\n-- RICOSTRUZIONE della tabella customer, righe da copiare: 3, commenti -- che spariscono dal database: 2\nPRAGMA legacy_alter_table = ON;\n\nALTER TABLE customer RENAME TO customer_old;\n\nPRAGMA legacy_alter_table = OFF;\n\nCREATE TABLE customer (\n  id INTEGER,\n  email TEXT NOT NULL,\n  phone TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);\n\n-- 2 righe di customer con NULL in email\nINSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;\n\nDROP TABLE customer_old;\n\nCREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);\n\n-- VERIFICA: Stesso numero di righe in customer. Deve dare 0, altrimenti ROLLBACK al posto di COMMIT\nSELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';\n\nCOMMIT;\n\nDROP TABLE temp.open_schema_before;\n\nDROP TABLE temp.open_schema_violations;\n\n-- Da eseguire anche se qualcosa prima non riesce\nPRAGMA foreign_keys = ON;\n"
+    },
+    "column:main.customer.phone column:main.customer.points column:main.order.note table:main.coupon": {
+      "plan": {
+        "backup": true,
+        "checks": [
+          {
+            "blocks": false,
+            "filter": "typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT)",
+            "item": "column:main.customer.points",
+            "message": "0 righe di customer con un valore in points che cambia, scritto come INTEGER",
+            "rows": 0,
+            "sql": "SELECT count(*) FROM customer WHERE (typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT))",
+            "step": "INSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "excluded": [],
+        "rebuilds": [
+          {
+            "because": [
+              "column:main.customer.points"
+            ],
+            "comments": 2,
+            "count": "SELECT count(*) FROM customer",
+            "item": "table:main.customer",
+            "items": [
+              "column:main.customer.phone",
+              "column:main.customer.points"
+            ],
+            "loses": [
+              "column:main.customer.phone"
+            ],
+            "rows": 3,
+            "table": "customer",
+            "was": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "before",
+            "restores": false,
+            "sql": "PRAGMA foreign_keys = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "column:main.order.note",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE \"order\" ADD COLUMN note TEXT;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = ON;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE customer RENAME TO customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE customer (\n  id INTEGER,\n  email TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);"
+          },
+          {
+            "destructive": true,
+            "impact": {
+              "message": "Elimina i dati di {n} righe",
+              "sql": "SELECT count(*) FROM customer WHERE phone IS NOT NULL"
+            },
+            "item": "table:main.customer",
+            "note": "Senza le colonne phone: i loro dati si perdono — Elimina i dati di 2 righe",
+            "phase": "inside",
+            "restores": false,
+            "sql": "INSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "DROP TABLE customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.coupon",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_before;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_violations;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": true,
+            "sql": "PRAGMA foreign_keys = ON;"
+          }
+        ],
+        "verifications": [
+          {
+            "message": "Righe di differenza in customer: {n}",
+            "sql": "SELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';",
+            "what": "Stesso numero di righe in customer"
+          }
+        ]
+      },
+      "script": "-- shop → shop.db\n-- Prima di tutto fai una copia del database\n\nPRAGMA foreign_keys = OFF;\nBEGIN;\n\nALTER TABLE \"order\" ADD COLUMN note TEXT;\n\nCREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;\n\nCREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;\n\n-- RICOSTRUZIONE della tabella customer, righe da copiare: 3, commenti -- che spariscono dal database: 2\nPRAGMA legacy_alter_table = ON;\n\nALTER TABLE customer RENAME TO customer_old;\n\nPRAGMA legacy_alter_table = OFF;\n\nCREATE TABLE customer (\n  id INTEGER,\n  email TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);\n\n-- DISTRUTTIVA: Senza le colonne phone: i loro dati si perdono — Elimina i dati di 2 righe\nINSERT OR ABORT INTO customer (id, email, points) SELECT id, email, points FROM customer_old;\n\nDROP TABLE customer_old;\n\nCREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);\n\n-- VERIFICA: Stesso numero di righe in customer. Deve dare 0, altrimenti ROLLBACK al posto di COMMIT\nSELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';\n\nCOMMIT;\n\nDROP TABLE temp.open_schema_before;\n\nDROP TABLE temp.open_schema_violations;\n\n-- Da eseguire anche se qualcosa prima non riesce\nPRAGMA foreign_keys = ON;\n"
+    },
+    "column:main.customer.points column:main.order.note table:main.coupon": {
+      "plan": {
+        "backup": true,
+        "checks": [
+          {
+            "blocks": false,
+            "filter": "typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT)",
+            "item": "column:main.customer.points",
+            "message": "0 righe di customer con un valore in points che cambia, scritto come INTEGER",
+            "rows": 0,
+            "sql": "SELECT count(*) FROM customer WHERE (typeof(points) = 'text' AND CAST(points AS TEXT) = CAST(points AS NUMERIC) AND CAST(points AS TEXT) <> CAST(CAST(points AS NUMERIC) AS TEXT))",
+            "step": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;",
+            "table": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "excluded": [],
+        "rebuilds": [
+          {
+            "because": [
+              "column:main.customer.points"
+            ],
+            "comments": 2,
+            "count": "SELECT count(*) FROM customer",
+            "item": "table:main.customer",
+            "items": [
+              "column:main.customer.points"
+            ],
+            "loses": [],
+            "rows": 3,
+            "table": "customer",
+            "was": {
+              "name": "customer",
+              "schema": "main"
+            }
+          }
+        ],
+        "steps": [
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "before",
+            "restores": false,
+            "sql": "PRAGMA foreign_keys = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "column:main.order.note",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE \"order\" ADD COLUMN note TEXT;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = ON;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "ALTER TABLE customer RENAME TO customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "PRAGMA legacy_alter_table = OFF;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE customer (\n  id INTEGER,\n  email TEXT,\n  phone TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "INSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.customer",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "DROP TABLE customer_old;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": "table:main.coupon",
+            "note": null,
+            "phase": "inside",
+            "restores": false,
+            "sql": "CREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_before;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": false,
+            "sql": "DROP TABLE temp.open_schema_violations;"
+          },
+          {
+            "destructive": false,
+            "impact": null,
+            "item": null,
+            "note": null,
+            "phase": "after",
+            "restores": true,
+            "sql": "PRAGMA foreign_keys = ON;"
+          }
+        ],
+        "verifications": [
+          {
+            "message": "Righe di differenza in customer: {n}",
+            "sql": "SELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';",
+            "what": "Stesso numero di righe in customer"
+          }
+        ]
+      },
+      "script": "-- shop → shop.db\n-- Prima di tutto fai una copia del database\n\nPRAGMA foreign_keys = OFF;\nBEGIN;\n\nALTER TABLE \"order\" ADD COLUMN note TEXT;\n\nCREATE TEMP TABLE open_schema_before AS SELECT 'rows' AS what, 'customer' AS name, count(*) AS n FROM customer;\n\nCREATE TEMP TABLE open_schema_violations AS SELECT child, id, parent, count(*) AS n FROM (SELECT NULL AS child, NULL AS id, NULL AS parent WHERE 0) GROUP BY child, id, parent;\n\n-- RICOSTRUZIONE della tabella customer, righe da copiare: 3, commenti -- che spariscono dal database: 2\nPRAGMA legacy_alter_table = ON;\n\nALTER TABLE customer RENAME TO customer_old;\n\nPRAGMA legacy_alter_table = OFF;\n\nCREATE TABLE customer (\n  id INTEGER,\n  email TEXT,\n  phone TEXT,\n  points INTEGER,\n  CONSTRAINT customer_pkey PRIMARY KEY (id)\n);\n\nINSERT OR ABORT INTO customer (id, email, phone, points) SELECT id, email, phone, points FROM customer_old;\n\nDROP TABLE customer_old;\n\nCREATE TABLE coupon (\n  code TEXT,\n  CONSTRAINT coupon_pkey PRIMARY KEY (code)\n);\n\n-- VERIFICA: Stesso numero di righe in customer. Deve dare 0, altrimenti ROLLBACK al posto di COMMIT\nSELECT abs(n - (SELECT count(*) FROM customer)) FROM temp.open_schema_before WHERE what = 'rows' AND name = 'customer';\n\nCOMMIT;\n\nDROP TABLE temp.open_schema_before;\n\nDROP TABLE temp.open_schema_violations;\n\n-- Da eseguire anche se qualcosa prima non riesce\nPRAGMA foreign_keys = ON;\n"
+    }
+  }
+}

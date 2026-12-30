@@ -430,7 +430,11 @@ export type Rebuild = {
 /**
  * The item its steps have.
  */
-item: string, table: string, 
+item: string, 
+/**
+ * Its name as people read it.
+ */
+table: string, 
 /**
  * The table of today.
  */
@@ -442,7 +446,7 @@ count: string,
 /**
  * How many are copied, once counted.
  */
-rows: bigint | null, 
+rows: number | null, 
 /**
  * The `--` comments in its text, that go with it.
  */
@@ -450,13 +454,25 @@ comments: number,
 /**
  * The chosen items it carries out: they have no step of their own.
  */
-items: Array<string>, };
+items: Array<string>, 
+/**
+ * The ones that cannot be done in place: why it is made again.
+ */
+because: Array<string>, 
+/**
+ * The ones whose values go.
+ */
+loses: Array<string>, };
 
 export type Check = { 
 /**
  * The statement of the step.
  */
 step: string, 
+/**
+ * Id of the compare item the rows are about.
+ */
+item: string, 
 /**
  * Where the rows are, with the names of today.
  */
@@ -476,7 +492,7 @@ blocks: boolean,
 /**
  * How many, once counted.
  */
-rows: bigint | null, };
+rows: number | null, };
 
 export type Step = { 
 /**

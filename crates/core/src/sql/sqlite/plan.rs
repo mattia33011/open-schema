@@ -374,8 +374,11 @@ pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, version: Option<&s
             }
             steps.push(s);
         }
-        let items = parts.iter().map(|p| ItemKey::new(t.name.clone(), p.clone()).id()).collect();
-        rebuilds.push(Rebuild { item: key.id(), table: t.name.to_string(), was: name_today(&t.name), count: format!("SELECT count(*) FROM {}", old_table(&t.name)), rows: None, comments: 0, items });
+        let id = |p: &Part| ItemKey::new(t.name.clone(), p.clone()).id();
+        let items = parts.iter().map(id).collect();
+        let because = parts.iter().filter(|p| problem(p, was, t, newer, &[]) == Some(Again)).map(id).collect();
+        let loses = lost.iter().map(|c| id(&Part::Column { name: c.to_string() })).collect();
+        rebuilds.push(Rebuild { item: key.id(), table: t.name.name.clone(), was: name_today(&t.name), count: format!("SELECT count(*) FROM {}", old_table(&t.name)), rows: None, comments: 0, items, because, loses });
     }
 
     for t in to.tables.values().filter(|t| !now.tables.contains_key(&t.name)) {
@@ -423,13 +426,14 @@ fn checks(from: &Schema, to: &Schema, renames: &Renames, steps: &[Step], rebuilt
                 Part::Column { name: c } => Part::Column { name: renames.columns.iter().find(|(t, old, _)| t == name && *old == c).map_or(c, |(_, _, new)| new.clone()) },
                 other => other,
             };
-            let item = ItemKey::new(name.clone(), if again { Part::Table } else { part }).id();
+            let about = ItemKey::new(name.clone(), part).id();
+            let item = if again { ItemKey::new(name.clone(), Part::Table).id() } else { about.clone() };
             let mine = |s: &&Step| s.item.as_ref() == Some(&item);
             // Of a rebuild it is the copy; of a change in place the last one, after what is dropped.
             let step = if again { steps.iter().filter(mine).find(|s| s.sql.starts_with("INSERT ")) } else { steps.iter().rev().find(mine) };
             let Some(step) = step.or(steps.iter().rev().find(mine)) else { continue };
             let sql = format!("SELECT count(*) FROM {} WHERE ({})", quote(&was.name.name), f.filter);
-            out.push(Check { step: step.sql.clone(), table: was.name.clone(), filter: f.filter, sql, message: f.message, blocks: f.blocks, rows: None });
+            out.push(Check { step: step.sql.clone(), item: about, table: was.name.clone(), filter: f.filter, sql, message: f.message, blocks: f.blocks, rows: None });
         }
     }
     out
