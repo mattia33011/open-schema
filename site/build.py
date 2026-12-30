@@ -32,15 +32,15 @@ jobs+=job('<g class="up"><rect x="0" y="8" width="170" height="104" rx="12" fill
 shot=lambda l,alt:f'<picture class="{l}"><source media="(max-width: 860px)" srcset="phone-{l}.png" width="800" height="980"><img src="app-{l}.png" width="2880" height="1720" loading="lazy" alt="{html.escape(alt)}"></picture>'
 # What search engines read about the app.
 about=json.dumps({'@context':'https://schema.org','@type':'SoftwareApplication','name':'open-schema','url':SITE,
- 'description':'A visual PostgreSQL schema modeller: ER diagrams over plain SQL files in Git, with every change by a coding agent reviewed by you.',
+ 'description':'A visual schema modeller for PostgreSQL and SQLite: ER diagrams over plain SQL files in Git, with every change by a coding agent reviewed by you.',
  'applicationCategory':'DeveloperApplication','operatingSystem':'macOS, Windows, Linux','image':SITE+'app-en.png',
  'downloadUrl':GH+'/releases/latest','sameAs':GH,'license':'https://www.apache.org/licenses/LICENSE-2.0','offers':{'@type':'Offer','price':'0','priceCurrency':'EUR'}})
 page=f'''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>open-schema: visual PostgreSQL schema modeller, SQL in Git</title>
-<meta name="description" content="Free, open source PostgreSQL schema modeller: ER diagrams over plain SQL files in Git. Coding agents propose changes, you accept or reject each one.">
+<title>open-schema: visual schema modeller for PostgreSQL and SQLite</title>
+<meta name="description" content="Free, open source schema modeller for PostgreSQL and SQLite: ER diagrams over plain SQL files in Git. Coding agents propose changes, you accept or reject each one.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="8nWhwcRSOBdqgcy4D_ES8pTXkPlg-JpKyb4HJ7qa9qY">
 <link rel="canonical" href="{SITE}">
@@ -48,7 +48,7 @@ page=f'''<!DOCTYPE html>
 <meta property="og:type" content="website">
 <meta property="og:url" content="{SITE}">
 <meta property="og:title" content="open-schema: agents propose, you decide">
-<meta property="og:description" content="A visual modeller for PostgreSQL. Your schema stays plain SQL in Git, and every change by an agent waits for you.">
+<meta property="og:description" content="A visual modeller for PostgreSQL and SQLite. Your schema stays plain SQL in Git, and every change by an agent waits for you.">
 <meta property="og:image" content="{SITE}app-en.png">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">{about}</script>
@@ -64,12 +64,12 @@ page=f'''<!DOCTYPE html>
 <main class="wrap" id="top">
 <section class="hero">
 {t('h1','Agents propose. You&nbsp;decide.','Gli agenti propongono. Tu&nbsp;decidi.')}
-{t('p','open-schema is a visual modeller for PostgreSQL. Your coding agent edits the model, and each change stays marked on the diagram until you accept or reject it.','open-schema è un modellatore visuale per PostgreSQL. Il tuo agente modifica il modello, e ogni modifica resta segnata sul diagramma finché non la accetti o la rifiuti.')}
+{t('p','open-schema is a visual modeller for PostgreSQL and SQLite. Your coding agent edits the model, and each change stays marked on the diagram until you accept or reject it.','open-schema è un modellatore visuale per PostgreSQL e SQLite. Il tuo agente modifica il modello, e ogni modifica resta segnata sul diagramma finché non la accetti o la rifiuti.')}
 <div class="acts">{t('a','Install','Installa','class="btn go" href="#install"')}{t('a','View on GitHub','Vedi su GitHub',f'class="btn line" href="{GH}"')}</div>
 {stage}
 {t('p','Try it: accept the paid_at column and follow it to the database. Sample data.','Prova: accetta la colonna paid_at e seguila fino al database. Dati di esempio.','class="hint soft stop"')}
 </section>
-<section class="row" id="why"><div class="say">{t('h2','What you accept is a line of SQL','Quello che accetti è una riga di SQL')}{t('p','No proprietary model file. Each table is a PostgreSQL file you can open, read and edit by hand. The diagram is only a view of it.','Nessun formato proprietario. Ogni tabella è un file PostgreSQL che puoi aprire, leggere e modificare a mano. Il diagramma è solo un modo di vederlo.','class="soft"')}</div>
+<section class="row" id="why"><div class="say">{t('h2','What you accept is a line of SQL','Quello che accetti è una riga di SQL')}{t('p','No proprietary model file. Each table is a SQL file you can open, read and edit by hand. The diagram is only a view of it.','Nessun formato proprietario. Ogni tabella è un file SQL che puoi aprire, leggere e modificare a mano. Il diagramma è solo un modo di vederlo.','class="soft"')}</div>
 <figure class="see sc stop"><figcaption class="cap">schema/store/orders.sql</figcaption><pre>{sql}</pre></figure></section>
 <section class="row flip"><figure class="see sc stop"><figcaption class="cap">main</figcaption><ol class="log"><li class="new-c">Add paid_at to orders<small>AI-Assisted: claude-code</small></li><li>Index orders by customer<small>store.orders</small></li><li>Add order items<small>store.order_item</small></li></ol></figure>
 <div class="say">{t('h2','It goes through Git, like your code','Passa da Git, come il tuo codice')}{t('p','Review it in a pull request, go back to any version, and see which commits had help from an agent.','Rivedila in una pull request, torna a qualsiasi versione e vedi quali commit hanno avuto l’aiuto di un agente.','class="soft"')}</div></section>
@@ -82,7 +82,7 @@ page=f'''<!DOCTYPE html>
 <section class="row" id="new"><div class="say">{t('h2','What’s new','Novità')}<ul class="news">{t('li','<strong>Six languages.</strong> New in 0.1.3: English, Italian, Spanish, French, German and Dutch. Choose yours once and it stays.','<strong>Sei lingue.</strong> Dalla 0.1.3: inglese, italiano, spagnolo, francese, tedesco e olandese. Scegli la tua una volta e resta quella.')}{t('li','<strong>One panel for your agent.</strong> Start Claude Code, Codex or Gemini CLI inside the project, with their changes listed table by table.','<strong>Un solo pannello per l’agente.</strong> Avvia Claude Code, Codex o Gemini CLI nel progetto, con le modifiche elencate tabella per tabella.')}{t('li','<strong>See what it is reading.</strong> The tables an agent asks about are outlined on the diagram.','<strong>Vedi cosa sta leggendo.</strong> Le tabelle che un agente consulta vengono evidenziate sul diagramma.')}{t('li','<strong>Updates from inside the app.</strong> It tells you when a new version is out, and installs only signed packages.','<strong>Aggiornamenti dentro l’app.</strong> Ti avvisa quando esce una versione nuova e installa solo pacchetti firmati.')}</ul></div>
 <figure class="see stop read">{tab('product','store',[('id','bigint'),('sku','text')],'left:7%;top:30px;width:38%;--i:0')}{tab('category','store',[('id','bigint'),('name','text')],'right:7%;top:74px;width:38%;--i:1')}{tab('invoice','billing',[('id','bigint'),('number','text')],'left:18%;top:164px;width:38%;--i:2')}<figcaption class="ask">{t('span','&gt; which tables have no index on their foreign keys?','&gt; quali tabelle non hanno un indice sulle chiavi esterne?')}</figcaption></figure></section>
 <section class="app">{t('h2','This is the app','Questa è l’app')}<figure class="stop">{shot('en','The open-schema window: a diagram of six tables, two of them changed by an agent, with Reject and Accept below and the list of changes on the right')}{shot('it','La finestra di open-schema: un diagramma di sei tabelle, due modificate da un agente, con Rifiuta e Accetta sotto e l’elenco delle modifiche a destra')}</figure>{t('p','Sample data.','Dati di esempio.','class="soft"')}</section>
-<section class="install stop" id="install">{t('h2','Install it with one line','Installala con una riga')}<div><div class="os" role="group" aria-label="System"><button data-os="unix">macOS, Linux</button><button data-os="win">Windows</button></div></div><div class="cmd"><code id="cmd"></code><button class="btn go" id="copy"></button></div>{t('p',f'Free and open source, Apache-2.0. PostgreSQL only for now, and still early: keep your project in Git. Prefer a file? <a href="{GH}/releases/latest">Download an installer</a>. Then <a href="docs/">read the documentation</a>.',f'Gratis e open source, Apache-2.0. Per ora solo PostgreSQL, e ancora agli inizi: tieni il progetto in Git. Preferisci un file? <a href="{GH}/releases/latest">Scarica un installer</a>. Poi <a href="docs/">leggi la documentazione</a>.','class="soft"')}</section>
+<section class="install stop" id="install">{t('h2','Install it with one line','Installala con una riga')}<div><div class="os" role="group" aria-label="System"><button data-os="unix">macOS, Linux</button><button data-os="win">Windows</button></div></div><div class="cmd"><code id="cmd"></code><button class="btn go" id="copy"></button></div>{t('p',f'Free and open source, Apache-2.0. PostgreSQL, and SQLite from version 0.1.5. Still early: keep your project in Git. Prefer a file? <a href="{GH}/releases/latest">Download an installer</a>. Then <a href="docs/">read the documentation</a>.',f'Gratis e open source, Apache-2.0. PostgreSQL, e SQLite dalla versione 0.1.5. Ancora agli inizi: tieni il progetto in Git. Preferisci un file? <a href="{GH}/releases/latest">Scarica un installer</a>. Poi <a href="docs/">leggi la documentazione</a>.','class="soft"')}</section>
 </main>
 <footer><nav><div class="wrap"><span>open-schema</span>{t('a','Documentation','Documentazione','href="docs/"')}<a href="{GH}">GitHub</a>{t('a','Releases','Versioni',f'href="{GH}/releases"')}{t('a','License','Licenza',f'href="{GH}/blob/main/LICENSE"')}</div></nav></footer>
 </div>

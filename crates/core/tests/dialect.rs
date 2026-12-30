@@ -51,18 +51,21 @@ fn unknown_dialects_are_refused_with_the_supported_ones() {
     let dir = project("name: shop\ndialect: oracle\n");
     let e = Project::open(dir.path()).unwrap_err();
     assert!(e.starts_with("open-schema.yaml: ") && e.contains("oracle") && e.contains("supported ones are postgres"), "{e}");
-    assert_eq!(e.contains("sqlite"), DEVELOPMENT, "{e}");
+    assert!(e.contains("sqlite"), "{e}");
+    assert_eq!(e.contains("mysql"), DEVELOPMENT, "{e}");
 }
 
 #[test]
 fn unreleased_dialects_open_only_in_development_builds() {
+    assert_eq!(Dialect::ALL.into_iter().filter(|d| d.released()).collect::<Vec<_>>(), [Dialect::Postgres, Dialect::Sqlite]);
     for d in &Dialect::ALL[1..] {
+        let opens = DEVELOPMENT || d.released();
         let config = format!("name: shop\ndialect: {d}\n");
         let dir = project(&config);
-        assert_eq!(d.supported(), DEVELOPMENT);
-        assert_eq!(d.as_str().parse::<Dialect>().is_ok(), DEVELOPMENT);
+        assert_eq!(d.supported(), opens);
+        assert_eq!(d.as_str().parse::<Dialect>().is_ok(), opens);
         let opened = Project::open(dir.path());
-        if !DEVELOPMENT {
+        if !opens {
             assert!(opened.unwrap_err().contains("supported ones are postgres"));
             continue;
         }
@@ -121,14 +124,13 @@ fn a_dialect_declares_what_its_database_can_do() {
 #[test]
 fn a_new_project_is_offered_the_released_databases() {
     let ids = |development| Dialect::offered_in(development).into_iter().map(|d| d.id).collect::<Vec<_>>();
-    assert_eq!(ids(false), [Dialect::Postgres]);
+    assert_eq!(ids(false), [Dialect::Postgres, Dialect::Sqlite]);
     // Those whose capabilities are not declared yet cannot be opened at all.
     assert_eq!(ids(true), [Dialect::Postgres, Dialect::Sqlite]);
     assert_eq!(Dialect::offered_in(true).iter().map(|d| d.label).collect::<Vec<_>>(), ["PostgreSQL", "SQLite"]);
 }
 
 #[test]
-#[cfg(debug_assertions)]
 fn a_project_is_created_for_a_database() {
     let dir = tempfile::tempdir().unwrap();
     let p = Project::create_for(Dialect::Sqlite, dir.path(), "shop").unwrap();

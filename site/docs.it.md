@@ -2,22 +2,22 @@
      `[[1]]` is the first code block of the English part. When the English changes, its part shows in English
      until it is translated again: then run `python3 docs.py --translated`. -->
 
-<!-- Overview @decd1b9865 -->
+<!-- Overview @bd34a8aabf -->
 ## Panoramica
 
-Un modellatore visuale di schemi PostgreSQL: diagrammi ER sopra file SQL semplici e revisionabili, in Git. I
-coding agent possono proporre modifiche al modello; tu accetti o rifiuti ciascuna.
+Un modellatore visuale di schemi per PostgreSQL e SQLite: diagrammi ER sopra file SQL semplici e revisionabili, in
+Git. I coding agent possono proporre modifiche al modello; tu accetti o rifiuti ciascuna.
 
-- **Lo schema è SQL.** Ogni tabella è un file PostgreSQL canonico (`schema/<schema>/<table>.sql`),
+- **Lo schema è SQL.** Ogni tabella è un file canonico nell'SQL del tuo database (`schema/<schema>/<table>.sql`),
   leggibile e facile da confrontare. Viste, funzioni e tutto ciò che l'editor non modella restano
   esattamente come sono scritti.
 - **I diagrammi sono YAML.** Ogni diagramma (`diagrams/*.yaml`) è una vista su alcune tabelle:
   posizioni, colori, note.
 - **App desktop.** Tauri 2 + React, con un nucleo in Rust che legge, modifica e scrive il Progetto.
 
-> **Stato:** sviluppo iniziale. Sono disponibili i datasource PostgreSQL (sincronizzazione, applicazione), i
-> coding agent (MCP), l'export HTML, Git e le migrazioni Flyway (`open-schema migrate`). L'output per
-> MySQL/MariaDB è previsto. L'interfaccia è in inglese, italiano, spagnolo, francese, tedesco e olandese:
+> **Stato:** sviluppo iniziale. Sono disponibili i datasource PostgreSQL e SQLite (sincronizzazione, applicazione), i
+> coding agent (MCP), l'export HTML, Git e le migrazioni Flyway per PostgreSQL (`open-schema migrate`).
+> [SQLite](#sqlite) richiede la versione 0.1.5. L'output per MySQL/MariaDB è previsto. L'interfaccia è in inglese, italiano, spagnolo, francese, tedesco e olandese:
 > parte in inglese, e la lingua che scegli resta ([i nomi in italiano](#interface-names)).
 
 <!-- Install @579af5cd73 -->
@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @97b985ba4e -->
+<!-- Databases (PostgreSQL) @06fcab0372 -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -109,10 +109,42 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   Nulla cambia finché non confermi l'ultimo passo. Se qualcosa è cambiato da entrambe le parti è un conflitto,
   mostrato in entrambe: tieni il Progetto, prendi il database, o lascialo per ora. Le rinomine `@prior`
   diventano `RENAME`, mai un drop seguito da un add. L'ultimo allineamento è in `.open-schema/baseline/`.
+- **Due connessioni.** Il confronto, il piano e Leggi dati usano una sessione che PostgreSQL stesso tiene in sola
+  lettura. Quella che scrive si apre solo quando confermi, e si chiude alla fine; va al database che è stato
+  confrontato, anche se intanto il datasource è stato modificato.
 - **Leggi dati** (tasto destro su una tabella) mostra alcune righe, 5 se non cambi nulla, con una condizione SQL
   facoltativa: anche questo in sola lettura.
 - I GRANT sono gestiti solo con `manage_grants: true`, e solo sulle tabelle che hanno righe `GRANT`: uno rimosso
-  diventa un `REVOKE`, confermato come ogni passo distruttivo.
+  diventa un `REVOKE`, confermato come ogni passo distruttivo. Senza, non sono mai una differenza, e una vista che
+  Applica deve creare di nuovo riottiene i suoi. `open-schema migrate` non può conoscerli: il suo file dice quali
+  viste li perdono.
+
+<!-- SQLite @f24f2f137f -->
+## SQLite
+
+Dalla versione 0.1.5. Fino alla 0.1.4 l'app apre un Progetto SQLite come se fosse PostgreSQL: aggiorna prima di
+condividerne uno.
+
+- **Un Progetto per SQLite.** *Nuovo Progetto* chiede il database. I file sono scritti nell'SQL di SQLite, in
+  `schema/main/`: `STRICT`, `WITHOUT ROWID`, `AUTOINCREMENT`, `COLLATE` e `ON CONFLICT` vengono conservati,
+  confrontati e mostrati. Si cambiano nel file SQL. Le tabelle virtuali restano come testo.
+- **Commenti.** SQLite non li ha, quindi restano nel Progetto, sulla riga sopra la tabella o la colonna:
+  `-- @comment Come sulla copertina.` I commenti `--` nel testo del database non vengono importati.
+- **I datasource** hanno un `path`, assoluto o che inizia con `~/`, al posto di host, utente e password. L'app crea
+  un file nuovo e vuoto solo quando lo chiedi: un percorso che non esiste è un errore.
+- **Applica** lavora sempre in una sola transazione. Ciò che SQLite non può cambiare sul posto si fa ricostruendo la
+  tabella con le sue righe, gli indici e i trigger. Prima vedi perché, quante righe vengono copiate e quanti
+  commenti `--` escono dal database.
+- **Prima le righe.** Le righe che violano una nuova regola (un `NOT NULL`, una chiave unica, una chiave esterna)
+  fermano Applica prima che cominci, e puoi aprirle. I valori che cambierebbero con un nuovo tipo vengono contati e
+  confermati.
+- **Backup.** Prima di ricostruire una tabella o di perdere dati, il database viene copiato accanto a sé stesso, come
+  `shop.backup-<data>.db`. Puoi disattivarlo (`--no-backup` dalla riga di comando). I backup non vengono mai
+  cancellati.
+- **Controlli prima del commit.** Le righe sono quante erano, nessuna chiave esterna è violata in più, viste e
+  trigger funzionano ancora. Se uno non passa, tutto viene annullato.
+- **Non disponibili:** le migrazioni Flyway, la conversione di DDL da altri database, le statistiche d'uso, e ciò
+  che SQLite non ha (schemi, proprietari, privilegi).
 
 <!-- Coding agents @6f5a221f55 -->
 ## Coding agent
@@ -171,7 +203,7 @@ Git** nella schermata iniziale per aprire un repository.
 Unire il modello oggetto per oggetto, le pull request di GitHub e la gestione delle credenziali non fanno parte
 dell'app.
 
-<!-- Command line @463f4d6365 -->
+<!-- Command line @cc0f32edfd -->
 ## Riga di comando
 
 Il programma dell'app è anche il comando `open-schema` (l'app può installarlo nel PATH):
@@ -181,17 +213,18 @@ Il programma dell'app è anche il comando `open-schema` (l'app può installarlo 
 `--json` stampa un output leggibile dalle macchine, `--project <dir>` sceglie il Progetto (se manca, la cartella
 più vicina, risalendo, che contiene `open-schema.yaml`). Codici di uscita: 0 ok, 1 trovato qualcosa, 2 uso
 sbagliato, 3 errore di esecuzione o di connessione. `apply` rifiuta i datasource `read_only` e, senza
-`--allow-destructive`, ogni piano che elimina dati.
+`--allow-destructive`, ogni piano che elimina dati. Su SQLite fa prima un backup, a meno che non passi
+`--no-backup`.
 
-<!-- Flyway migrations @5ff4c78689 -->
+<!-- Flyway migrations @d85dddd796 -->
 ## Migrazioni Flyway
 
-`open-schema migrate` scrive i file di migrazione Flyway a partire dal Progetto. Scrive solo file, tranne che
+`open-schema migrate` scrive i file di migrazione Flyway a partire da un Progetto PostgreSQL. Scrive solo file, tranne che
 `--from-env` legge il database di quell'ambiente.
 
 - **File.** `migrations/V<YYYYMMDDHHMM>__<desc>.sql` per ogni modifica. Viste, funzioni e trigger sono file
   ripetibili, `R__<NN>_<schema>.<nome>.sql`, con un numero `NN` che mantiene l'ordine delle dipendenze (funzioni
-  00, viste da 10 in su per profondità, trigger 90). Flyway esegue i file ripetibili dopo quelli versionati.
+  00, viste da 10 in su per profondità, privilegi delle viste 80, trigger 90). Flyway esegue i file ripetibili dopo quelli versionati.
 - **Fuori transazione.** I passi che non possono starci (come `CREATE INDEX CONCURRENTLY`) vanno in un file a
   parte, `V…__<desc>_outside_tx.sql`, con un file `.conf` che contiene `executeInTransaction=false`.
 - **Cartella.** `migrations/`, oppure `flyway: { dir: db/migration }` in `open-schema.yaml`. Deve essere una
@@ -228,10 +261,13 @@ Mantieni `-postgresql.transactional.lock=false` ogni volta che c'è un file `.co
 Flyway stessa tiene un blocco e `CREATE INDEX CONCURRENTLY` aspetta per sempre. Flyway applica prima i file
 versionati, poi quelli ripetibili.
 
-<!-- A Project @cf031c01fe -->
+<!-- A Project @f0d0ea8022 -->
 ## Com'è fatto un Progetto
 
 [[1]]
+
+`dialect` è l'SQL in cui sono scritti i file dello schema, fissato quando il Progetto viene creato; un Progetto che
+non lo dice è PostgreSQL. I valori sono `postgres` e `sqlite`; ogni altro viene rifiutato.
 
 Puoi scrivere SQL a mano o incollare un `pg_dump` in qualsiasi file sotto `schema/`: quando l'app salva, ogni
 oggetto si sposta nel suo file canonico. I metadati che l'SQL non può esprimere stanno in annotazioni, sulla riga
@@ -268,14 +304,14 @@ Requisiti: Rust 1.90+, Node 22+, un compilatore C e libclang (per `pg_query`), e
 
 [[1]]
 
-<!-- Tests @f2e3e5789a -->
+<!-- Tests @5f07f30f9f -->
 ## Test
 
 [[1]]
 
 Le fixture in `fixtures/` (uno schema sintetico `shop`, Pagila, AdventureWorks) vengono aperte, controllate
-perché siano canoniche e applicate a un PostgreSQL 18 vuoto in Docker. `examples/` contiene tre piccoli Progetti
-(`library`, `clinic`, `school`) da aprire nell'app; anche questi vengono controllati perché siano canonici.
+perché siano canoniche e applicate a un PostgreSQL 18 vuoto in Docker. `examples/` contiene quattro piccoli Progetti
+(`library`, `clinic`, `school`, e `recipes` per SQLite) da aprire nell'app; anche questi vengono controllati perché siano canonici.
 
 <!-- Releasing @aba7dd1244 -->
 ## Rilasciare una versione

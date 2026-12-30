@@ -329,7 +329,6 @@ fn the_baseline_of_a_file_is_of_its_path() {
 }
 
 /// What the app sends for a file (`app/e2e/datasource.spec.ts`).
-#[cfg(debug_assertions)]
 #[test]
 fn a_file_from_the_app_is_valid() {
     let sent = r#"{"id":"books","name":"","dialect":"sqlite","read_only":false,"ai_access":false,"include":[],"exclude":[],"path":"~/new.db","host":"","port":5432,"database":"","user":"","ssl":"prefer","ssh":null}"#;

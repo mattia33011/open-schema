@@ -33,13 +33,13 @@ mod tests {
 
     #[test]
     fn a_distributed_build_refuses_an_unreleased_driver() {
-        let list: &[Entry] = &[(Dialect::Postgres, &open_schema_pg::driver::Postgres), (Dialect::Sqlite, &open_schema_pg::driver::Postgres)];
+        let list: &[Entry] = &[(Dialect::Postgres, &open_schema_pg::driver::Postgres), (Dialect::Mysql, &open_schema_pg::driver::Postgres)];
         for development in [true, false] {
             for (d, _) in list {
                 assert_eq!(find(list, *d, d.supported_in(development)).is_ok(), development || *d == Dialect::Postgres, "{d}");
             }
         }
-        let e = find(list, Dialect::Sqlite, false).err().unwrap();
-        assert_eq!(e, "This version does not connect to sqlite databases");
+        let e = find(list, Dialect::Mysql, false).err().unwrap();
+        assert_eq!(e, "This version does not connect to mysql databases");
     }
 }

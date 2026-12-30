@@ -11,7 +11,7 @@ offline HTML documentation export.)
 
 ## Users
 
-Primary: **DBAs and data architects** who own a PostgreSQL database: they design and evolve its
+Primary: **DBAs and data architects** who own a PostgreSQL or SQLite database: they design and evolve its
 model, keep it aligned across environments (dev, test, prod), review migrations and decide what
 reaches production. They work in long sessions on large models (hundreds of tables), in a desktop
 window next to a terminal and Git.
@@ -22,7 +22,7 @@ edit the model, and coding agents that propose changes through MCP for those own
 ## Product Purpose
 
 open-schema is a visual database modeller that keeps the schema as plain, canonical SQL in Git and
-keeps it aligned with real PostgreSQL databases. Success: the model in Git, the diagrams and every
+keeps it aligned with real databases, PostgreSQL and SQLite. Success: the model in Git, the diagrams and every
 environment's database agree, and every change (human or agent) is visible and reviewed before it
 lands.
 
@@ -40,14 +40,14 @@ Git, not a proprietary model file.
 - Project folder in Git: `schema/<schema>/<table>.sql`, `diagrams/*.yaml`, `open-schema.yaml`.
 - Coding agents in the built-in terminal panel (Claude Code, Codex, Gemini CLI, Cursor, opencode,
   Copilot), linked with "Collega coding agent".
-- PostgreSQL datasources (personal, with SSH tunnels and OS keyring), Sync and Apply per environment,
+- PostgreSQL datasources (personal, with SSH tunnels and OS keyring) and SQLite files, Sync and Apply per environment,
   protected environments.
 - CI: `open-schema lint | diff | plan | migrate | docs` on the command line; Flyway migrations.
 - Imports from DbSchema `.dbs` models and from MySQL / SQL Server / SQLite DDL.
 
 ## Capabilities and Constraints
 
-- PostgreSQL only today; MySQL/MariaDB output planned.
+- PostgreSQL and SQLite; a Project is for one of them. Flyway migrations and imports from other databases are for PostgreSQL only. MySQL/MariaDB output planned.
 - Dark theme by default, light variant; pop-over styles plain / frosted / liquid / smoke.
 - Large models must stay fast (a 500-table export is ~2 MB and opens in ~1 s; perf e2e tests exist).
 - Desktop window minimum 1100 × 700; below 1780 px wide, less used top-bar buttons move to a menu.
@@ -65,7 +65,7 @@ Git, not a proprietary model file.
 
 ## Evidence on Hand
 
-- Example Projects: `examples/library`, `examples/clinic`, `examples/school`.
+- Example Projects: `examples/library`, `examples/clinic`, `examples/school`, `examples/recipes` (SQLite).
 - Fixtures: synthetic `shop`, Pagila, AdventureWorks (`fixtures/`).
 - Current logo: `docs/logo.svg`.
 - No testimonials, user counts, benchmarks beyond the export figure above, or press: do not invent them.

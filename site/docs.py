@@ -105,15 +105,15 @@ page = f'''<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Documentation · open-schema, PostgreSQL schema modeller</title>
-<meta name="description" content="How to install and use open-schema: diagrams, imports, PostgreSQL databases, coding agents, Git, the command line and Flyway migrations.">
+<title>Documentation · open-schema, schema modeller for PostgreSQL and SQLite</title>
+<meta name="description" content="How to install and use open-schema: diagrams, imports, PostgreSQL and SQLite databases, coding agents, Git, the command line and Flyway migrations.">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="canonical" href="https://mattia33011.github.io/open-schema/docs/">
 <link rel="icon" href="../logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://mattia33011.github.io/open-schema/docs/">
 <meta property="og:title" content="open-schema documentation">
-<meta property="og:description" content="Diagrams, imports, PostgreSQL databases, coding agents, Git, the command line and Flyway migrations.">
+<meta property="og:description" content="Diagrams, imports, PostgreSQL and SQLite databases, coding agents, Git, the command line and Flyway migrations.">
 <meta property="og:image" content="https://mattia33011.github.io/open-schema/app-en.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="stylesheet" href="../style.css">

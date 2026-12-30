@@ -98,8 +98,6 @@ fn a_dialect_without_a_language_refuses_tables() {
     }
 }
 
-/// Unreleased dialects open only in development builds.
-#[cfg(debug_assertions)]
 #[test]
 fn the_dialect_follows_the_schema_wherever_it_is_stored() {
     let dir = tempfile::tempdir().unwrap();
