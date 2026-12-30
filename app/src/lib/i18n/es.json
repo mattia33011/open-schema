@@ -728,6 +728,7 @@
  "errors": "errores",
  "expression": "expresión",
  "external": "externa",
+ "foreign key": "clave foránea",
  "foreign key + UNIQUE on {0}": "clave foránea + UNIQUE en {0}",
  "foreign key on {0}": "clave foránea en {0}",
  "found": "encontrado",

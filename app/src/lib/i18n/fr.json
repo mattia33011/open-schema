@@ -728,6 +728,7 @@
  "errors": "erreurs",
  "expression": "expression",
  "external": "externe",
+ "foreign key": "clé étrangère",
  "foreign key + UNIQUE on {0}": "clé étrangère + UNIQUE sur {0}",
  "foreign key on {0}": "clé étrangère sur {0}",
  "found": "trouvé",

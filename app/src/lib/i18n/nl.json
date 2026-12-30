@@ -728,6 +728,7 @@
  "errors": "fouten",
  "expression": "expressie",
  "external": "extern",
+ "foreign key": "refererende sleutel",
  "foreign key + UNIQUE on {0}": "refererende sleutel + UNIQUE op {0}",
  "foreign key on {0}": "refererende sleutel op {0}",
  "found": "gevonden",

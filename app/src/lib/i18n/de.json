@@ -728,6 +728,7 @@
  "errors": "Fehler",
  "expression": "Ausdruck",
  "external": "extern",
+ "foreign key": "Fremdschlüssel",
  "foreign key + UNIQUE on {0}": "Fremdschlüssel + UNIQUE auf {0}",
  "foreign key on {0}": "Fremdschlüssel auf {0}",
  "found": "gefunden",
