@@ -121,7 +121,7 @@ export function installMock() {
       throw msg;
     }
     switch (cmd) {
-      case 'plugin:app|version': return '0.1.4';
+      case 'plugin:app|version': return '0.1.5';
       case 'update_check': if (state.updateError) throw state.updateError; return state.update ?? null;
       case 'update_install': {
         const ch = (args as { onProgress: { onmessage: (p: unknown) => void } }).onProgress;

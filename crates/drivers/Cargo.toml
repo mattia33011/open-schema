@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-drivers"
-version = "0.1.4"
+version = "0.1.5"
 description = "open-schema datasources: the list of database drivers"
 edition.workspace = true
 rust-version.workspace = true

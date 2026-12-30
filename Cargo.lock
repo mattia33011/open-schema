@@ -3186,7 +3186,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "open-schema"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.23.1",
  "libc",
@@ -3210,7 +3210,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-cli"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "open-schema-core",
  "open-schema-db",
@@ -3228,7 +3228,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "open-schema-tr",
  "pg_query",
@@ -3247,7 +3247,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-db"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "keyring",
  "open-schema-core",
@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-drivers"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "open-schema-core",
  "open-schema-db",
@@ -3269,7 +3269,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-pg"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "native-tls",
  "open-schema-core",
@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-sqlite"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "open-schema-core",
  "open-schema-db",
@@ -3297,7 +3297,7 @@ dependencies = [
 
 [[package]]
 name = "open-schema-tr"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "proc-macro2",
  "quote",

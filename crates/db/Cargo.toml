@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-db"
-version = "0.1.4"
+version = "0.1.5"
 description = "open-schema datasources, for any database: driver interface, apply, secrets and SSH tunnel"
 edition.workspace = true
 rust-version.workspace = true
