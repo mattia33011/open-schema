@@ -301,7 +301,7 @@ export function datasourceOf(f: Form, base?: Datasource, server = true): Datasou
 
 /** The environment to show: the remembered one if it still exists, else the first with a datasource, else the first. */
 export const pickEnv = (envs: EnvView[], saved?: string): EnvView | undefined => envs.find((e) => e.name === saved) ?? envs.find((e) => e.datasource) ?? envs[0];
-export const envDot = (e: EnvView) => e.color ?? (e.protected ? 'var(--red)' : 'var(--faint)');
+export const envDot = (e: { color: string | null; protected: boolean }) => e.color ?? (e.protected ? 'var(--red)' : 'var(--faint)');
 
 /** The datasources an environment can use: those of the Project's kind of database, and the one it already has. */
 export const linkable = (all: Datasource[], project: Dialect, current?: string | null): Datasource[] =>
@@ -309,3 +309,21 @@ export const linkable = (all: Datasource[], project: Dialect, current?: string |
 
 /** Where a datasource points to, in a few words: `localhost/shop_dev`, or the name of the file. */
 export const placeOf = (d: Datasource): string => d.path ? d.path.split(/[\\/]/).pop()! : [d.host, d.database].filter(Boolean).join('/');
+
+/** The colours offered for an environment: the default ones first. */
+export const ENV_COLORS = (): [color: string, name: string][] => [
+  ['#4fc48d', tr('Verde', 'Green')], ['#8b9bff', tr('Blu', 'Blue')], ['#f2656f', tr('Rosso', 'Red')],
+  ['#f0b429', tr('Giallo', 'Yellow')], ['#ff9364', tr('Arancione', 'Orange')], ['#c58cf5', tr('Viola', 'Purple')],
+];
+
+/** What is wrong with the environments being edited: every one needs a name, and its own. */
+export function envError(envs: { name: string }[]): string | undefined {
+  const names = envs.map((e) => e.name.trim());
+  if (names.some((n) => !n)) return tr('Ogni ambiente ha bisogno di un nome', 'Every environment needs a name');
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  return twice && tr('Ci sono due ambienti con il nome {0}', 'Two environments are named {0}', twice);
+}
+
+/** Gives environment `i` the datasource `id`: one datasource serves one environment, so the others lose it. */
+export const linkOnce = <E extends { datasource: string | null }>(envs: E[], i: number, id: string | null): E[] =>
+  envs.map((e, j) => (j === i ? { ...e, datasource: id } : id && e.datasource === id ? { ...e, datasource: null } : e));

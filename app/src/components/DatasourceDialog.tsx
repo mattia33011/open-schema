@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { ChevronRight, FilePlus2, FolderOpen, Plus } from 'lucide-react';
 import type { Datasource, Dialect, DialectInfo } from '../api/bindings';
 import { core, errorText, pickFile, type DatasourcesView, type TestReport } from '../api/core';
-import { datasourceOf, envDot, formOf, linkable, placeOf, SSL_MODES, type Form } from '../lib/datasource';
+import { datasourceOf, envDot, formOf, placeOf, SSL_MODES, type Form } from '../lib/datasource';
 import { ConfirmDialog, Dialog, Select } from './ui';
 import { tr } from '../lib/lang';
 
@@ -20,11 +20,13 @@ function More({ title, value, open: initial, children }: { title: string; value:
 }
 
 /** Datasource configuration (SPEC §5.1): the list, the form, the password, "Test connessione" and the link with the Project environments. */
-export function DatasourceDialog({ view, dialects, project, onChange, onClose }: { view: DatasourcesView; dialects: DialectInfo[]; /** The dialect of the Project. */ project: Dialect; onChange: (v: DatasourcesView) => void; onClose: () => void }) {
+export function DatasourceDialog({ view, dialects, project, onChange, onEnvironments, onClose }: { view: DatasourcesView; dialects: DialectInfo[]; /** The dialect of the Project. */ project: Dialect; onChange: (v: DatasourcesView) => void; onEnvironments: () => void; onClose: () => void }) {
   const [sel, setSel] = useState<string | null>(view.datasources[0]?.id ?? null); // null = new
   const [form, setForm] = useState<Form>(() => formOf(view.datasources[0], project));
   const [password, setPassword] = useState('');
   const [savePw, setSavePw] = useState(!!view.datasources[0]?.keyring);
+  const envOf = (id?: string | null) => (id && view.environments.find((e) => e.datasource === id)?.name) || '';
+  const [envName, setEnvName] = useState(() => envOf(view.datasources[0]?.id));
   const [error, setError] = useState<string>();
   const [report, setReport] = useState<TestReport | { error: string }>();
   const [busy, setBusy] = useState(false);
@@ -35,7 +37,7 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
 
   const filtered = form.ignore_owner || form.ignore_grants || [form.roles, form.include, form.exclude].some((v) => !!v.trim());
 
-  const pick = (d?: Datasource) => { setSel(d?.id ?? null); setForm(formOf(d, project)); setPassword(''); setSavePw(!!d?.keyring); setError(undefined); setReport(undefined); };
+  const pick = (d?: Datasource) => { setSel(d?.id ?? null); setForm(formOf(d, project)); setPassword(''); setSavePw(!!d?.keyring); setEnvName(envOf(d?.id)); setError(undefined); setReport(undefined); };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm({ ...form, [k]: v });
   const run = async (f: () => Promise<void>) => {
     setBusy(true);
@@ -49,6 +51,7 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
     const v = await core.dsSave(d, sel);
     onChange(v);
     setSel(d.id);
+    if (envName !== envOf(sel)) onChange(await core.targetSet(envName || envOf(sel), envName ? d.id : null));
     // "Salva password": a typed password goes to the keyring; unticked, a stored one is removed.
     if (savePw && password) { onChange(await core.dsPassword(d.id, password)); setPassword(''); }
     else if (!savePw && saved?.keyring) onChange(await core.dsPassword(d.id, null));
@@ -137,16 +140,14 @@ export function DatasourceDialog({ view, dialects, project, onChange, onClose }:
             </div>
           )}
           <section>
-            <div className="group-h">{tr('Ambienti del Progetto', 'Project environments')}</div>
-            {!view.environments.length && <div className="hint">{tr('Il Progetto non definisce ambienti.', 'The Project defines no environments.')}</div>}
-            {view.environments.map((e) => (
-              <div key={e.name} className="sync-row">
-                <span className="dot" style={{ background: envDot(e) }} aria-hidden /><span>{e.name}</span>{e.protected && <span className="tag red">{tr('protetto', 'protected')}</span>}
-                <span className="spacer" />
-                <Select label={tr('Datasource per {0}', 'Datasource for {0}', e.name)} value={e.datasource ?? ''} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...linkable(view.datasources, project, e.datasource).map((d) => ({ value: d.id, label: d.name || d.id }))]}
-                  onChange={(v) => void run(async () => onChange(await core.targetSet(e.name, v || null)))} style={{ minWidth: 180 }} />
-              </div>
-            ))}
+            <div className="group-h">{tr('Ambiente', 'Environment')}</div>
+            <div className="ds-env">
+              <Select label={tr('Ambiente', 'Environment')} className="input" value={envName} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.environments.map((e) => {
+                const now = e.datasource && e.datasource !== sel ? view.datasources.find((d) => d.id === e.datasource) : undefined;
+                return { value: e.name, label: now ? tr('{0} (ora usa {1})', '{0} (now uses {1})', e.name, now.name || now.id) : e.name };
+              })]} onChange={setEnvName} style={{ width: '100%' }} />
+              <button className="btn" onClick={onEnvironments}>{tr('Gestisci ambienti…', 'Manage environments…')}</button>
+            </div>
           </section>
           <section>
             <div className="group-h">{tr('Uso', 'Use')}</div>

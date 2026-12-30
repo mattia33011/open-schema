@@ -1,4 +1,4 @@
-import { ArrowUpCircle, Bot, Download, ChevronDown, MoreHorizontal, Database, FileCode2, FileInput, GitCompareArrows, Languages, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
+import { ArrowUpCircle, Bot, Download, ChevronDown, MoreHorizontal, Database, Layers, FileCode2, FileInput, GitCompareArrows, Languages, Redo2, RefreshCw, Sparkles, SquareTerminal, Undo2, FileDown } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { Logo } from './Logo';
 import { Menu, type MenuItem } from './ui';
@@ -49,6 +49,7 @@ interface Props {
   linkable?: { id: string; label: string }[];
   onLink?: (id: string | null) => void;
   onDatasources?: () => void;
+  onEnvironments?: () => void;
   onSync?: () => void;
   onDiff?: () => void;
   /** The Git menu (components/Git.tsx). */
@@ -111,6 +112,7 @@ export function TopBar(p: Props) {
               ...p.linkable.map((d) => ({ label: d.label, checked: d.id === p.env!.datasource, onClick: () => p.onLink?.(d.id) })),
               'sep' as const,
             ] : []),
+            { label: tr('Gestisci ambienti…', 'Manage environments…'), onClick: () => p.onEnvironments?.() },
             { label: 'Datasource…', onClick: () => p.onDatasources?.() },
           ]} />
           <span className="split">
@@ -145,6 +147,7 @@ export function TopBar(p: Props) {
                 : { label: <><Sparkles size={13} />{analysis.label}</>, disabled: !analysis.agents.length, title: analysis.agents.length ? tr('Chiedi a {0} come migliorare le prestazioni', 'Ask {0} how to improve performance', analysis.agents[0].name) : tr('Nessun agente collegato è installato o accetta un prompt iniziale', 'No connected agent is installed or accepts an initial prompt'), onClick: () => analysis.onStart(analysis.agents[0].id) }] : []),
               'sep',
               ...(p.onDatasources ? [{ label: <><Database size={13} />Datasource…</>, onClick: p.onDatasources }] : []),
+              ...(p.onEnvironments ? [{ label: <><Layers size={13} />{tr('Ambienti…', 'Environments…')}</>, onClick: p.onEnvironments }] : []),
               ...(p.onAgents ? [{ label: <><Bot size={13} />{tr('Collega coding agent', 'Connect coding agent')}</>, onClick: p.onAgents }] : []),
               'sep',
               { label: tr('Tema scuro', 'Dark theme'), checked: p.theme === 'dark', onClick: () => p.onTheme('dark') },
