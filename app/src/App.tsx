@@ -684,8 +684,8 @@ export default function App() {
         {reading && env?.datasource && <TableRowsDialog id={env.datasource} schema={parseKey(reading, tables).schema} name={parseKey(reading, tables).name} onClose={() => setReading(undefined)} />}
         {creating && <NewProjectDialog dialects={dialects} onCreate={(d) => void createProject(d)} onClose={() => setCreating(false)} />}
         {dsDialog === 'config' && ds && view && <DatasourceDialog view={ds} dialects={dialects} project={view.dialect} onChange={setDs} onEnvironments={() => setDsDialog('envs')} onClose={() => setDsDialog(undefined)} />}
-        {dsDialog === 'envs' && ds && view && <EnvironmentsDialog view={ds} project={view.dialect} onChange={setDs} onDatasources={() => setDsDialog('config')} onClose={() => setDsDialog(undefined)} />}
-        {dsDialog && dsDialog !== 'config' && view && dialect && env?.datasource && (() => {
+        {dsDialog === 'envs' && ds && view && <EnvironmentsDialog view={ds} project={view.dialect} onChange={(v, renamed) => { setDs(v); if (env && renamed[env.name]) chooseEnv(renamed[env.name]); }} onDatasources={() => setDsDialog('config')} onClose={() => setDsDialog(undefined)} />}
+        {dsDialog && dsDialog !== 'config' && dsDialog !== 'envs' && view && dialect && env?.datasource && (() => {
           const bySchema = dialect.capabilities.schemas;
           const close = () => { setDsDialog(undefined); void core.dsList().then(setDs, () => {}); };
           if (dsDialog === 'choose') return <SyncChoiceDialog env={env?.name} schemas={bySchema} onChoose={(w) => { setWay(w); setSchemas([]); setDsDialog(bySchema ? 'pick' : w); }} onClose={() => setDsDialog(undefined)} />;

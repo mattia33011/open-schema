@@ -10,7 +10,7 @@ import { Dialog, Select } from './ui';
 const colorsWith = (now: string): [string, string][] => (ENV_COLORS().some(([c]) => c === now) ? ENV_COLORS() : [[now, now.startsWith('#') ? now : tr('Automatico', 'Automatic')], ...ENV_COLORS()]);
 
 /** The environments of the Project: name, colour, protection, and which datasource each one uses on this computer. */
-export function EnvironmentsDialog({ view, project, onChange, onDatasources, onClose }: { view: DatasourcesView; project: Dialect; onChange: (v: DatasourcesView) => void; onDatasources: () => void; onClose: () => void }) {
+export function EnvironmentsDialog({ view, project, onChange, onDatasources, onClose }: { view: DatasourcesView; project: Dialect; onChange: (v: DatasourcesView, renamed: Record<string, string>) => void; onDatasources: () => void; onClose: () => void }) {
   const [rows, setRows] = useState<EnvEdit[]>(() => view.environments.map((e) => ({ ...e, previous: e.name })));
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -19,7 +19,8 @@ export function EnvironmentsDialog({ view, project, onChange, onDatasources, onC
     const bad = envError(rows);
     if (bad) return setError(bad);
     setBusy(true);
-    try { onChange(await core.envsSave(rows.map((r) => ({ ...r, name: r.name.trim() })))); onClose(); } catch (e) { setError(errorText(e)); setBusy(false); }
+    const envs = rows.map(({ name, color, protected: p, datasource }) => ({ name: name.trim(), color, protected: p, datasource }));
+    try { onChange(await core.envsSave(envs), Object.fromEntries(rows.flatMap((r, i) => (r.previous ? [[r.previous, envs[i].name]] : [])))); onClose(); } catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
     <Dialog width={860} title={tr('Ambienti', 'Environments')} onClose={onClose}

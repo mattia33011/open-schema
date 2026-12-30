@@ -2,11 +2,11 @@
 //! sees a password after it is typed, never sends SQL to run: Applica runs the plan the core built
 //! and kept here.
 
-use crate::{schedule_autosave, with_session, AppState, Res};
+use crate::{report_conflicts, schedule_autosave, with_session, AppState, Res};
 use open_schema_core::compare::baseline::{self, Meta};
 use open_schema_core::compare::sync::{sync_ops, SyncChoice};
 use open_schema_core::compare::{prepare_db, Change};
-use open_schema_core::datasource::{add_ignore, datasources_path, password_env_var, protected, remove_ignore, rename_ignore, Datasource, Datasources, Targets};
+use open_schema_core::datasource::{add_ignore, datasources_path, edit_environments, EnvEdit, password_env_var, protected, remove_ignore, rename_ignore, Datasource, Datasources, Targets};
 use open_schema_core::plan::{script, Plan, PlanOptions};
 use open_schema_core::project::Project;
 use open_schema_core::session::{ApplyResult, Op};
@@ -198,6 +198,27 @@ pub fn target_set(state: State<'_, AppState>, env: String, id: Option<String>) -
     let mut t = Targets::load(&root)?;
     t.set(&env, id.as_deref());
     t.save(&root)?;
+    view(&state)
+}
+
+/// Saves the whole list of environments: name, color and protection in the Project, the links here.
+#[tauri::command(async)]
+pub fn envs_save(app: AppHandle, state: State<'_, AppState>, envs: Vec<EnvEdit>) -> Res<DatasourcesView> {
+    let root = root(&state)?;
+    let all = Datasources::load(&ds_path()?)?;
+    let old = Targets::load(&root)?;
+    let conflicts = with_session(&state, |s| {
+        let (environments, targets) = edit_environments(&s.project.config.environments(), &old, envs)?;
+        // A link that was there before is not checked again.
+        for id in targets.0.values().filter(|id| old.env_of(id).is_none()) {
+            let ds = all.get(id).ok_or_else(|| open_schema_core::tr!("Datasource {id} non trovato", "Datasource {id} not found"))?;
+            same_dialect(&s.project, ds)?;
+        }
+        let conflicts = s.set_environments(environments)?;
+        targets.save(&root)?;
+        Ok(conflicts)
+    })?;
+    report_conflicts(&app, conflicts);
     view(&state)
 }
 

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Check, CompareChange, Datasource, Part, Plan, CompareSide as Side, Step } from '../api/bindings';
 import type { EnvView, Outcome, StepOutcome } from '../api/core';
 import {
-  backupPath, blocking, bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, envDot, formatRoles, formOf, groups, ignorePath,
-  itemLabel, items, label, linkable, outcomeRows, outcomeSummary, parseRoles, phaseLabel, pickEnv, placeOf, planSelection, ruleLines, scriptLines, seconds, sign, size, STATUS_LABEL, syncChoice, tableNotes, undone,
+  backupPath, blocking, bySchema, bySide, canRun, clock, confirmOk, conflicts, counters, datasourceOf, defaultSelection, destructiveItems, inputsKey, destructiveSteps, duration, ENV_COLORS, envDot, envError, formatRoles, formOf, groups, ignorePath,
+  itemLabel, items, label, linkable, linkOnce, outcomeRows, outcomeSummary, parseRoles, phaseLabel, pickEnv, placeOf, planSelection, ruleLines, scriptLines, seconds, sign, size, STATUS_LABEL, syncChoice, tableNotes, undone,
 } from './datasource';
 import { showSchemas } from './names';
 import real from '../e2e/sqlite_apply.json';
@@ -328,5 +328,22 @@ describe('the datasources of an environment', () => {
     expect(placeOf(pg)).toBe('db.local/shop');
     expect(placeOf(lite)).toBe('shop.db');
     expect(placeOf({ ...lite, path: '~/data/x.db' })).toBe('x.db');
+  });
+});
+
+describe('environments being edited', () => {
+  it('need a name each, and their own', () => {
+    expect(envError([{ name: 'dev' }, { name: 'prod' }])).toBeUndefined();
+    expect(envError([{ name: 'dev' }, { name: '  ' }])).toBe('Every environment needs a name');
+    expect(envError([{ name: 'dev' }, { name: ' dev ' }])).toBe('Two environments are named dev');
+  });
+  it('share no datasource', () => {
+    const envs = [{ datasource: 'a' }, { datasource: null }, { datasource: 'b' }];
+    expect(linkOnce(envs, 1, 'a').map((e) => e.datasource)).toEqual([null, 'a', 'b']);
+    expect(linkOnce(envs, 0, null).map((e) => e.datasource)).toEqual([null, null, 'b']);
+  });
+  it('offer the colours of the default ones first', () => {
+    expect(ENV_COLORS().slice(0, 3).map(([c]) => c)).toEqual(['#4fc48d', '#8b9bff', '#f2656f']);
+    expect(envDot({ color: '#4FC48D', protected: false })).toBe('#4fc48d');
   });
 });

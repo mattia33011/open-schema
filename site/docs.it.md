@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @06fcab0372 -->
+<!-- Databases (PostgreSQL) @c67b00d23d -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -100,7 +100,8 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   `OPEN_SCHEMA_PASSWORD_<ID>`. Non vengono mai scritte in un file, mostrate, registrate nei log o date agli
   agenti.
 - **Gli ambienti** (`dev`, `test`, `prod`, salvo che `open-schema.yaml` ne elenchi altri) appartengono al
-  Progetto; ognuno vi collega i propri datasource (`.open-schema/targets.yaml`, locale). Un ambiente protetto
+  Progetto; ognuno vi collega i propri datasource (`.open-schema/targets.yaml`, locale). *Gestisci ambienti…* nel
+  menu dell'ambiente li aggiunge, rinomina, colora, protegge e collega. Un ambiente protetto
   (e un datasource senza ambiente) chiede di scrivere il nome del database prima di applicare.
 - **Sincronizza** chiede la direzione. *Importa nel Progetto dal database* legge il database (sempre in una
   transazione `READ ONLY`) e importa ciò che è cambiato lì dall'ultimo allineamento. *Importa nel database dal

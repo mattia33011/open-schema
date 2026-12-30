@@ -84,7 +84,7 @@ export const core = {
   dsTest: (ds: Datasource, password: string | null) => invoke<TestReport>('ds_test', { ds, password }),
   /** Asks where to put a new database in a file and makes it, empty; null if cancelled. */
   dsCreateFile: () => invoke<string | null>('ds_create_file'),
-  envsSave: (envs: EnvEdit[]) => invoke<DatasourcesView>('envs_save', { envs }),
+  envsSave: (envs: EnvView[]) => invoke<DatasourcesView>('envs_save', { envs }),
   targetSet: (env: string, id: string | null) => invoke<DatasourcesView>('target_set', { env, id }),
   tableRead: (id: string, schema: string, name: string, filter: string, limit: number) => invoke<RowsView>('table_read', { id, schema, name, filter, limit }),
   schemas: (id: string) => invoke<SchemaView[]>('schemas_list', { id }),

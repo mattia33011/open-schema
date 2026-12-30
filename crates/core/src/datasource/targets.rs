@@ -2,7 +2,8 @@
 //! environment uses (`targets.yaml`) and the items ignored for one datasource (`ignore/<id>.yaml`).
 
 use super::{valid_id, write_private};
-use crate::project::Config;
+use crate::project::{Config, Environment};
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -82,6 +83,47 @@ pub fn protected(config: &Config, targets: &Targets, id: &str) -> bool {
         Some(env) => config.environments().iter().find(|e| e.name == env).is_none_or(|e| e.protected),
         None => true,
     }
+}
+
+/// An environment as edited in the app, with the datasource linked on this machine.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EnvEdit {
+    pub name: String,
+    pub color: Option<String>,
+    pub protected: bool,
+    pub datasource: Option<String>,
+}
+
+/// The environments of the Project and the links of this machine after an edit of the whole list.
+/// Links of environments that the Project does not have stay, unless their datasource is given to one.
+pub fn edit_environments(now: &[Environment], targets: &Targets, edits: Vec<EnvEdit>) -> Result<(Vec<Environment>, Targets), String> {
+    if edits.is_empty() {
+        return Err(crate::lang::pick("Il Progetto ha bisogno di almeno un ambiente", "The Project needs at least one environment").into());
+    }
+    let mut targets = targets.clone();
+    now.iter().for_each(|e| targets.set(&e.name, None));
+    let (mut envs, mut used): (Vec<Environment>, Vec<String>) = (vec![], vec![]);
+    for e in edits {
+        let name = e.name.trim().to_string();
+        if name.is_empty() {
+            return Err(crate::lang::pick("Ogni ambiente ha bisogno di un nome", "Every environment needs a name").into());
+        }
+        if envs.iter().any(|x| x.name == name) {
+            return Err(crate::tr!("Ci sono due ambienti con il nome {name}", "Two environments are named {name}"));
+        }
+        if let Some(id) = &e.datasource {
+            if !valid_id(id) {
+                return Err(crate::tr!("Id di datasource non valido: {id:?}", "Invalid datasource id: {id:?}"));
+            }
+            if used.contains(id) {
+                return Err(crate::tr!("Il datasource {id} è collegato a più ambienti", "The datasource {id} is connected to more than one environment"));
+            }
+            used.push(id.clone());
+        }
+        targets.set(&name, e.datasource.as_deref());
+        envs.push(Environment { name, color: e.color, protected: e.protected });
+    }
+    Ok((envs, targets))
 }
 
 fn ignore_path(root: &Path, id: &str) -> Result<PathBuf, String> {

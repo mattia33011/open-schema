@@ -699,6 +699,7 @@ pub fn run() {
             datasource::ds_password,
             datasource::ds_test,
             datasource::target_set,
+            datasource::envs_save,
             datasource::schemas_list,
             datasource::table_read,
             datasource::compare_run,

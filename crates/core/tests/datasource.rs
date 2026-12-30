@@ -348,3 +348,56 @@ fn a_new_file_never_takes_the_place_of_another() {
     assert_eq!(std::fs::read(&path).unwrap(), b"data");
     assert!(create_file(&dir.path().join("no/shop.db")).unwrap_err().contains("shop.db"));
 }
+
+#[test]
+fn environments_are_edited_with_their_links() {
+    use open_schema_core::datasource::{edit_environments, EnvEdit};
+    use open_schema_core::project::Environment;
+    let env = |name: &str, protected| Environment { name: name.into(), color: None, protected };
+    let edit = |name: &str, protected, ds: Option<&str>| EnvEdit { name: name.into(), color: None, protected, datasource: ds.map(String::from) };
+    let now = [env("dev", false), env("prod", true)];
+    let links = Targets::parse("dev: d1\nprod: p1\nold: o1\n").unwrap();
+    // One renamed, one gone, one new; the datasource of the one that is gone goes to the new one.
+    let (envs, targets) = edit_environments(&now, &links, vec![edit(" local ", false, Some("d1")), edit("live", true, Some("p1")), edit("empty", false, None)]).unwrap();
+    assert_eq!(envs, [env("local", false), env("live", true), env("empty", false)]);
+    assert_eq!(targets, Targets::parse("local: d1\nlive: p1\nold: o1\n").unwrap());
+    // Two that exchange their datasources.
+    let (_, targets) = edit_environments(&now, &links, vec![edit("dev", false, Some("p1")), edit("prod", true, Some("d1"))]).unwrap();
+    assert_eq!(targets, Targets::parse("dev: p1\nprod: d1\nold: o1\n").unwrap());
+    for (edits, why) in [
+        (vec![], "at least one"),
+        (vec![edit("  ", false, None)], "needs a name"),
+        (vec![edit("dev", false, None), edit("dev ", false, None)], "named dev"),
+        (vec![edit("dev", false, Some("d1")), edit("prod", false, Some("d1"))], "more than one"),
+        (vec![edit("dev", false, Some("../x"))], "Invalid datasource id"),
+    ] {
+        let e = edit_environments(&now, &links, edits).unwrap_err();
+        assert!(e.contains(why), "{e}");
+    }
+}
+
+#[test]
+fn environments_are_saved_in_the_project_file_and_nowhere_else() {
+    use open_schema_core::project::{Environment, Project};
+    use open_schema_core::session::Session;
+    let dir = tempfile::tempdir().unwrap();
+    Project::create(dir.path(), "shop").unwrap();
+    let file = dir.path().join("open-schema.yaml");
+    std::fs::write(&file, "name: shop # ours\n").unwrap();
+    let mut s = Session::new(Project::open(dir.path()).unwrap());
+    // The default ones are not written when nothing changes.
+    let mut envs = s.project.config.environments();
+    s.set_environments(envs.clone()).unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "name: shop # ours\n");
+    envs[0].protected = true;
+    s.set_environments(envs.clone()).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.starts_with("name: shop # ours\nenvironments:\n- name: dev\n"), "{text}");
+    assert_eq!(Project::open(dir.path()).unwrap().config.environments(), envs);
+    // Changed outside meanwhile: the file and the environments stay.
+    std::fs::write(&file, "name: other\n").unwrap();
+    let e = s.set_environments(vec![Environment { name: "x".into(), color: None, protected: false }]).unwrap_err();
+    assert!(e.contains("open-schema.yaml"), "{e}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "name: other\n");
+    assert_eq!(s.project.config.environments(), envs);
+}

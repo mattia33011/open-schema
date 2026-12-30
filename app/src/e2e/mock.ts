@@ -239,8 +239,8 @@ export function installMock() {
       case 'ds_create_file': if (state.createFile === undefined) throw 'creazione non prevista'; if (state.createFile?.startsWith('!')) throw state.createFile.slice(1); return state.createFile;
       case 'ds_test': if (typeof state.test === 'string') throw state.test; return state.test;
       case 'envs_save': {
-        const { envs } = args as { envs: (DatasourcesView['environments'][number] & { previous: string | null })[] };
-        ds!.environments = envs.map((e) => ({ name: e.name, color: e.color, protected: e.protected, datasource: e.datasource }));
+        const { envs } = args as { envs: DatasourcesView['environments'] };
+        ds!.environments = envs;
         return ds;
       }
       case 'target_set': {

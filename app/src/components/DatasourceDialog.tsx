@@ -139,7 +139,8 @@ export function DatasourceDialog({ view, dialects, project, onChange, onEnvironm
               </>}
             </div>
           )}
-          <section>
+          {/* An environment uses only datasources of the Project's kind of database. */}
+          {(form.dialect === project || envOf(sel)) && <section>
             <div className="group-h">{tr('Ambiente', 'Environment')}</div>
             <div className="ds-env">
               <Select label={tr('Ambiente', 'Environment')} className="input" value={envName} options={[{ value: '', label: tr('(nessuno)', '(none)') }, ...view.environments.map((e) => {
@@ -148,7 +149,7 @@ export function DatasourceDialog({ view, dialects, project, onChange, onEnvironm
               })]} onChange={setEnvName} style={{ width: '100%' }} />
               <button className="btn" onClick={onEnvironments}>{tr('Gestisci ambienti…', 'Manage environments…')}</button>
             </div>
-          </section>
+          </section>}
           <section>
             <div className="group-h">{tr('Uso', 'Use')}</div>
             <div className="ds-flags">
