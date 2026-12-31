@@ -230,6 +230,7 @@ pub fn apply_model_op(s: &mut State, op: ModelOp) -> R {
             }
             if let Some(nn) = update.not_null {
                 c.not_null = nn;
+                c.not_null_name = c.not_null_name.filter(|_| nn);
             }
             if let Some(d) = update.default {
                 c.default = d.into_option();

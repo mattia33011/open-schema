@@ -2011,3 +2011,53 @@ fn a_table_kept_as_text_has_the_comments_of_its_parts() {
     assert_eq!(whole_sql(&project, &project.replace("INDEX public.i IS", "INDEX i IS")), Vec::<String>::new());
     assert_eq!(whole_sql("", &project).iter().filter(|s| s.starts_with("COMMENT ON")).count(), 3);
 }
+
+#[test]
+fn a_not_null_has_the_name_it_was_given() {
+    let table = |b: &str| format!("CREATE TABLE s.t (a int, b int{b});");
+    let named = |n: &str| table(&format!(" CONSTRAINT {n} NOT NULL"));
+    let changes = |db: &str, project: &str| compare(&sch(project), &sch(db), None, &opts(&ds(""))).changes.len();
+    let at = |version: &str, db: &str, project: &str| {
+        let (p, d, ds) = (sch(project), sch(db), ds(""));
+        let cmp = compare(&p, &d, None, &opts(&ds));
+        let made = open_schema_core::plan::plan(&p, &d, &cmp, &all_ids(&cmp), &PlanOptions::default(), &opts(&ds), Some(version)).unwrap();
+        steps_sql(&made.steps)
+    };
+    // It counts only where both sides have one.
+    assert_eq!([changes(&named("x"), &table(" NOT NULL")), changes(&table(" NOT NULL"), &named("x")), changes(&named("x"), &named("x")), changes(&named("x"), &named("y"))], [0, 0, 0, 1]);
+    assert_eq!(at("18.1", &named("x"), &named("\"Y y\"")), ["ALTER TABLE s.t RENAME CONSTRAINT x TO \"Y y\";"]);
+    // One that is new has it from 18.
+    assert_eq!(at("18.1", &table(""), &named("x")), ["ALTER TABLE s.t ADD CONSTRAINT x NOT NULL b;"]);
+    assert_eq!(at("17.4", &table(""), &named("x")), ["ALTER TABLE s.t ALTER COLUMN b SET NOT NULL;"]);
+    assert_eq!(at("18.1", &named("x"), &table("")), ["ALTER TABLE s.t ALTER COLUMN b DROP NOT NULL;"]);
+    // Another change of the column does not touch it.
+    let typed = table(" NOT NULL").replace("b int", "b bigint");
+    assert_eq!(at("18.1", &named("x"), &typed), at("18.1", &table(" NOT NULL"), &typed));
+    // Not valid, then valid under the same name.
+    let not = format!("{} ALTER TABLE s.t ADD CONSTRAINT x NOT NULL b NOT VALID;", table(""));
+    assert_eq!(at("18.1", &table(""), &not), ["ALTER TABLE s.t ADD CONSTRAINT x NOT NULL b NOT VALID;"]);
+    assert_eq!(at("18.1", &not, &named("y")), ["ALTER TABLE s.t ALTER COLUMN b SET NOT NULL;", "ALTER TABLE s.t RENAME CONSTRAINT x TO y;"]);
+    assert_eq!(at("18.1", &named("x"), &not), ["ALTER TABLE s.t ALTER COLUMN b DROP NOT NULL;", "ALTER TABLE s.t ADD CONSTRAINT x NOT NULL b NOT VALID;"]);
+    // However it is written, it is read the same.
+    let q = QName::new("s", "t");
+    let read = |sql: &str| sch(sql).tables[&q].columns[1].not_null_name.clone();
+    assert_eq!(read(&format!("{} ALTER TABLE s.t ADD CONSTRAINT x NOT NULL b;", table(""))), Some("x".into()));
+    assert_eq!(read(&format!("{not} ALTER TABLE s.t ALTER b SET NOT NULL;")), Some("x".into()));
+    assert_eq!(read(&format!("{} ALTER TABLE s.t ALTER b DROP NOT NULL;", named("x"))), None);
+    // Of a table kept as text it is kept, not compared.
+    let text = |s: String| s.replace(";", " PARTITION BY LIST (a);");
+    assert_eq!(changes(&text(named("x")), &text(named("y"))), 0);
+    // Synchronize takes that of the database, or leaves the one of the Project where the database has none.
+    let synced = |db: &str, project: &str| {
+        let (p, d, ds) = (sch(project), sch(db), ds(""));
+        let cmp = compare(&p, &d, None, &opts(&ds));
+        let choice = open_schema_core::compare::sync::SyncChoice { import: all_ids(&cmp), ..Default::default() };
+        let mut state = open_schema_core::ops::State { tables: p.tables.clone(), ..Default::default() };
+        for op in open_schema_core::compare::sync::sync_ops(&p, &d, &cmp, &choice).unwrap() {
+            open_schema_core::ops::apply_model_op(&mut state, op).unwrap();
+        }
+        state.tables[&q].columns[1].not_null_name.clone()
+    };
+    assert_eq!(synced(&named("x"), &named("y")), Some("x".into()));
+    assert_eq!(synced(&typed, &named("y")), Some("y".into()));
+}

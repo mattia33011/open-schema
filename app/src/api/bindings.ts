@@ -75,7 +75,11 @@ export type Column = { name: string,
 /**
  * Canonical short Postgres type, e.g. `bigint`, `varchar(35)`, `timestamptz`, `text[]`.
  */
-data_type: string, not_null: boolean, default: string | null, identity: Identity | null, 
+data_type: string, not_null: boolean, 
+/**
+ * The name of its `NOT NULL`, where someone gave it one. PostgreSQL keeps it from 18.
+ */
+not_null_name?: string, default: string | null, identity: Identity | null, 
 /**
  * `GENERATED ALWAYS AS (expr) STORED | VIRTUAL`.
  */

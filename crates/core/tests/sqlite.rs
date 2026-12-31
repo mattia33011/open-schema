@@ -477,7 +477,8 @@ fn text() -> impl Strategy<Value = Option<String>> {
 fn column(name: String) -> impl Strategy<Value = Column> {
     let conflict = prop::option::of(prop::sample::select(CONFLICTS));
     (prop::sample::select(TYPES), any::<bool>(), 0..5, prop::sample::select(DEFAULTS), prop::option::of(Just("NOCASE")), text(), notes(), conflict).prop_map(move |(ty, not_null, kind, expr, coll, comment, annotations, conflict)| Column {
-        name: name.clone(),
+        not_null_name: None,
+            name: name.clone(),
         data_type: ty.into(),
         not_null,
         default: (kind == 1).then(|| expr.into()),

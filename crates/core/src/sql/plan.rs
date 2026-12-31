@@ -13,7 +13,7 @@ use super::rewrite::{expr_uses_column, index_uses_column};
 use super::same::{default_text, normalize_stmt, owner_apart, owner_statement, role_apart, role_of, sequence};
 use super::serial;
 use super::script::view_deps;
-use super::write::{column_line, column_not_valid, constraint_line, create_statement, fk_statement, new_column_line, not_valid_statements, terminate};
+use super::write::{column_line, column_not_valid, has_not_null, constraint_line, create_statement, fk_statement, new_column_line, not_valid_statements, terminate};
 use crate::compare::{grants, object_name, rename_column_in, rename_table_in, sequence_owners, ItemKey, Part};
 use crate::ddl::topo;
 use crate::model::*;
@@ -1129,11 +1129,10 @@ fn views_reading(columns: &[Thing], views: &BTreeMap<(String, QName), Vec<&Opaqu
 /// Statements that bring `from` (the database, logical roles) to `to`; `roles` maps logical roles
 /// to the database's. `renames` are done first, so data stays. `version`: see [`super::Language::migrate`].
 pub fn migrate(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> (Vec<Step>, Vec<(String, String)>) {
-    let sets = sets_expression(version);
-    let first = build(from, to, renames, o, sets, roles, &BTreeSet::new());
+    let first = build(from, to, renames, o, version, roles, &BTreeSet::new());
     // An enum nothing uses can be dropped and created again: then nothing has to wait for it.
     let again: BTreeSet<QName> = first.waited.iter().filter(|q| type_unused(from, q)).cloned().collect();
-    let built = if again.is_empty() { first } else { build(from, to, renames, o, sets, roles, &again) };
+    let built = if again.is_empty() { first } else { build(from, to, renames, o, version, roles, &again) };
     (built.steps, built.excluded)
 }
 
@@ -1145,7 +1144,8 @@ struct Built {
 }
 
 /// [`migrate`], with the enums in `recreate` dropped and created again instead of altered.
-fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: bool, roles: &dyn Fn(&str) -> String, recreate: &BTreeSet<QName>) -> Built {
+fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String, recreate: &BTreeSet<QName>) -> Built {
+    let sets = sets_expression(version);
     let mut ph = Phases::default();
     let mut excluded = vec![];
     let mut cur = from.clone();
@@ -1278,7 +1278,11 @@ fn build(from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, sets: b
                 k
             } else {
                 let enums = is_enum(&cur, &old.data_type) && is_enum(to, &c.data_type);
+                let first = ph.alter_columns.len();
                 alter_serial(&mut ph.alter_columns, &cur, to, q, old, c, enums, sets, &k);
+                if by.is_none() {
+                    name_not_null(&mut ph.alter_columns, first, q, old, c, major(version).is_some_and(|m| m >= 18), &k);
+                }
                 match (column_not_valid(q, old), column_not_valid(q, c)) {
                     (None, Some(s)) => ph.add_constraints.push(st(s, &k)),
                     (Some(_), None) if !c.not_null => ph.alter_columns.push(st(format!("ALTER TABLE {qq} ALTER COLUMN {qc} DROP NOT NULL"), &k)),
@@ -1756,10 +1760,29 @@ fn comments(out: &mut Vec<Step>, a: Option<&Table>, b: &Table, k: &ItemKey) {
     }
 }
 
+fn major(version: Option<&str>) -> Option<u32> {
+    version?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The name of the `NOT NULL` of a column that is there; `from` is the first of its steps. Before 18, or when the
+/// version is not known, a new one cannot have it.
+fn name_not_null(steps: &mut Vec<Step>, from: usize, q: &QName, old: &Column, new: &Column, named: bool, k: &ItemKey) {
+    let Some(name) = &new.not_null_name else { return };
+    let (qq, qc) = (quote_qname(q), quote_ident(&new.name));
+    let set = format!("ALTER TABLE {qq} ALTER COLUMN {qc} SET NOT NULL");
+    if !has_not_null(old) && old.identity.is_none() {
+        if let Some(s) = steps[from..].iter_mut().find(|s| named && s.sql.trim_end_matches(';') == set) {
+            s.sql = st(format!("ALTER TABLE {qq} ADD CONSTRAINT {} NOT NULL {qc}", quote_ident(name)), k).sql;
+        }
+    } else if let Some(was) = old.not_null_name.as_ref().filter(|was| *was != name && (new.not_null || !old.not_null)) {
+        steps.push(st(format!("ALTER TABLE {qq} RENAME CONSTRAINT {} TO {}", quote_ident(was), quote_ident(name)), k));
+    }
+}
+
 /// Whether the database has `SET EXPRESSION`, which came with version 17. When the version is not known
 /// (`None`) the answer is no: what does without it works on every version.
 fn sets_expression(version: Option<&str>) -> bool {
-    version.and_then(|v| v.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).is_some_and(|major: u32| major >= 17)
+    major(version).is_some_and(|m| m >= 17)
 }
 
 /// A generated column added to an existing one, STORED ↔ VIRTUAL, or another expression where the

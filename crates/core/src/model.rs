@@ -86,6 +86,10 @@ pub struct Column {
     /// Canonical short Postgres type, e.g. `bigint`, `varchar(35)`, `timestamptz`, `text[]`.
     pub data_type: String,
     pub not_null: bool,
+    /// The name of its `NOT NULL`, where someone gave it one. PostgreSQL keeps it from 18.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub not_null_name: Option<String>,
     pub default: Option<String>,
     pub identity: Option<Identity>,
     /// `GENERATED ALWAYS AS (expr) STORED | VIRTUAL`.

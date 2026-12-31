@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @5fa0514bf7 -->
+<!-- Databases (PostgreSQL) @520ec7b952 -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -126,6 +126,8 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   Anche un trigger o una regola disattivati (`ALTER TABLE … DISABLE TRIGGER`) sono confrontati, e restano disattivati
   quando vengono ricreati; disattivarne uno si conferma. I commenti di tutti questi, delle
   sequenze, degli indici e dei vincoli sono confrontati con loro.
+- **Il nome di un `NOT NULL`** (dalla versione 0.2.0) viene letto da PostgreSQL 18, che lo conserva, tranne quando è
+  quello che PostgreSQL dà da solo. È una differenza solo quando sia il Progetto sia il database ne hanno uno.
 
 <!-- SQLite @1f99b463ba -->
 ## SQLite

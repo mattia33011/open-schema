@@ -50,7 +50,8 @@ fn agent() -> AiMark {
 
 fn col(name: &str, ty: &str) -> Column {
     Column {
-        native_options: vec![],
+        not_null_name: None,
+            native_options: vec![],
         name: name.into(),
         data_type: ty.into(),
         not_null: false,

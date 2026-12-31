@@ -337,7 +337,7 @@ fn table(name: &str, c: &mut Cursor, leading: &[Note], inner: &[Note]) -> Result
 fn column(b: &mut Cursor, table: &str, parts: &mut Vec<Part>) -> Result<Column, String> {
     let name = b.name()?;
     let data_type = write(b.data_type());
-    let mut col = Column { name, data_type, not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, native_options: vec![], annotations: vec![] };
+    let mut col = Column { not_null_name: None, name, data_type, not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, native_options: vec![], annotations: vec![] };
     let own = parts.len();
     while b.peek().is_some_and(|t| t.text != ",") {
         let given = b.eat("CONSTRAINT").then(|| b.name()).transpose()?;

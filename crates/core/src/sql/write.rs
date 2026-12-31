@@ -49,7 +49,7 @@ fn has(options: &[String], option: &str) -> bool {
 
 /// What an `ALTER TABLE` adds for a `NOT NULL` that is not valid.
 pub(crate) fn column_not_valid(table: &QName, c: &Column) -> Option<String> {
-    has(&c.native_options, NOT_NULL_NOT_VALID).then(|| format!("ALTER TABLE {} ADD NOT NULL {} {NOT_VALID}", quote_qname(table), quote_ident(&c.name)))
+    has(&c.native_options, NOT_NULL_NOT_VALID).then(|| format!("ALTER TABLE {} ADD {}NOT NULL {} {NOT_VALID}", quote_qname(table), not_null_name(c), quote_ident(&c.name)))
 }
 
 /// The column as `CREATE TABLE` and `ADD COLUMN` take it: see [`column_not_valid`].
@@ -86,6 +86,16 @@ fn default_clause(d: &str) -> String {
     if !d.contains(' ') || plain(d).is_some() { d.to_string() } else { format!("({d})") }
 }
 
+/// `CONSTRAINT …`, before a `NOT NULL` that has a name.
+pub(super) fn not_null_name(c: &Column) -> String {
+    c.not_null_name.as_ref().map(|n| format!("CONSTRAINT {} ", quote_ident(n))).unwrap_or_default()
+}
+
+/// Whether the column has a `NOT NULL`, valid or not.
+pub(super) fn has_not_null(c: &Column) -> bool {
+    c.not_null || has(&c.native_options, NOT_NULL_NOT_VALID)
+}
+
 pub(crate) fn column_line(c: &Column) -> String {
     let mut s = format!("{} {}", quote_ident(&c.name), c.data_type);
     if let Some(coll) = &c.collation {
@@ -103,7 +113,7 @@ pub(crate) fn column_line(c: &Column) -> String {
         let _ = write!(s, " DEFAULT {}", default_clause(d));
     }
     if c.not_null {
-        s.push_str(" NOT NULL");
+        s += &format!(" {}NOT NULL", not_null_name(c));
     }
     s + &native_options(&c.native_options)
 }
