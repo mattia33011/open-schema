@@ -450,3 +450,23 @@ fn a_function_replaced_in_place_can_run_where_it_already_is() {
     assert!(get(&f, "V202601020304__my_change.sql").contains("DROP FUNCTION IF EXISTS s.g();"));
     assert!(get(&f, "R__00_s.g.sql").contains("\ncreate function s.g()"));
 }
+
+/// The file of the triggers creates them all: the ones that are there go first.
+#[test]
+fn a_trigger_that_is_only_disabled_is_made_again_by_its_file() {
+    let old = "CREATE TABLE s.t (id int);\nCREATE TRIGGER a BEFORE INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE TRIGGER b BEFORE DELETE ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();";
+    let new = format!("{old}\nALTER TABLE s.t DISABLE TRIGGER a;");
+    assert!(inc(&new, old, false).unwrap_err()[0].contains("no longer runs"));
+    for (current, old) in [(new.as_str(), old), (old, new.as_str())] {
+        let out = inc(current, old, true).unwrap();
+        assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__90_s.t.sql"]);
+        let v = get(&out, "V202601020304__my_change.sql");
+        assert!(v.contains("DROP TRIGGER IF EXISTS a ON s.t;") && v.contains("DROP TRIGGER IF EXISTS b ON s.t;") && !v.contains("ALTER TABLE"), "{v}");
+        let r = get(&out, "R__90_s.t.sql");
+        assert_eq!(r.contains("DISABLE TRIGGER a;"), current == new, "{r}");
+        assert!(r.contains("CREATE TRIGGER a ") && r.find("DISABLE").is_none_or(|at| r.find("CREATE TRIGGER b ").unwrap() < at), "{r}");
+    }
+    // A new one is only in its file.
+    let out = inc(&new, "CREATE TABLE s.t (id int);", false).unwrap();
+    assert_eq!(names(&out), ["R__90_s.t.sql"]);
+}

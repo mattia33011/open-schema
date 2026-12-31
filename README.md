@@ -127,7 +127,9 @@ does the same on request. Only packages signed with the project's key are instal
 - **Policies, row level security, rules and statistics** (from version 0.2.0) are compared one by one, as parts of
   their table, and written in its file; the rules of a view are in the file of the view. Dropping one, or turning the
   security off, is confirmed like any destructive step. A policy or a rule that uses what changes, as a column with a
-  new type, is dropped before and created again after, in the same transaction.
+  new type, is dropped before and created again after, in the same transaction. A trigger or a rule that is disabled
+  (`ALTER TABLE … DISABLE TRIGGER`) is compared too, and stays disabled when it is created again; disabling one is
+  confirmed.
 
 ## SQLite
 

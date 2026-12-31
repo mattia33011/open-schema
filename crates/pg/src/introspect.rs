@@ -92,7 +92,7 @@ pub struct Relation {
     pub indexes: Vec<String>,
     /// Of a partition: the keys and indexes that belong to those of its parent, `(name, statement)`.
     pub from_parent: Vec<(String, String)>,
-    /// `pg_get_triggerdef`.
+    /// `pg_get_triggerdef`, each with what disables it.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
     /// `CREATE POLICY`, `CREATE RULE` and `CREATE STATISTICS` statements.
@@ -496,6 +496,17 @@ fn qn(r: &Row, i: usize) -> QName {
     QName::new(r.get::<_, String>(i), r.get::<_, String>(i + 1))
 }
 
+/// What says that a trigger, or a rule, does not run as the others do.
+fn state_of(table: &QName, enabled: &str, kind: &str, name: &str) -> Option<String> {
+    let words = match enabled {
+        "D" => "DISABLE",
+        "R" => "ENABLE REPLICA",
+        "A" => "ENABLE ALWAYS",
+        _ => return None,
+    };
+    Some(format!("ALTER TABLE {} {words} {kind} {}", quote_qname(table), quote_ident(name)))
+}
+
 /// What is in the database and is not in the model: how many of each kind, in the words of SQL.
 async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result<Vec<String>, String> {
     let ns = ns_clause(ds);
@@ -505,8 +516,8 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
     let of_schema = |label: &str, class: &str, schema: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x JOIN pg_namespace n ON n.oid = x.{schema} WHERE {ns} AND {cond} AND {}", not_ext(class, "x.oid"));
     let commented = |label: &str, class: &str| format!("EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = '{class}'::regclass AND d.objoid = {label}.oid AND d.objsubid = 0)");
     let mut all = vec![
-        of_relation("DISABLE RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN' AND x.ev_enabled <> 'O'"),
-        of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> 'O'"),
+        // The one that a partition has from its parent, when it says something else.
+        of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> (SELECT p.tgenabled FROM pg_trigger p WHERE p.oid = x.tgparentid)"),
         of_relation("FOREIGN TABLE", "pg_foreign_table x", "x.ftrelid", "true"),
         of_schema("COLLATION", "pg_collation", "collnamespace", "true"),
         of_schema("OPERATOR", "pg_operator", "oprnamespace", "true"),
@@ -743,9 +754,11 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             cat.relations[i].from_parent.push((r.get(1), r.get(2)));
         }
     }
-    for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid) FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
+    for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid), t.tgenabled::text, t.tgname::text FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            let state = state_of(&cat.relations[i].name, r.get(2), "TRIGGER", r.get(3));
             cat.relations[i].triggers.push(r.get(1));
+            cat.relations[i].triggers.extend(state);
         }
     }
     let policies = "SELECT p.polrelid, format('CREATE POLICY %I ON %I.%I AS %s FOR %s', p.polname, n.nspname, c.relname, CASE WHEN p.polpermissive THEN 'PERMISSIVE' ELSE 'RESTRICTIVE' END, \
@@ -763,11 +776,13 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             cat.relations[i].policies.push(r.get(1));
         }
     }
-    let others = "SELECT ev_class, 1, rulename::text, pg_get_ruledef(oid) FROM pg_rewrite WHERE rulename <> '_RETURN' \
-        UNION ALL SELECT stxrelid, 2, stxnamespace::regnamespace || '.' || stxname, pg_get_statisticsobjdef(oid) FROM pg_statistic_ext ORDER BY 1, 2, 3";
+    let others = "SELECT ev_class, 1, rulename::text, pg_get_ruledef(oid), ev_enabled::text FROM pg_rewrite WHERE rulename <> '_RETURN' \
+        UNION ALL SELECT stxrelid, 2, stxnamespace::regnamespace || '.' || stxname, pg_get_statisticsobjdef(oid), 'O' FROM pg_statistic_ext ORDER BY 1, 2, 3";
     for r in rows(tx, others).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             cat.relations[i].policies.push(r.get::<_, String>(3).trim_end_matches(';').to_string());
+            let state = state_of(&cat.relations[i].name, r.get(4), "RULE", r.get(2));
+            cat.relations[i].policies.extend(state);
         }
     }
     if grants {

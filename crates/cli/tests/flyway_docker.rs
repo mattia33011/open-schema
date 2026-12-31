@@ -338,3 +338,32 @@ fn flyway_on_a_sqlite_file() {
     let (ok, out) = flyway();
     assert!(ok && out.contains("up to date"), "{out}");
 }
+
+/// A trigger that is only disabled, and then enabled: its file creates it again.
+#[test]
+fn flyway_disables_a_trigger() {
+    let Some(pg) = Pg::start(None) else { return };
+    let s = Setup::new(&pg, &["test"], |_| {});
+    let (root, home) = (s.root(), s.config.path());
+    prepare(root);
+    fs::write(root.join("schema/public/functions/nothing.sql"), "CREATE FUNCTION public.nothing() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$;\n").unwrap();
+    let file = find(root, "CREATE TABLE public.scratch (");
+    let table = fs::read_to_string(&file).unwrap();
+    let with = |more: &str| fs::write(&file, format!("{table}\nCREATE TRIGGER quiet BEFORE INSERT ON public.scratch FOR EACH ROW EXECUTE FUNCTION public.nothing();\n{more}")).unwrap();
+    with("");
+    commit(root);
+    migrate(root, home, &["--baseline"]);
+    flyway_ok(&pg, root, "test", &[]);
+    for (i, (more, state)) in [("ALTER TABLE public.scratch DISABLE TRIGGER quiet;\n", "D"), ("", "O")].into_iter().enumerate() {
+        with(more);
+        commit(root);
+        migrate(root, home, &["--allow-destructive", "--desc", &format!("state{i}")]);
+        flyway_ok(&pg, root, "test", &[]);
+        assert_eq!(pg.value("test", "SELECT tgenabled FROM pg_trigger WHERE tgname = 'quiet'"), state);
+        // On an empty database too.
+        let fresh = format!("fresh{i}");
+        pg.psql("postgres", &format!("CREATE DATABASE {fresh}")).unwrap();
+        flyway_ok(&pg, root, &fresh, &[]);
+        assert_eq!(diff(&pg, "test", &fresh), Vec::<String>::new());
+    }
+}

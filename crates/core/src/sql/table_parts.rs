@@ -19,7 +19,7 @@ pub(super) const RULE: &str = "rule";
 pub(super) const STATISTICS: &str = "statistics";
 pub(super) const KINDS: [&str; 4] = [POLICY, ROW_SECURITY, RULE, STATISTICS];
 
-fn node_of(sql: &str) -> Option<NodeEnum> {
+pub(super) fn node_of(sql: &str) -> Option<NodeEnum> {
     pg_query::parse(sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node
 }
 
@@ -65,6 +65,7 @@ pub(super) fn kind_of(node: &NodeEnum) -> Option<(&'static str, Option<QName>)> 
     match node {
         NodeEnum::CreatePolicyStmt(p) => Some((POLICY, p.table.as_ref().map(pg::qname))),
         NodeEnum::AlterTableStmt(a) if row_security(a).is_some() => Some((ROW_SECURITY, a.relation.as_ref().map(pg::qname))),
+        NodeEnum::AlterTableStmt(a) => super::trigger_states::kind_of(a),
         // `_RETURN` is the query of a view.
         NodeEnum::RuleStmt(r) if r.rulename != "_RETURN" => Some((RULE, r.relation.as_ref().map(pg::qname))),
         // PostgreSQL gives a name to the ones without: they cannot be told apart.
@@ -78,7 +79,7 @@ pub(super) fn part_of(o: &Opaque) -> Option<Part> {
     let name = match o.kind.as_str() {
         POLICY => policy_of(&o.sql)?.policy_name,
         ROW_SECURITY => String::new(),
-        RULE => rule_of(&o.sql)?.rulename,
+        RULE => rule_of(&o.sql).map(|r| r.rulename).or_else(|| super::trigger_states::rule(&o.sql))?,
         STATISTICS => {
             let (name, table) = statistics_names(&statistics_of(&o.sql)?)?;
             if name.schema == table.schema { name.name } else { name.to_string() }
@@ -96,6 +97,9 @@ fn key_of(o: &Opaque) -> Option<ItemKey> {
 /// As compared: what is left out is what PostgreSQL gives, and the expressions are compared as those of a check.
 pub(super) fn key(o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
     let q = o.name.as_ref()?;
+    if let Some(state) = super::trigger_states::key(&o.sql).filter(|_| matches!(o.kind.as_str(), RULE | super::trigger_states::TRIGGER)) {
+        return Some(state);
+    }
     if o.kind == ROW_SECURITY {
         let NodeEnum::AlterTableStmt(a) = node_of(&o.sql)? else { return None };
         // As two statements that say one each.
@@ -371,7 +375,7 @@ fn why_destructive(kind: &str) -> &'static str {
     }
 }
 
-fn destructive(sql: String, k: &ItemKey, note: &str) -> Step {
+pub(super) fn destructive(sql: String, k: &ItemKey, note: &str) -> Step {
     Step { destructive: true, note: Some(note.into()), ..st(sql, k) }
 }
 
@@ -384,7 +388,7 @@ fn words(parts: &[Opaque], q: &QName) -> BTreeSet<&'static str> {
     }).flatten().collect()
 }
 
-type Made = (Vec<Step>, Vec<(String, String)>);
+pub(super) type Made = (Vec<Step>, Vec<(String, String)>);
 
 /// The plan between the schemas without these parts, with what drops them before and what creates them after.
 pub(super) fn around(from: &Schema, to: &Schema, renames: &Renames, roles: &dyn Fn(&str) -> String, migrate: impl Fn(&Schema, &Schema) -> Made) -> Made {

@@ -1895,3 +1895,34 @@ fn a_rule_that_writes_leaves_before_a_new_type_and_a_view_keeps_its_own() {
     let files = open_schema_core::project::layout::render_schema(&sch(&view("a")), &BTreeSet::new());
     assert!(files["schema/s/views/v.sql"].contains("CREATE RULE vr") && !files["schema/s/t.sql"].contains("RULE"), "{files:#?}");
 }
+
+#[test]
+fn a_trigger_and_a_rule_are_disabled_word_by_word() {
+    let t = "CREATE TABLE s.t (a int, b int);\nCREATE TRIGGER g BEFORE UPDATE OF a ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE TRIGGER \"H h\" AFTER INSERT ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING;\n";
+    let steps = |db: &str, project: &str| whole(&format!("{t}{db}"), &format!("{t}{project}"), &ds("")).steps.into_iter().map(|s| (s.sql, s.destructive, s.item.unwrap())).collect::<Vec<_>>();
+    let off = "ALTER TABLE s.t DISABLE TRIGGER \"H h\";\nALTER TABLE s.t DISABLE RULE r;";
+    let one = |sql: &str, destructive: bool, item: &str| (sql.to_string(), destructive, item.to_string());
+    assert_eq!(steps("", off), [one("ALTER TABLE s.t DISABLE RULE r;", true, "rule:s.t:r"), one("ALTER TABLE s.t DISABLE TRIGGER \"H h\";", true, "trigger:s.t")]);
+    assert_eq!(steps(off, ""), [one("ALTER TABLE s.t ENABLE RULE r;", false, "rule:s.t:r"), one("ALTER TABLE s.t ENABLE TRIGGER \"H h\";", false, "trigger:s.t")]);
+    assert_eq!(steps("", "ALTER TABLE s.t ENABLE ALWAYS TRIGGER g;"), [one("ALTER TABLE s.t ENABLE ALWAYS TRIGGER g;", false, "trigger:s.t")]);
+    assert_eq!(steps("", "ALTER TABLE s.t ENABLE REPLICA RULE r;\nALTER TABLE s.t ENABLE ALWAYS TRIGGER g;")[0], one("ALTER TABLE s.t ENABLE REPLICA RULE r;", true, "rule:s.t:r"));
+    // What is there anyway.
+    assert_eq!(steps("", "ALTER TABLE s.t ENABLE TRIGGER g;\nALTER TABLE s.t ENABLE RULE r;"), []);
+    // All of them, or one that is not there, say nothing of one trigger.
+    assert_eq!(steps("", "ALTER TABLE s.t DISABLE TRIGGER USER;"), []);
+}
+
+#[test]
+fn what_is_created_again_stays_disabled() {
+    let parts = "CREATE TRIGGER g BEFORE UPDATE OF a ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE RULE r AS ON UPDATE TO s.t WHERE old.a > 1 DO INSTEAD NOTHING;\nALTER TABLE s.t DISABLE TRIGGER g;\nALTER TABLE s.t ENABLE ALWAYS RULE r;";
+    let steps = whole(&format!("CREATE TABLE s.t (a int);\n{parts}"), &format!("CREATE TABLE s.t (a bigint);\n{parts}"), &ds("")).steps;
+    let at = |word: &str| steps.iter().position(|s| s.sql.starts_with(word)).unwrap_or_else(|| panic!("{word}: {steps:#?}"));
+    assert!(at("DROP TRIGGER g") < at("CREATE TRIGGER g") && at("CREATE TRIGGER g") < at("ALTER TABLE s.t DISABLE TRIGGER g"), "{steps:#?}");
+    assert!(at("DROP RULE r") < at("CREATE RULE r") && at("CREATE RULE r") < at("ALTER TABLE s.t ENABLE ALWAYS RULE r"), "{steps:#?}");
+    assert!(steps.iter().all(|s| !s.destructive), "{steps:#?}");
+    // A table with a new name keeps them as they are, and a new one gets them.
+    let renamed = format!("-- @prior t\nCREATE TABLE s.t2 (a int);\n{}", parts.replace("s.t ", "s.t2 "));
+    assert_eq!(whole_sql(&format!("CREATE TABLE s.t (a int);\n{parts}"), &renamed), ["ALTER TABLE s.t RENAME TO t2;"]);
+    let new = whole("", &format!("CREATE TABLE s.t (a int);\n{parts}"), &ds("")).steps;
+    assert!(new.iter().any(|s| s.sql.contains("DISABLE TRIGGER g") && !s.destructive) && new.last().unwrap().sql.contains("TRIGGER g"), "{new:#?}");
+}

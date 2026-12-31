@@ -102,17 +102,23 @@ fn deparse_index(node: NodeEnum) -> Result<String, String> {
 }
 
 /// `CREATE TRIGGER` with every mention of the table `from` (`ON`, and `FROM` of a constraint
-/// trigger) changed to `to`.
+/// trigger) changed to `to`, and so for the `ALTER TABLE` that enables or disables it.
 pub fn rename_in_trigger(def: &str, from: &QName, to: &QName) -> Result<String, String> {
-    let NodeEnum::CreateTrigStmt(mut t) = first_stmt(def)? else { return Err(crate::lang::pick("definizione di trigger non valida", "invalid trigger definition").into()) };
-    for rv in t.relation.iter_mut().chain(t.constrrel.iter_mut()) {
+    let mut node = first_stmt(def)?;
+    let tables: Vec<&mut pg_query::protobuf::RangeVar> = match &mut node {
+        NodeEnum::CreateTrigStmt(t) => t.relation.iter_mut().chain(t.constrrel.iter_mut()).collect(),
+        // `DISABLE TRIGGER`.
+        NodeEnum::AlterTableStmt(a) => a.relation.iter_mut().collect(),
+        _ => return Err(crate::lang::pick("definizione di trigger non valida", "invalid trigger definition").into()),
+    };
+    for rv in tables {
         let schema = if rv.schemaname.is_empty() { "public" } else { &rv.schemaname };
         if schema == from.schema && rv.relname == from.name {
             rv.schemaname = to.schema.clone();
             rv.relname = to.name.clone();
         }
     }
-    NodeEnum::CreateTrigStmt(t).deparse(DeparseOptions::default()).map_err(|e| e.to_string())
+    node.deparse(DeparseOptions::default()).map_err(|e| e.to_string())
 }
 
 const PROBE: &str = "\u{1}probe";
