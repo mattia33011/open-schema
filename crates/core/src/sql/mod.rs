@@ -20,6 +20,7 @@ mod sqlite;
 pub(crate) mod same;
 mod script;
 mod serial;
+mod part_comments;
 mod table_parts;
 mod trigger_states;
 mod text_table;

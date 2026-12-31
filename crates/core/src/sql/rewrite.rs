@@ -102,9 +102,21 @@ fn deparse_index(node: NodeEnum) -> Result<String, String> {
 }
 
 /// `CREATE TRIGGER` with every mention of the table `from` (`ON`, and `FROM` of a constraint
-/// trigger) changed to `to`, and so for the `ALTER TABLE` that enables or disables it.
+/// trigger) changed to `to`, and so for the `ALTER TABLE` that enables or disables it
+/// and for its comment.
 pub fn rename_in_trigger(def: &str, from: &QName, to: &QName) -> Result<String, String> {
     let mut node = first_stmt(def)?;
+    // `COMMENT ON TRIGGER g ON schema.table`: the names are a list.
+    if let NodeEnum::CommentStmt(c) = &mut node
+        && let Some(NodeEnum::List(l)) = c.object.as_mut().and_then(|o| o.node.as_mut())
+        && let [table @ .., name] = super::pg::strings(&l.items).as_slice()
+    {
+        if super::pg::qname_of(table).as_ref() == Some(from) {
+            let string = |s: &String| Node { node: Some(NodeEnum::String(pg_query::protobuf::String { sval: s.clone() })) };
+            l.items = [&to.schema, &to.name, name].map(string).to_vec();
+        }
+        return node.deparse(DeparseOptions::default()).map_err(|e| e.to_string());
+    }
     let tables: Vec<&mut pg_query::protobuf::RangeVar> = match &mut node {
         NodeEnum::CreateTrigStmt(t) => t.relation.iter_mut().chain(t.constrrel.iter_mut()).collect(),
         // `DISABLE TRIGGER`.

@@ -185,7 +185,7 @@ fn a_view_made_again_keeps_its_rules() {
 #[test]
 fn a_sync_brings_them_into_the_project() {
     let Some(pg) = Pg::start(None) else { return };
-    let db = Db::new(&pg, "sync", &format!("{F} {X} {RULES} {STATISTICS} {TRIGGERS} {STATES}"));
+    let db = Db::new(&pg, "sync", &format!("{F} {X} {RULES} {STATISTICS} {TRIGGERS} {STATES} COMMENT ON TRIGGER off ON public.x IS 't'; COMMENT ON STATISTICS s.apart IS 's';"));
     let project = sch(&format!("{F} {X} CREATE SCHEMA s;"));
     let found = db.compare(&project);
     let read = prepare_db(&db.read(), &db.options());
@@ -247,4 +247,35 @@ fn the_triggers_of_a_partitioned_table_are_disabled_with_it() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let r = rt.block_on(async { Postgres.read(&db.ds, None).await.unwrap().schema(&db.ds, &[], true).await.unwrap() });
     assert_eq!(r.warnings, ["In the database, neither read nor compared: DISABLE TRIGGER (1)"]);
+}
+
+#[test]
+fn comments_are_read_applied_and_kept() {
+    let comments = "COMMENT ON TRIGGER off ON public.x IS 'it''s off'; COMMENT ON RULE \"Only big\" ON public.x IS 'r'; COMMENT ON POLICY own ON public.x IS 'p'; COMMENT ON STATISTICS s.apart IS 's';
+        COMMENT ON SEQUENCE public.q IS 'q';";
+    let base = format!("{F} {X} CREATE SEQUENCE public.q; CREATE POLICY own ON public.x USING (a > 1); {RULES} {TRIGGERS} {STATISTICS}");
+    let all = format!("{base} {comments}");
+    let count = "SELECT count(*) FROM pg_description WHERE objoid >= 16384 AND classoid IN ('pg_trigger'::regclass, 'pg_rewrite'::regclass, 'pg_policy'::regclass, 'pg_statistic_ext'::regclass, 'pg_class'::regclass)";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let project = sch(&all);
+        let db = Db::new(&pg, "said", &all);
+        let found = db.compare(&project);
+        assert!(found.changes.is_empty() && found.unnamed == 0, "{found:#?}");
+        for (from, id) in [("'it''s off'", "trigger:public.x"), ("'r'", "rule:public.x:Only big"), ("'p'", "policy:public.x:own"), ("'s'", "statistics:public.x:s.apart"), ("'q'", "sequence:public.q")] {
+            assert_eq!(ids(&db.compare(&sch(&all.replace(from, "'new'")))), [id]);
+        }
+        // What a new type drops and creates again has them still.
+        db.apply(&sch(&all.replace("a int", "a bigint")));
+        assert_eq!(pg.value("said", count), "5");
+        // Taken away and given back, without anything else.
+        let wide = |s: &str| sch(&s.replace("a int", "a bigint"));
+        let made = db.apply(&wide(&base));
+        assert!(made.steps.len() == 5 && made.steps.iter().all(|s| s.sql.starts_with("COMMENT ON") && s.sql.ends_with(" IS NULL;")), "{:#?}", made.steps);
+        assert_eq!(pg.value("said", count), "0");
+        db.apply(&wide(&all));
+        assert_eq!(pg.value("said", count), "5");
+        Db::new(&pg, "empty", "").apply(&project);
+        assert_eq!(pg.value("empty", count), "5");
+    }
 }

@@ -1926,3 +1926,37 @@ fn what_is_created_again_stays_disabled() {
     let new = whole("", &format!("CREATE TABLE s.t (a int);\n{parts}"), &ds("")).steps;
     assert!(new.iter().any(|s| s.sql.contains("DISABLE TRIGGER g") && !s.destructive) && new.last().unwrap().sql.contains("TRIGGER g"), "{new:#?}");
 }
+
+#[test]
+fn a_comment_is_a_part_of_its_trigger_rule_policy_statistics_or_sequence() {
+    let t = "CREATE TABLE s.t (a int, b int);\nCREATE SEQUENCE s.q;\nCREATE TRIGGER \"G g\" BEFORE UPDATE OF a ON s.t FOR EACH ROW EXECUTE FUNCTION s.f();\nCREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING;\nCREATE POLICY p ON s.t USING (a > 1);\nCREATE STATISTICS o.st ON a, b FROM s.t;\n";
+    let on = ["SEQUENCE s.q", "TRIGGER \"G g\" ON s.t", "RULE r ON s.t", "POLICY p ON s.t", "STATISTICS o.st"];
+    let ids = ["sequence:s.q", "trigger:s.t", "rule:s.t:r", "policy:s.t:p", "statistics:s.t:o.st"];
+    let steps = |db: &str, project: &str| whole(&format!("{t}{db}"), &format!("{t}{project}"), &ds("")).steps.into_iter().map(|s| (s.sql, s.destructive, s.item.unwrap())).collect::<Vec<_>>();
+    for (on, id) in on.iter().zip(ids) {
+        let one = |text: &str| format!("COMMENT ON {on} IS {text};");
+        assert_eq!(steps("", &one("'it''s'")), [(one("'it''s'"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), &one("'y'")), [(one("'y'"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), ""), [(one("NULL"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), &one("'x'")), []);
+        // On a new table, and of what is created again.
+        let new = whole_sql("", &format!("{t}{}", one("'x'")));
+        assert_eq!(new.last(), Some(&one("'x'")), "{new:#?}");
+    }
+    let all: String = on.iter().map(|on| format!("COMMENT ON {on} IS 'x';\n")).collect();
+    let made = whole_sql(&format!("{t}{all}"), &format!("{}{all}", t.replace("(a int,", "(a bigint,")));
+    let of = |word: &str| made.iter().filter(|s| s.starts_with(word)).count();
+    // The statistics and the sequence are not made again.
+    assert_eq!((of("CREATE "), of("COMMENT ON TRIGGER"), of("COMMENT ON RULE"), of("COMMENT ON POLICY"), of("COMMENT")), (2, 1, 0, 1, 2), "{made:#?}");
+    // With a new name of the table they stay.
+    let renamed = format!("{t}{all}").replace("CREATE TABLE s.t", "-- @prior t\nCREATE TABLE s.t2").replace(" ON s.t", " ON s.t2").replace("TO s.t ", "TO s.t2 ").replace("FROM s.t;", "FROM s.t2;");
+    assert_eq!(whole_sql(&format!("{t}{all}"), &renamed), ["ALTER TABLE s.t RENAME TO t2;"]);
+    // Of what is not there: a statement without a name.
+    let lost = sch("CREATE TABLE s.t (a int);\nCOMMENT ON TRIGGER g ON s.t IS 'x';\nCOMMENT ON SEQUENCE s.none IS 'x';\nCOMMENT ON POLICY p ON s.t IS NULL;");
+    assert!(lost.opaque.len() == 3 && lost.opaque.iter().all(|o| o.name.is_none() && o.kind == "other"), "{:#?}", lost.opaque);
+    // They are in the file of their object, and last in a script.
+    let files = open_schema_core::project::layout::render_schema(&sch(&format!("{t}{all}")), &BTreeSet::new());
+    assert_eq!((files["schema/s/t.sql"].matches("COMMENT ON").count(), files["schema/s/_schema.sql"].matches("COMMENT ON").count()), (4, 1), "{files:#?}");
+    let script = Dialect::Postgres.script_language().unwrap().full_script(&sch(&format!("{all}{t}")));
+    assert!(script[script.len() - 5..].iter().all(|s| s.starts_with("COMMENT ON")), "{script:#?}");
+}

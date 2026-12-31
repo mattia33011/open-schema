@@ -41,10 +41,15 @@ pub fn follow_serials(project: &Schema, base: Option<&Baseline>, db: &mut Schema
             continue;
         }
         let Some((short, sequence)) = lang.as_serial(&q, c, &|s| owners.get(s).cloned()) else { continue };
-        let own = db.opaque.iter().find(|o| o.kind == "sequence" && o.name.as_ref() == Some(&sequence));
+        let its = |o: &&Opaque| o.kind == "sequence" && o.name.as_ref() == Some(&sequence);
+        let own = db.opaque.iter().filter(its).find(|o| !lang.is_comment(o));
         if own.is_some_and(|o| !lang.is_serial_sequence(o, &short.data_type)) {
             let column = &short.name;
             warnings.push(crate::tr!("{q}.{column}: la sequenza {sequence} ha opzioni che «serial» non ha, non confrontate", "{q}.{column}: the sequence {sequence} has options that “serial” does not have, not compared"));
+        }
+        if db.opaque.iter().filter(its).any(|o| lang.is_comment(o)) {
+            let column = &short.name;
+            warnings.push(crate::tr!("{q}.{column}: il commento della sequenza {sequence}, che «serial» crea, non è confrontato", "{q}.{column}: the comment of the sequence {sequence}, which “serial” creates, is not compared"));
         }
         *c = short;
         gone.insert(sequence);

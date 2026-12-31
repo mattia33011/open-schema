@@ -524,9 +524,9 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
         of_schema("TEXT SEARCH CONFIGURATION", "pg_ts_config", "cfgnamespace", "true"),
         of_schema("TEXT SEARCH DICTIONARY", "pg_ts_dict", "dictnamespace", "true"),
         of_relation("COMMENT ON INDEX", "(SELECT 1) x", "c.oid", &format!("c.relkind IN ('i', 'I') AND {}", commented("c", "pg_class"))),
-        of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i') AND {}", commented("c", "pg_class"))),
         of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &commented("x", "pg_constraint")),
-        of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &commented("x", "pg_trigger")),
+        of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &format!("x.tgparentid <> 0 AND {}", commented("x", "pg_trigger"))),
     ];
     if grants {
         all.extend([
@@ -785,6 +785,23 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             cat.relations[i].policies.extend(state);
         }
     }
+    // The comments of the triggers, the rules, the policies and the statistics, with their table.
+    let on = |class: &str, table: &str, word: &str, name: &str| {
+        format!("SELECT x.{table} AS relation, format('COMMENT ON {word} %I ON %I.%I IS %L', x.{name}, n.nspname, c.relname, d.description) AS sql \
+            FROM {class} x JOIN pg_class c ON c.oid = x.{table} JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_description d ON d.classoid = '{class}'::regclass AND d.objoid = x.oid AND d.objsubid = 0")
+    };
+    let of_parts = [
+        format!("{} WHERE NOT x.tgisinternal AND x.tgparentid = 0", on("pg_trigger", "tgrelid", "TRIGGER", "tgname")),
+        format!("{} WHERE x.rulename <> '_RETURN'", on("pg_rewrite", "ev_class", "RULE", "rulename")),
+        on("pg_policy", "polrelid", "POLICY", "polname"),
+        "SELECT x.stxrelid, format('COMMENT ON STATISTICS %I.%I IS %L', x.stxnamespace::regnamespace::name, x.stxname, d.description) FROM pg_statistic_ext x \
+            JOIN pg_description d ON d.classoid = 'pg_statistic_ext'::regclass AND d.objoid = x.oid".to_string(),
+    ];
+    for r in rows(tx, &format!("{} ORDER BY 1, 2", of_parts.join(" UNION ALL "))).await? {
+        if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            cat.relations[i].policies.push(r.get(1));
+        }
+    }
     if grants {
         let sql = format!(
             "SELECT c.oid, CASE WHEN a.grantee = 0 THEN NULL ELSE pg_get_userbyid(a.grantee)::text END, a.privilege_type::text \
@@ -838,9 +855,13 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         "SELECT n.nspname::text, p.proname::text, format('COMMENT ON %s %I.%I(%s) IS %L;', CASE p.prokind WHEN 'p' THEN 'PROCEDURE' ELSE 'FUNCTION' END, n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), obj_description(p.oid, 'pg_proc')) \
          FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE {ns} AND p.prokind IN ('f', 'p') AND obj_description(p.oid, 'pg_proc') IS NOT NULL AND {} \
          UNION ALL SELECT n.nspname::text, t.typname::text, format('COMMENT ON TYPE %I.%I IS %L;', n.nspname, t.typname, obj_description(t.oid, 'pg_type')) \
-         FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {ns} AND obj_description(t.oid, 'pg_type') IS NOT NULL AND {} ORDER BY 1, 2, 3",
+         FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE {ns} AND obj_description(t.oid, 'pg_type') IS NOT NULL AND {} \
+         UNION ALL SELECT n.nspname::text, c.relname::text, format('COMMENT ON SEQUENCE %I.%I IS %L;', n.nspname, c.relname, obj_description(c.oid, 'pg_class')) \
+         FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE {ns} AND c.relkind = 'S' AND obj_description(c.oid, 'pg_class') IS NOT NULL AND {} \
+         AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i') ORDER BY 1, 2, 3",
         not_ext("pg_proc", "p.oid"),
-        not_ext("pg_type", "t.oid")
+        not_ext("pg_type", "t.oid"),
+        not_ext("pg_class", "c.oid")
     );
     for r in rows(tx, &comments).await? {
         if included(ds, &qn(&r, 0)) {

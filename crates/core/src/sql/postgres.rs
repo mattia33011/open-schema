@@ -2,7 +2,7 @@
 
 use super::language::{CompareLanguage, Domains, Language, MigrationLanguage, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, table_parts, text_table, trigger_states, write};
+use super::{comments, partitions, alike, facts, flyway, grant, part_comments, pg, plan, rewrite, same, script, serial, table_parts, text_table, trigger_states, write};
 use crate::compare::{ItemKey, Part};
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames, Step};
@@ -126,6 +126,10 @@ impl CompareLanguage for Postgres {
         table_parts::part_of(o)
     }
 
+    fn is_comment(&self, o: &Opaque) -> bool {
+        part_comments::is_one(o)
+    }
+
     fn comparable_table_part(&self, o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
         table_parts::key(o, s, domains)
     }
@@ -218,10 +222,11 @@ impl CompareLanguage for Postgres {
     }
 
     fn full_script(&self, schema: &Schema) -> Vec<String> {
-        let (mut schema, comments) = comments::last(schema);
+        let (schema, comments) = comments::last(schema);
+        let (mut schema, of_parts) = part_comments::last(&schema);
         partitions::whole_indexes(&mut schema);
         let mut script = script::full_script(&schema);
-        script.extend(comments);
+        script.extend(comments.into_iter().chain(of_parts));
         script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
     }
 
@@ -252,9 +257,9 @@ impl ScriptLanguage for Postgres {
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = comments::after(from, to, o, |from, to| trigger_states::after(from, to, renames, |from, to| {
+        let (steps, excluded) = comments::after(from, to, o, |from, to| part_comments::after(from, to, renames, |from, to| trigger_states::after(from, to, renames, |from, to| {
             table_parts::around(from, to, renames, roles, |from, to| plan::migrate(from, to, renames, o, version, roles))
-        }));
+        })));
         // Not known: the statements are only those that every version has.
         let old = version.and_then(|v| v.split('.').next()?.parse::<u32>().ok()).is_none_or(|v| v < 16);
         let apart = |s: Step| match write::storage_apart(&s.sql).filter(|_| old) {
