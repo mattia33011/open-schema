@@ -39,7 +39,8 @@ const browser = await chromium.launch();
 await Promise.all([['en', 'en-US', /Open Project/], ['it', 'it-IT', /Apri Progetto/]].map(async ([lang, locale, open]) => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 860 }, deviceScaleFactor: 2, locale, reducedMotion: 'reduce', colorScheme: 'dark' });
   page.on('pageerror', (e) => { throw e; });
-  await page.addInitScript((s) => { window.__OPEN_SCHEMA_E2E__ = s; }, state);
+  // The app starts in English until a language is chosen.
+  await page.addInitScript(([s, l]) => { window.__OPEN_SCHEMA_E2E__ = s; localStorage.setItem('lang', l); }, [state, lang]);
   await page.goto('http://localhost:5181/');
   await page.getByRole('button', { name: open }).click();
   await page.getByRole('button', { name: 'Orders', exact: true }).first().click();

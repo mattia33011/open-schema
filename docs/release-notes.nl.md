@@ -1,9 +1,9 @@
-De app werkt nu ook met SQLite, naast PostgreSQL.
+De app ziet er beter uit en is makkelijker te lezen, en toepassen kent meer van PostgreSQL.
 
-- *Nieuw Project* vraagt om de database. Een SQLite-Project heeft diagrammen, documentatie, synchroniseren, toepassen en de review van coding agents.
-- Voordat een SQLite-tabel opnieuw wordt opgebouwd, controleert de app de rijen, kopieert de database en toont wat verloren gaat.
-- Een SQLite-Project heeft deze versie nodig: oudere, tot en met 0.1.4, openen het als PostgreSQL.
-- PostgreSQL: synchroniseren en toepassen begrijpen veel meer gevallen, met minder valse verschillen.
-- *Analyseren* vraagt de agent om het rapport in jouw taal.
+- Diagrammen openen waar de relaties zijn, met grotere tekst en tabellen die makkelijker te onderscheiden zijn. Ook de Documentatie ziet er nieuw uit.
+- *Omgevingen*: je maakt ze in de app, met een kleur, een datasource en beveiliging. Een datasource verbind je vanuit het menu van de omgeving.
+- PostgreSQL: policies, beveiliging op rijniveau, regels en statistieken worden vergeleken en toegepast, met hun opmerkingen en met uitgeschakelde triggers.
+- SQLite: `open-schema migrate` schrijft Flyway-migraties.
+- Bij het wisselen van diagram blijven er geen lijnen meer staan die nergens heen gaan.
 
 Vroege ontwikkeling: bewaar je Project in Git.

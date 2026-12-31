@@ -1,6 +1,6 @@
 [package]
 name = "open-schema-tr"
-version = "0.1.5"
+version = "0.2.0"
 description = "open-schema: the tr! macro, format! in the current language"
 edition.workspace = true
 rust-version.workspace = true
