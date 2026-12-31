@@ -72,6 +72,11 @@ pub fn follow_project(project: &Schema, base: Option<&Baseline>, db: &mut Schema
     let mut warnings = vec![];
     for p in plain {
         let q = &p.table.name;
+        // The index of a partition that is a piece of its parent's: only the Project can say that its name counts.
+        if let (Some(a), true, Ok(lang)) = (&p.attached, as_text(q), &lang) {
+            let named: BTreeSet<String> = project.opaque.iter().filter(|o| of_table(o, q)).filter_map(|o| lang.index_name(&o.sql)).collect();
+            db.opaque.retain(|o| !of_table(o, q) || lang.index_name(&o.sql).is_none_or(|n| !a.from_parent.contains(&n) || named.contains(&n)));
+        }
         let known = project.tables.contains_key(q) || base.is_some_and(|b| b.db.tables.contains_key(q));
         // One that changed name is still the table of the Project.
         let renamed = || {

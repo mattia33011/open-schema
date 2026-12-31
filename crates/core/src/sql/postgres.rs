@@ -156,6 +156,7 @@ impl CompareLanguage for Postgres {
 
     fn settle(&self, s: &mut Schema) {
         partitions::whole_indexes(s);
+        partitions::without_usual_pieces(s);
     }
 
     fn domains(&self, s: &Schema) -> Domains {
@@ -229,9 +230,13 @@ impl CompareLanguage for Postgres {
         let (schema, comments) = comments::last(schema);
         let (mut schema, of_parts) = part_comments::last(&schema);
         partitions::whole_indexes(&mut schema);
-        let mut script = script::full_script(&schema);
+        let mut script = partitions::script(&schema, script::full_script(&schema));
         script.extend(comments.into_iter().chain(of_parts));
         script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
+    }
+
+    fn index_name(&self, sql: &str) -> Option<String> {
+        partitions::index_name(sql)
     }
 
     fn index_place(&self, definition: &str) -> Option<(String, String)> {
@@ -270,7 +275,7 @@ impl ScriptLanguage for Postgres {
             Some((create, later)) => std::iter::once(create).chain(later).map(|sql| Step { sql, ..s.clone() }).collect(),
             None => vec![s],
         };
-        Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded, ..Plan::default() }
+        Plan { steps: partitions::plan(to, steps.into_iter().flat_map(apart).collect()), excluded, ..Plan::default() }
     }
 
     fn about_tables(&self, sql: &str) -> Vec<QName> {

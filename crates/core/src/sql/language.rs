@@ -259,6 +259,9 @@ pub trait CompareLanguage: Language {
     /// The whole schema as an ordered list of statements, each ending with `;`.
     fn full_script(&self, schema: &Schema) -> Vec<String>;
     /// An index with the place of its data, as the definition without it and that place.
+    fn index_name(&self, _sql: &str) -> Option<String> {
+        None
+    }
     fn index_place(&self, _definition: &str) -> Option<(String, String)> {
         None
     }

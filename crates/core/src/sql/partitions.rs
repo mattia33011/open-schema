@@ -1,9 +1,14 @@
 //! An index of a partitioned table written one table at a time: `ON ONLY` the table, one on each partition,
 //! and `ALTER INDEX … ATTACH PARTITION`. A partition made after the first already has its own index, so
 //! PostgreSQL refuses the last.
+//!
+//! And the index of a partition with a name of its own: one like that of the partitioned table is a piece of it, if
+//! it is made first.
 
-use super::pg::qname;
+use super::pg::{literal, qname, quote_qname};
+use super::read::object_name;
 use crate::model::*;
+use crate::plan::Step;
 use pg_query::protobuf::{AlterTableStmt, IndexStmt, ObjectType};
 use pg_query::{DeparseOptions, Node, NodeEnum};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,7 +70,9 @@ pub(super) fn whole_indexes(s: &mut Schema) {
     // A partition may have partitions: from the last ones up.
     while let Some(name) = indexes.iter().find(|(name, i)| is_whole(name, i, &indexes, &partitions, &attached) && !apart.contains(&i.table)).map(|(n, _)| n.clone()) {
         for (at, _, child) in attached.iter().filter(|(_, parent, _)| *parent == name) {
-            gone.extend([Some(*at), indexes.remove(child).map(|i| i.at)].into_iter().flatten());
+            // One with a name of its own stays, as the index of its partition.
+            let piece = indexes.remove(child).filter(|i| is_usual(&child.name, &i.stmt)).map(|i| i.at);
+            gone.extend([Some(*at), piece].into_iter().flatten());
         }
         let Some(i) = indexes.get_mut(&name) else { break };
         i.stmt.relation.iter_mut().for_each(|r| r.inh = true);
@@ -81,4 +88,131 @@ fn is_whole(name: &QName, i: &Index, indexes: &BTreeMap<QName, Index>, partition
     let only = |i: &Index| i.stmt.relation.as_ref().is_some_and(|r| !r.inh);
     let on: BTreeSet<&QName> = attached.iter().filter(|(_, parent, _)| parent == name).filter_map(|(_, _, child)| indexes.get(child)).filter(|c| !only(c)).map(|c| &c.table).collect();
     only(i) && partitions.get(&i.table).is_some_and(|p| p.iter().collect::<BTreeSet<_>>() == on)
+}
+
+/// The name that PostgreSQL gives to an index, with the number that makes it free.
+fn is_usual(name: &str, i: &IndexStmt) -> bool {
+    let column = |n: &Node| match &n.node {
+        Some(NodeEnum::IndexElem(e)) if !e.name.is_empty() => Some(e.name.clone()),
+        Some(NodeEnum::IndexElem(e)) => Some(match e.expr.as_deref().and_then(|x| x.node.as_ref()) {
+            Some(NodeEnum::FuncCall(f)) => super::pg::strings(&f.funcname).pop()?,
+            _ => "expr".into(),
+        }),
+        _ => None,
+    };
+    let columns: Vec<String> = i.index_params.iter().chain(&i.index_including_params).filter_map(column).collect();
+    let table = i.relation.as_ref().map(|r| r.relname.as_str()).unwrap_or_default();
+    name.strip_prefix(&object_name(table, &columns.join("_"), "idx")).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn index_of(sql: &str) -> Option<(QName, Box<IndexStmt>)> {
+    if !sql.starts_with("CREATE ") || !sql.contains("INDEX") {
+        return None;
+    }
+    let Some(NodeEnum::IndexStmt(i)) = node(sql) else { return None };
+    Some((QName::new(&qname(i.relation.as_ref()?).schema, &i.idxname), i))
+}
+
+/// The name of the index that a statement makes.
+pub(super) fn index_name(sql: &str) -> Option<String> {
+    index_of(sql).map(|(q, _)| q.name)
+}
+
+/// What an index is, without its name and its table.
+fn shape(i: &IndexStmt) -> Option<String> {
+    let mut i = Box::new(i.clone());
+    i.idxname = "i".into();
+    i.table_space.clear();
+    if i.access_method.is_empty() {
+        i.access_method = "btree".into();
+    }
+    let r = i.relation.as_mut()?;
+    (r.schemaname, r.relname, r.inh) = ("s".into(), "t".into(), true);
+    NodeEnum::IndexStmt(i).deparse(DeparseOptions::default()).ok()
+}
+
+/// The indexes of the partitions that are pieces of one of the partitioned table, each with that.
+fn pieces(s: &Schema) -> BTreeMap<QName, (QName, Box<IndexStmt>)> {
+    let of_table = || s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part"));
+    let parent = |sql: &str| match node(sql)? {
+        NodeEnum::CreateStmt(c) if c.partbound.is_some() => match c.inh_relations.first()?.node.as_ref()? {
+            NodeEnum::RangeVar(p) => Some((qname(c.relation.as_ref()?), qname(p))),
+            _ => None,
+        },
+        _ => None,
+    };
+    let parents: BTreeMap<QName, QName> = of_table().filter(|o| o.sql.contains("PARTITION OF")).filter_map(|o| parent(&o.sql)).collect();
+    if parents.is_empty() {
+        return BTreeMap::new();
+    }
+    let indexes: Vec<(QName, Box<IndexStmt>, QName, Option<String>)> = of_table().filter_map(|o| index_of(&o.sql)).filter_map(|(name, i)| Some((name, i.clone(), qname(i.relation.as_ref()?), shape(&i)))).collect();
+    let mut out = BTreeMap::new();
+    for (name, i, table, shape) in &indexes {
+        let Some(above) = parents.get(table) else { continue };
+        if let Some((whole, ..)) = indexes.iter().find(|(.., t, x)| t == above && x == shape && x.is_some()) {
+            out.insert(name.clone(), (whole.clone(), i.clone()));
+        }
+    }
+    out
+}
+
+/// Leaves out the pieces that PostgreSQL would call the same: the index of the partitioned table makes them.
+pub(super) fn without_usual_pieces(s: &mut Schema) {
+    let usual: BTreeSet<QName> = pieces(s).into_iter().filter(|(q, (_, i))| is_usual(&q.name, i)).map(|(q, _)| q).collect();
+    if !usual.is_empty() {
+        s.opaque.retain(|o| o.kind != "table-part" || !index_of(&o.sql).is_some_and(|(q, _)| usual.contains(&q)));
+    }
+}
+
+/// Moves the index of a partitioned table after its pieces.
+fn wholes_last<T>(made: &mut Vec<T>, sql: &dyn Fn(&T) -> &str, pieces: &BTreeMap<QName, (QName, Box<IndexStmt>)>) {
+    let mut names: Vec<Option<QName>> = made.iter().map(|x| index_of(sql(x)).map(|(q, _)| q)).collect();
+    let last = |names: &[Option<QName>], at: usize| {
+        let whole = names[at].as_ref()?;
+        (at + 1..names.len()).rev().find(|j| names[*j].as_ref().and_then(|n| pieces.get(n)).is_some_and(|(w, _)| w == whole))
+    };
+    // Each move goes one partition up: they end.
+    while let Some((at, to)) = (0..names.len()).find_map(|at| last(&names, at).map(|to| (at, to))) {
+        names[at..=to].rotate_left(1);
+        made[at..=to].rotate_left(1);
+    }
+}
+
+pub(super) fn script(s: &Schema, mut script: Vec<String>) -> Vec<String> {
+    let pieces = pieces(s);
+    if !pieces.is_empty() {
+        wholes_last(&mut script, &|x| x, &pieces);
+    }
+    script
+}
+
+/// The plan, with the pieces before what they are pieces of. Where that is already there a new partition comes with
+/// its piece, which only takes its name.
+pub(super) fn plan(to: &Schema, mut steps: Vec<Step>) -> Vec<Step> {
+    let pieces = pieces(to);
+    let made: BTreeMap<QName, usize> = steps.iter().enumerate().filter_map(|(at, s)| Some((index_of(&s.sql)?.0, at))).collect();
+    if !made.keys().any(|q| pieces.contains_key(q)) {
+        return steps;
+    }
+    let mut named: Vec<QName> = vec![];
+    // From the first partitions down: the piece of a piece is found by the new name of that.
+    while let Some(next) = made.keys().find(|q| !named.contains(q) && pieces.get(q).is_some_and(|(whole, _)| !made.contains_key(whole) || named.contains(whole))) {
+        named.push(next.clone());
+    }
+    let mut renames = vec![];
+    for q in &named {
+        let ((whole, i), step) = (&pieces[q], &steps[made[q]]);
+        let Some(table) = i.relation.as_ref().map(qname) else { continue };
+        let find = format!("SELECT i.indexrelid::regclass FROM pg_index i JOIN pg_inherits h ON h.inhrelid = i.indexrelid WHERE h.inhparent = {}::regclass AND i.indrelid = {}::regclass", literal(&quote_qname(whole)), literal(&quote_qname(&table)));
+        let name = literal(&q.name);
+        renames.push(Step { sql: format!("DO $$ BEGIN EXECUTE format('ALTER INDEX %s RENAME TO %I', ({find}), {name}); END $$;"), ..step.clone() });
+    }
+    if let Some(at) = named.iter().map(|q| made[q]).max() {
+        steps.splice(at + 1..at + 1, renames);
+        let mut at = 0..;
+        let gone: BTreeSet<usize> = named.iter().map(|q| made[q]).collect();
+        steps.retain(|_| at.next().is_some_and(|i| !gone.contains(&i)));
+    }
+    wholes_last(&mut steps, &|s| &s.sql, &pieces);
+    steps
 }
