@@ -1,6 +1,6 @@
 // Foreign keys drawn on the canvas and their Cardinality (SPEC §3.2). Pure helpers, covered by unit tests.
 import type { ForeignKey, Op, ProjectView, Table } from '../api/bindings';
-import { column, freeName, pkColumns, qkey, refColumns, tkey } from './model';
+import { acceptsNull, column, freeName, pkColumns, qkey, refColumns, tkey } from './model';
 import { tr } from './lang';
 import { shown } from './names';
 
@@ -19,7 +19,7 @@ export const cardinality = (child: Table, fk: ForeignKey): Cardinality =>
 
 /** True when the child may have no parent: some FK column accepts NULL. */
 export const optional = (child: Table, fk: ForeignKey) =>
-  fk.columns.some((c) => !child.columns.find((x) => x.name === c)?.not_null);
+  fk.columns.some((c) => acceptsNull(child, c));
 
 /** Why the cardinality of this FK cannot be changed from the Inspector, if it cannot. */
 export function cardinalityLock(child: Table, fk: ForeignKey): string | undefined {

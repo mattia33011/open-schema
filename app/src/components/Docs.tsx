@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowLeft, ArrowRight, Eye, KeyRound, Link2, Network } from 'lucide-react';
 import type { Table, Usage } from '../api/bindings';
 import { coverage, docIndex, linked, percent, relations, undocumented } from '../lib/docs';
-import { fkColumns, pkColumns, schemaColor, schemasOf, tkey } from '../lib/model';
+import { acceptsNull, fkColumns, pkColumns, schemaColor, schemasOf, tkey } from '../lib/model';
 import type { ProjectView } from '../api/bindings';
 import { Field } from './ui';
 import { tr } from '../lib/lang';
@@ -47,7 +47,7 @@ export function TableDoc({ table: t, tables, usages, onGo, onComment, compact }:
               <tr key={c.name}>
                 <td className="mono doc-name">{c.name}{pk.includes(c.name) && <KeyRound size={12} color="var(--accent)" role="img" aria-label={tr('chiave primaria', 'primary key')} />}{fk.includes(c.name) && <Link2 size={12} className="muted" role="img" aria-label={tr('chiave esterna', 'foreign key')} />}</td>
                 <td className="mono">{c.data_type}</td>
-                {!compact && <td>{c.not_null ? 'no' : tr('sì', 'yes')}</td>}
+                {!compact && <td>{acceptsNull(t, c.name) ? tr('sì', 'yes') : 'no'}</td>}
                 {!compact && <td className="mono faint doc-def">{c.default ?? ''}</td>}
                 <td className={compact ? undefined : 'doc-desc'}>
                   {comment(c.name, c.comment ?? '', tr('Descrizione {0}', 'Description {0}', c.name))}
