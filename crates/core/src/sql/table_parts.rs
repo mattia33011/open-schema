@@ -1,5 +1,5 @@
-//! What belongs to a table and is kept as text, one by one: its policies and its row level security.
-//! They are compared as parts of the table. The plan drops first the ones that change, or that use what
+//! What belongs to a table and is kept as text, one by one: its policies, its row level security, its rules,
+//! those of a view included, and its statistics. They are compared as parts of the table. The plan drops first the ones that change, or that use what
 //! changes, and creates them at the end.
 
 use super::language::Domains;
@@ -9,13 +9,15 @@ use super::{alike, order, rewrite};
 use crate::compare::{rename_column_in, rename_table_in, ItemKey, Part};
 use crate::model::*;
 use crate::plan::{Phase, Renames, Step};
-use pg_query::protobuf::{AlterTableStmt, AlterTableType, CreatePolicyStmt, ObjectType, RoleSpecType};
+use pg_query::protobuf::{AlterTableStmt, AlterTableType, CreatePolicyStmt, CreateStatsStmt, ObjectType, RoleSpecType, RuleStmt};
 use pg_query::{DeparseOptions, Node, NodeEnum};
 use std::collections::BTreeSet;
 
 pub(super) const POLICY: &str = "policy";
 pub(super) const ROW_SECURITY: &str = "row-security";
-pub(super) const KINDS: [&str; 2] = [POLICY, ROW_SECURITY];
+pub(super) const RULE: &str = "rule";
+pub(super) const STATISTICS: &str = "statistics";
+pub(super) const KINDS: [&str; 4] = [POLICY, ROW_SECURITY, RULE, STATISTICS];
 
 fn node_of(sql: &str) -> Option<NodeEnum> {
     pg_query::parse(sql, 0).ok()?.protobuf.stmts.first()?.stmt.clone()?.node
@@ -26,6 +28,26 @@ fn policy_of(sql: &str) -> Option<CreatePolicyStmt> {
         NodeEnum::CreatePolicyStmt(p) => Some(*p),
         _ => None,
     }
+}
+
+fn rule_of(sql: &str) -> Option<RuleStmt> {
+    match node_of(sql)? {
+        NodeEnum::RuleStmt(r) => Some(*r),
+        _ => None,
+    }
+}
+
+fn statistics_of(sql: &str) -> Option<CreateStatsStmt> {
+    match node_of(sql)? {
+        NodeEnum::CreateStatsStmt(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// The name of the statistics, which have a schema of their own, and their table.
+fn statistics_names(s: &CreateStatsStmt) -> Option<(QName, QName)> {
+    let [Node { node: Some(NodeEnum::RangeVar(table)) }] = s.relations.as_slice() else { return None };
+    Some((pg::qname_of(&pg::strings(&s.defnames))?, pg::qname(table)))
 }
 
 /// What an `ALTER TABLE` that says only this turns on: `ENABLE`, `FORCE`.
@@ -43,6 +65,10 @@ pub(super) fn kind_of(node: &NodeEnum) -> Option<(&'static str, Option<QName>)> 
     match node {
         NodeEnum::CreatePolicyStmt(p) => Some((POLICY, p.table.as_ref().map(pg::qname))),
         NodeEnum::AlterTableStmt(a) if row_security(a).is_some() => Some((ROW_SECURITY, a.relation.as_ref().map(pg::qname))),
+        // `_RETURN` is the query of a view.
+        NodeEnum::RuleStmt(r) if r.rulename != "_RETURN" => Some((RULE, r.relation.as_ref().map(pg::qname))),
+        // PostgreSQL gives a name to the ones without: they cannot be told apart.
+        NodeEnum::CreateStatsStmt(s) => Some((STATISTICS, Some(statistics_names(s)?.1))),
         _ => None,
     }
 }
@@ -52,6 +78,11 @@ pub(super) fn part_of(o: &Opaque) -> Option<Part> {
     let name = match o.kind.as_str() {
         POLICY => policy_of(&o.sql)?.policy_name,
         ROW_SECURITY => String::new(),
+        RULE => rule_of(&o.sql)?.rulename,
+        STATISTICS => {
+            let (name, table) = statistics_names(&statistics_of(&o.sql)?)?;
+            if name.schema == table.schema { name.name } else { name.to_string() }
+        }
         _ => return None,
     };
     o.name.as_ref()?;
@@ -70,21 +101,47 @@ pub(super) fn key(o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
         // As two statements that say one each.
         return Some(row_security(&a)?.into_iter().collect::<Vec<_>>().join(";\n"));
     }
+    match o.kind.as_str() {
+        RULE => return Some(super::same::normalize_with(&o.sql, domains)),
+        STATISTICS => return statistics_key(&o.sql, q, s, domains),
+        _ => {}
+    }
     let p = policy_of(&o.sql)?;
-    let mut t = s.tables.get(q).cloned().unwrap_or_else(|| Table::new(q.clone()));
-    t.indexes.clear();
-    t.constraints = [("using", &p.qual), ("check", &p.with_check)]
-        .into_iter()
-        .filter_map(|(name, e)| Some(Constraint { name: name.into(), kind: ConstraintKind::Check { expr: own_columns(pg::deparse_expr(e.as_deref()?).ok()?, q) }, annotations: vec![], native_options: vec![] }))
-        .collect();
-    let written: Vec<String> = alike::table(&t, domains).constraints.iter().map(|c| match &c.kind {
-        ConstraintKind::Check { expr } => format!("{} {expr}", c.name),
-        _ => String::new(),
-    }).collect();
+    let parts = [("using", &p.qual), ("check", &p.with_check)].into_iter().filter_map(|(name, e)| Some((name.into(), pg::deparse_expr(e.as_deref()?).ok()?))).collect();
+    let written = expressions(parts, q, s, domains);
     let mut roles: Vec<String> = p.roles.iter().map(role_text).collect();
     roles.sort();
     let command = if p.cmd_name.is_empty() { "all" } else { &p.cmd_name };
     Some(format!("{} {command} {} {}", p.permissive, roles.join(","), written.join(" ")))
+}
+
+/// Expressions on the columns of a table, each after its name, as those of a check are compared.
+fn expressions(parts: Vec<(String, String)>, q: &QName, s: &Schema, domains: &Domains) -> Vec<String> {
+    let mut t = s.tables.get(q).cloned().unwrap_or_else(|| Table::new(q.clone()));
+    t.indexes.clear();
+    t.constraints = parts.into_iter().map(|(name, e)| Constraint { name, kind: ConstraintKind::Check { expr: own_columns(e, q) }, annotations: vec![], native_options: vec![] }).collect();
+    alike::table(&t, domains).constraints.iter().map(|c| match &c.kind {
+        ConstraintKind::Check { expr } => format!("{} {expr}", c.name),
+        _ => String::new(),
+    }).collect()
+}
+
+/// The order of the columns does not count, nor do the kinds when they are all there.
+fn statistics_key(sql: &str, q: &QName, schema: &Schema, domains: &Domains) -> Option<String> {
+    let s = statistics_of(sql)?;
+    let kinds: BTreeSet<String> = pg::strings(&s.stat_types).into_iter().collect();
+    let kinds = if kinds.len() == 3 { String::new() } else { kinds.into_iter().collect::<Vec<_>>().join(",") };
+    let (mut on, mut parts) = (vec![], vec![]);
+    for n in &s.exprs {
+        let Some(NodeEnum::StatsElem(e)) = &n.node else { return None };
+        match &e.expr {
+            Some(x) => parts.push((String::new(), pg::deparse_expr(x).ok()?)),
+            None => on.push(quote_ident(&e.name)),
+        }
+    }
+    on.extend(expressions(parts, q, schema, domains));
+    on.sort();
+    Some(format!("{kinds} {}", on.join(",")))
 }
 
 /// The columns of the table without its name before them, as PostgreSQL gives them back.
@@ -142,28 +199,72 @@ pub(super) fn with_roles(sql: &str, role: &dyn Fn(&str) -> String) -> Option<Str
     changed.then(|| NodeEnum::CreatePolicyStmt(Box::new(p)).deparse(DeparseOptions::default()).ok()).flatten()
 }
 
-/// The policy of the table after one of its columns has a new name.
+/// The statement of the table after one of its columns has a new name.
 pub(super) fn rename_column(sql: &str, from: &str, to: &str) -> Option<String> {
+    if let Some(r) = rule_of(sql) {
+        return rename_in_rule(sql, &r.relation?.relname, from, to);
+    }
+    if let Some(mut s) = statistics_of(sql) {
+        for n in &mut s.exprs {
+            let Some(NodeEnum::StatsElem(e)) = &mut n.node else { return None };
+            if e.name == from {
+                e.name = to.into();
+            }
+            if let Some(x) = &mut e.expr {
+                **x = renamed_expr(x, from, to)?;
+            }
+        }
+        return NodeEnum::CreateStatsStmt(s).deparse(DeparseOptions::default()).ok();
+    }
     let mut p = policy_of(sql)?;
     for e in [&mut p.qual, &mut p.with_check].into_iter().flatten() {
-        let new = rewrite::rename_column_in_expr(&pg::deparse_expr(e).ok()?, from, to).ok()?;
-        let NodeEnum::SelectStmt(s) = node_of(&format!("SELECT {new}"))? else { return None };
-        let Some(NodeEnum::ResTarget(t)) = &s.target_list.first()?.node else { return None };
-        *e = t.val.clone()?;
+        **e = renamed_expr(e, from, to)?;
     }
     NodeEnum::CreatePolicyStmt(Box::new(p)).deparse(DeparseOptions::default()).ok()
 }
 
-/// Whether PostgreSQL writes the policy again in its own words: a query in it gets the names of its tables.
-pub(super) fn rewrites(sql: &str) -> bool {
+fn renamed_expr(e: &Node, from: &str, to: &str) -> Option<Node> {
+    let new = rewrite::rename_column_in_expr(&pg::deparse_expr(e).ok()?, from, to).ok()?;
+    let NodeEnum::SelectStmt(s) = node_of(&format!("SELECT {new}"))? else { return None };
+    match s.target_list.into_iter().next()?.node? {
+        NodeEnum::ResTarget(t) => t.val.map(|v| *v),
+        _ => None,
+    }
+}
+
+/// `NEW.column`, `OLD.column` and `table.column`: without one of these before it, a name may be of another table.
+fn rename_in_rule(sql: &str, table: &str, from: &str, to: &str) -> Option<String> {
+    let tokens = pg_query::scan_tokens(sql).ok()?;
+    let name = |i: usize| {
+        let raw = &sql[tokens[i].start as usize..tokens[i].end as usize];
+        if raw.starts_with('"') { raw.trim_matches('"').replace("\"\"", "\"") } else { raw.to_lowercase() }
+    };
+    let mut out = sql.to_string();
+    for i in (2..tokens.len()).rev() {
+        let of_table = |n: String| n == "new" || n == "old" || n == table;
+        // After `schema.table` there is a dot too, but the name is the one of the table.
+        if name(i) == from && name(i - 1) == "." && of_table(name(i - 2)) {
+            out.replace_range(tokens[i].start as usize..tokens[i].end as usize, &quote_ident(to));
+        }
+    }
+    Some(out)
+}
+
+/// Whether PostgreSQL writes the statement again in its own words: a query gets the names of its tables, and what
+/// a rule runs is written as a view is.
+pub(super) fn rewrites(kind: &str, sql: &str) -> bool {
+    if kind == RULE {
+        return rule_of(sql).is_some_and(|r| r.where_clause.is_some() || !r.actions.is_empty());
+    }
     policy_of(sql).is_some_and(|p| [&p.qual, &p.with_check].into_iter().flatten().any(|e| pg::deparse_expr(e).is_ok_and(|e| e.contains("SELECT "))))
 }
 
-/// What the steps of a plan take away or change, that a policy may use.
+/// What the steps of a plan take away or change, that a policy, a rule or statistics may use.
 #[derive(Default)]
 struct Touched {
     relations: Vec<QName>,
-    columns: Vec<(QName, String)>,
+    /// With whether they go: the others change type.
+    columns: Vec<(QName, String, bool)>,
     functions: Vec<QName>,
     types: Vec<QName>,
 }
@@ -194,8 +295,8 @@ impl Touched {
                         Some(NodeEnum::AlterTableCmd(c)) => Some(c),
                         _ => None,
                     }) {
-                        if matches!(AlterTableType::try_from(c.subtype), Ok(AlterTableType::AtDropColumn | AlterTableType::AtAlterColumnType)) {
-                            out.columns.push((q.clone(), c.name.clone()));
+                        if let Ok(kind @ (AlterTableType::AtDropColumn | AlterTableType::AtAlterColumnType)) = AlterTableType::try_from(c.subtype) {
+                            out.columns.push((q.clone(), c.name.clone(), kind == AlterTableType::AtDropColumn));
                         }
                     }
                 }
@@ -205,15 +306,21 @@ impl Touched {
         out
     }
 
-    /// `was` is the policy as the database has it, `now` after the renames of the plan.
+    /// `was` is the statement as the database has it, `now` after the renames of the plan.
     fn used_by(&self, was: &Opaque, now: &Opaque, renames: &Renames) -> bool {
         let (old, new) = (refs(&was.sql), refs(&now.sql));
         self.relations.iter().any(|q| new.relations.contains(q))
             || self.functions.iter().any(|q| calls(&now.sql, q))
             || self.types.iter().any(|q| order::names_type(&now.sql, q))
-            || self.columns.iter().any(|(q, c)| {
+            || self.columns.iter().any(|(q, c, goes)| {
                 let (table, column) = before(renames, q, c);
-                old.uses(&Thing::Column(table, column))
+                match was.kind.as_str() {
+                    // An `INSERT` without a list, a `*`, a row: any column of what it names may count.
+                    RULE if rule_of(&was.sql).is_some_and(|r| !r.actions.is_empty()) => old.relations.contains(&table),
+                    // PostgreSQL makes them again after a new type.
+                    STATISTICS => *goes && old.uses(&Thing::Column(table, column)),
+                    _ => old.uses(&Thing::Column(table, column)),
+                }
             })
     }
 }
@@ -240,7 +347,28 @@ fn apart(s: &Schema) -> (Schema, Vec<Opaque>) {
 }
 
 fn has_table(s: &Schema, q: &QName) -> bool {
-    s.tables.contains_key(q) || s.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q))
+    s.tables.contains_key(q) || object_with_parts(s, q).is_some()
+}
+
+/// The kind of a table kept as text, or of a view, which has rules too.
+fn object_with_parts<'a>(s: &'a Schema, q: &QName) -> Option<&'a str> {
+    s.opaque.iter().find(|o| crate::compare::has_parts(&o.kind) && o.name.as_ref() == Some(q)).map(|o| o.kind.as_str())
+}
+
+/// The statement that drops it.
+fn drop_statement(o: &Opaque, name: &str, q: &QName) -> Option<String> {
+    Some(match o.kind.as_str() {
+        STATISTICS => format!("DROP STATISTICS {}", quote_qname(&statistics_names(&statistics_of(&o.sql)?)?.0)),
+        kind => format!("DROP {} {} ON {}", kind.to_uppercase(), quote_ident(name), quote_qname(q)),
+    })
+}
+
+fn why_destructive(kind: &str) -> &'static str {
+    match kind {
+        RULE => crate::lang::pick("Elimina la regola: le istruzioni sulla tabella fanno altro", "Drops the rule: the statements on the table do something else"),
+        STATISTICS => crate::lang::pick("Elimina le statistiche: PostgreSQL può scegliere piani più lenti", "Drops the statistics: PostgreSQL may choose slower plans"),
+        _ => crate::lang::pick("Elimina la policy: cambia chi vede e modifica le righe", "Drops the policy: who sees and changes the rows is different"),
+    }
 }
 
 fn destructive(sql: String, k: &ItemKey, note: &str) -> Step {
@@ -276,7 +404,7 @@ pub(super) fn around(from: &Schema, to: &Schema, renames: &Renames, roles: &dyn 
     let domains = (alike::domains(&cur), alike::domains(&to));
     let (mut first, mut last) = (vec![], vec![]);
     let mut again: BTreeSet<ItemKey> = BTreeSet::new();
-    for (old, now) in was.iter().zip(&have).filter(|(_, o)| o.kind == POLICY) {
+    for (old, now) in was.iter().zip(&have).filter(|(_, o)| o.kind != ROW_SECURITY) {
         let (Some(k), Some(q)) = (key_of(now), &now.name) else { continue };
         if !has_table(&to, q) {
             // It goes with its table; one that names another table that goes would stop it.
@@ -290,15 +418,15 @@ pub(super) fn around(from: &Schema, to: &Schema, renames: &Renames, roles: &dyn 
             continue;
         }
         let Part::TablePart { name, .. } = &k.part else { continue };
-        let sql = format!("DROP POLICY {} ON {}", quote_ident(name), quote_qname(q));
-        first.push(if new.is_none() { destructive(sql, &k, crate::lang::pick("Elimina la policy: cambia chi vede e modifica le righe", "Drops the policy: who sees and changes the rows is different")) } else { st(sql, &k) });
+        let Some(sql) = drop_statement(now, name, q) else { continue };
+        first.push(if new.is_none() { destructive(sql, &k, why_destructive(&now.kind)) } else { st(sql, &k) });
         again.insert(k);
     }
     let known: BTreeSet<ItemKey> = have.iter().filter_map(key_of).collect();
     // One of a new table is not there when the table waits.
-    let ready = |q: &QName| has_table(&cur, q) || !excluded.iter().any(|(i, _)| [Part::Table, Part::Object { object: "table".into() }].iter().any(|p| *i == ItemKey::new(q.clone(), p.clone()).id()));
+    let ready = |q: &QName| has_table(&cur, q) || !excluded.iter().any(|(i, _)| [Part::Table, Part::Object { object: "table".into() }, Part::Object { object: "view".into() }].iter().any(|p| *i == ItemKey::new(q.clone(), p.clone()).id()));
     let item = |k: &ItemKey| {
-        let part = if has_table(&cur, &k.name) { k.part.clone() } else if to.tables.contains_key(&k.name) { Part::Table } else { Part::Object { object: "table".into() } };
+        let part = if has_table(&cur, &k.name) { k.part.clone() } else if to.tables.contains_key(&k.name) { Part::Table } else { Part::Object { object: object_with_parts(&to, &k.name).unwrap_or("table").into() } };
         ItemKey::new(k.name.clone(), part)
     };
     let tables: BTreeSet<&QName> = have.iter().chain(&want).filter(|o| o.kind == ROW_SECURITY).filter_map(|o| o.name.as_ref()).filter(|q| has_table(&to, q) && ready(q)).collect();
@@ -310,7 +438,7 @@ pub(super) fn around(from: &Schema, to: &Schema, renames: &Renames, roles: &dyn 
         let off = crate::lang::pick("Le policy della tabella non valgono più: tutti vedono e modificano le righe secondo i permessi", "The policies of the table no longer count: everyone sees and changes the rows as the privileges say");
         last.extend(a.difference(&b).map(|w| destructive(format!("ALTER TABLE {table} {} ROW LEVEL SECURITY", if *w == "ENABLE" { "DISABLE" } else { "NO FORCE" }), &k, off)));
     }
-    for o in want.iter().filter(|o| o.kind == POLICY) {
+    for o in want.iter().filter(|o| o.kind != ROW_SECURITY) {
         let (Some(k), Some(q)) = (key_of(o), &o.name) else { continue };
         if (!known.contains(&k) || again.contains(&k)) && has_table(&to, q) && ready(q) {
             last.push(st(with_roles(&o.sql, roles).unwrap_or_else(|| o.sql.clone()), &item(&k)));
@@ -323,32 +451,43 @@ pub(super) fn around(from: &Schema, to: &Schema, renames: &Renames, roles: &dyn 
     (steps, excluded)
 }
 
-/// A function that a policy of the target still calls stays.
+/// A function that one of these of the target still calls stays.
 fn keep_called(steps: &mut Vec<Step>, excluded: &mut Vec<(String, String)>, to: &Schema, want: &[Opaque]) {
     for q in Touched::of(steps).functions {
         let stays = to.opaque.iter().any(|o| o.kind == "function" && o.name.as_ref() == Some(&q));
-        let Some(Part::TablePart { name, .. }) = want.iter().filter(|_| !stays).find(|o| calls(&o.sql, &q)).and_then(part_of) else { continue };
+        let Some(Part::TablePart { object, name }) = want.iter().filter(|_| !stays).find(|o| calls(&o.sql, &q)).and_then(part_of) else { continue };
         let id = ItemKey::new(q, Part::Object { object: "function".into() }).id();
         steps.retain(|s| s.item.as_ref() != Some(&id));
         if !excluded.iter().any(|(i, _)| *i == id) {
-            excluded.push((id, crate::tr!("La policy {name} la usa: scegli anche la modifica della policy", "The policy {name} uses it: also choose the change of the policy")));
+            excluded.push((id, match object.as_str() {
+                RULE => crate::tr!("La regola {name} la usa: scegli anche la modifica della regola", "The rule {name} uses it: also choose the change of the rule"),
+                STATISTICS => crate::tr!("Le statistiche {name} la usano: scegli anche la modifica delle statistiche", "The statistics {name} use it: also choose the change of the statistics"),
+                _ => crate::tr!("La policy {name} la usa: scegli anche la modifica della policy", "The policy {name} uses it: also choose the change of the policy"),
+            }));
         }
     }
 }
 
-/// The columns that go away while a policy of the target still uses them.
+/// The columns that go away while a policy, a rule or statistics of the target still use them.
 pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames) -> Vec<(QName, String, String)> {
     let mut out = vec![];
-    for o in to.opaque.iter().filter(|o| o.kind == POLICY) {
+    for o in to.opaque.iter().filter(|o| o.kind != ROW_SECURITY) {
         let Some(Part::TablePart { name: by, .. }) = part_of(o) else { continue };
-        let used = refs(&o.sql);
+        let mut used = refs(&o.sql);
+        if o.kind == RULE {
+            used.columns.extend(targets(&o.sql));
+        }
         for (q, a) in &from.tables {
             let now = renames.tables.iter().find(|(old, _)| old == q).map_or(q, |(_, new)| new);
             let Some(b) = to.tables.get(now).filter(|_| used.relations.contains(now)) else { continue };
             for c in &a.columns {
                 let name = renames.columns.iter().find(|(t, old, _)| t == now && *old == c.name).map_or(&c.name, |(_, _, new)| new);
                 if used.columns.contains(name) && !b.columns.iter().any(|x| x.name == *name) {
-                    out.push((q.clone(), c.name.clone(), crate::tr!("La policy {by} usa la colonna: scegli anche la modifica della policy", "The policy {by} uses the column: also choose the change of the policy")));
+                    out.push((q.clone(), c.name.clone(), match o.kind.as_str() {
+                        RULE => crate::tr!("La regola {by} usa la colonna: scegli anche la modifica della regola", "The rule {by} uses the column: also choose the change of the rule"),
+                        STATISTICS => crate::tr!("Le statistiche {by} usano la colonna: scegli anche la modifica delle statistiche", "The statistics {by} use the column: also choose the change of the statistics"),
+                        _ => crate::tr!("La policy {by} usa la colonna: scegli anche la modifica della policy", "The policy {by} uses the column: also choose the change of the policy"),
+                    }));
                 }
             }
         }
@@ -356,9 +495,28 @@ pub(super) fn held_columns(from: &Schema, to: &Schema, renames: &Renames) -> Vec
     out
 }
 
-/// Gives the policies that read one of the columns, and are the same on both sides, the words of the Project.
+/// The columns that the statements of a rule write to.
+fn targets(sql: &str) -> BTreeSet<String> {
+    fn walk(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                out.extend(m.get("ResTarget").and_then(|t| t.get("name")).and_then(|n| n.as_str()).filter(|n| !n.is_empty()).map(String::from));
+                m.values().for_each(|v| walk(v, out));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(v) = serde_json::to_value(rule_of(sql).map(|r| r.actions)) {
+        walk(&v, &mut out);
+    }
+    out
+}
+
+/// Gives the policies and the rules that read one of the columns, and are the same on both sides, the words of the Project.
 pub(super) fn follow(read: &[Thing], cur: &Schema, to: &mut Schema, project: &Schema, unchanged: &dyn Fn(&ItemKey) -> bool) {
-    for o in cur.opaque.iter().filter(|o| o.kind == POLICY) {
+    for o in cur.opaque.iter().filter(|o| matches!(o.kind.as_str(), POLICY | RULE)) {
         let used = refs(&o.sql);
         let Some(k) = key_of(o).filter(|k| read.iter().any(|t| used.uses(t)) && unchanged(k)) else { continue };
         if let Some(new) = project.opaque.iter().find(|x| key_of(x).as_ref() == Some(&k)) {

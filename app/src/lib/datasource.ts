@@ -47,7 +47,11 @@ export function label(c: CompareChange, full = true): string {
     case 'Index': return tr('{0}indice {1}', '{0}index {1}', prefix, p.name);
     case 'Props': return tr('{0}commento e proprietario', '{0}comment and owner', prefix);
     case 'Grants': return tr('{0}permessi', '{0}permissions', prefix);
-    case 'TablePart': return p.object === 'row-security' ? tr('{0}sicurezza delle righe', '{0}row level security', prefix) : tr('{0}policy {1}', '{0}policy {1}', prefix, p.name);
+    case 'TablePart':
+      if (p.object === 'row-security') return tr('{0}sicurezza delle righe', '{0}row level security', prefix);
+      if (p.object === 'rule') return tr('{0}regola {1}', '{0}rule {1}', prefix, p.name);
+      if (p.object === 'statistics') return tr('{0}statistiche {1}', '{0}statistics {1}', prefix, p.name);
+      return tr('{0}policy {1}', '{0}policy {1}', prefix, p.name);
     case 'Object': return `${p.object} ${shown(qname(c))}`;
   }
 }

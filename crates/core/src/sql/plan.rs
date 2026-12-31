@@ -453,7 +453,7 @@ impl Refs {
                             strings(v, &mut names);
                             r.columns.extend(names.into_iter().map(String::from));
                         }
-                        if k == "IndexElem" {
+                        if matches!(k.as_str(), "IndexElem" | "StatsElem") {
                             r.columns.extend(v.get("name").and_then(|n| n.as_str()).map(String::from));
                         }
                         walk(v, r);

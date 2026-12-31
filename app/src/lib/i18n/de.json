@@ -829,6 +829,8 @@
  "{0}permissions": "{0}Berechtigungen",
  "{0}policy {1}": "{0}Policy {1}",
  "{0}row level security": "{0}Row Level Security",
+ "{0}rule {1}": "{0}Regel {1}",
+ "{0}statistics {1}": "{0}Statistiken {1}",
  "· you now have ": "· du hast derzeit ",
  "— no result —": "— kein Ergebnis —",
  "… and others: ": "… und weitere: ",

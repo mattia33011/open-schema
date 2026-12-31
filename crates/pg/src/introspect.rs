@@ -95,7 +95,7 @@ pub struct Relation {
     /// `pg_get_triggerdef`.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
-    /// `CREATE POLICY` statements.
+    /// `CREATE POLICY`, `CREATE RULE` and `CREATE STATISTICS` statements.
     pub policies: Vec<String>,
     /// `ROW LEVEL SECURITY` is on, and also for the owner of the table.
     pub row_security: (bool, bool),
@@ -505,10 +505,9 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
     let of_schema = |label: &str, class: &str, schema: &str, cond: &str| format!("SELECT '{label}', count(*) FROM {class} x JOIN pg_namespace n ON n.oid = x.{schema} WHERE {ns} AND {cond} AND {}", not_ext(class, "x.oid"));
     let commented = |label: &str, class: &str| format!("EXISTS (SELECT 1 FROM pg_description d WHERE d.classoid = '{class}'::regclass AND d.objoid = {label}.oid AND d.objsubid = 0)");
     let mut all = vec![
-        of_relation("RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN'"),
+        of_relation("DISABLE RULE", "pg_rewrite x", "x.ev_class", "x.rulename <> '_RETURN' AND x.ev_enabled <> 'O'"),
         of_relation("DISABLE TRIGGER", "pg_trigger x", "x.tgrelid", "NOT x.tgisinternal AND x.tgenabled <> 'O'"),
         of_relation("FOREIGN TABLE", "pg_foreign_table x", "x.ftrelid", "true"),
-        of_schema("STATISTICS", "pg_statistic_ext", "stxnamespace", "true"),
         of_schema("COLLATION", "pg_collation", "collnamespace", "true"),
         of_schema("OPERATOR", "pg_operator", "oprnamespace", "true"),
         of_schema("TEXT SEARCH CONFIGURATION", "pg_ts_config", "cfgnamespace", "true"),
@@ -762,6 +761,13 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     for r in rows(tx, policies).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
             cat.relations[i].policies.push(r.get(1));
+        }
+    }
+    let others = "SELECT ev_class, 1, rulename::text, pg_get_ruledef(oid) FROM pg_rewrite WHERE rulename <> '_RETURN' \
+        UNION ALL SELECT stxrelid, 2, stxnamespace::regnamespace || '.' || stxname, pg_get_statisticsobjdef(oid) FROM pg_statistic_ext ORDER BY 1, 2, 3";
+    for r in rows(tx, others).await? {
+        if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            cat.relations[i].policies.push(r.get::<_, String>(3).trim_end_matches(';').to_string());
         }
     }
     if grants {

@@ -1605,10 +1605,10 @@ fn the_statements_without_a_name_come_with_their_table() {
         assert_eq!(made.steps.iter().filter(|s| s.sql.contains("FUNCTION") || s.sql.contains("ATTACH") || s.sql.contains(" u ") || s.sql.contains("INDEX i")).count(), 0);
         // The table is there: nothing of it is run again.
         let changed = sch(&project.replace("b int,", "b int, c int,"));
-        // A policy and the row level security are compared one by one: they come also where the table is.
+        // What is compared one by one comes also where the table is.
         let whole = Dialect::Postgres.script_language().unwrap().migrate(&sch(create), &sch(&project), &Renames::default(), &PlanOptions::default(), Some("18.1"), &plain);
-        assert_eq!(steps_sql(&whole.steps), ["ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;", "CREATE POLICY p ON s.t USING (a > 0);"]);
-        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("RULE")));
+        assert_eq!(steps_sql(&whole.steps), ["ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;", "CREATE POLICY p ON s.t USING (a > 0);", "CREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING;", "CREATE STATISTICS s.st ON a, b FROM s.t;"]);
+        assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("EXCLUDE")));
     }
 }
 
@@ -1832,4 +1832,66 @@ fn a_function_that_a_policy_calls_stays() {
     assert_eq!(steps_sql(&made.steps), Vec::<String>::new());
     assert_eq!(left.len(), 1);
     assert!(left[0].0.starts_with("function:s.f") && left[0].1.contains("policy p"), "{left:?}");
+}
+
+#[test]
+fn rules_and_statistics_are_compared_by_what_they_say() {
+    let t = "CREATE TABLE public.t (a int, b int);\n";
+    let same = |a: &str, b: &str| whole_sql(&format!("{t}{a};"), &format!("{t}{b};")).is_empty();
+    assert!(same("CREATE RULE r AS ON INSERT TO t DO ALSO NOTHING", "CREATE OR REPLACE RULE r AS ON INSERT TO public.t DO NOTHING"));
+    assert!(!same("CREATE RULE r AS ON INSERT TO t DO INSTEAD NOTHING", "CREATE RULE r AS ON INSERT TO t DO NOTHING"));
+    assert!(same("CREATE STATISTICS st ON a, b FROM t", "CREATE STATISTICS public.st (mcv, dependencies, ndistinct) ON b, a FROM public.t"));
+    assert!(same("CREATE STATISTICS st ON b, (a + 1) FROM t", "CREATE STATISTICS st ON (t.a + 1), b FROM t"));
+    assert!(!same("CREATE STATISTICS st ON (a + 1) FROM t", "CREATE STATISTICS st ON (a + 2) FROM t"));
+    assert!(!same("CREATE STATISTICS st (mcv) ON a, b FROM t", "CREATE STATISTICS st ON a, b FROM t"));
+    // Dropped with a confirmation; changed, without.
+    let steps = |db: &str, project: &str| whole(&format!("{t}{db}"), &format!("{t}{project}"), &ds("")).steps.into_iter().map(|s| (s.sql, s.destructive)).collect::<Vec<_>>();
+    let both = "CREATE RULE \"R 1\" AS ON DELETE TO t DO INSTEAD NOTHING; CREATE SCHEMA o; CREATE STATISTICS o.st ON a, b FROM t;";
+    assert_eq!(steps(both, "CREATE SCHEMA o;"), [("DROP RULE \"R 1\" ON public.t;".to_string(), true), ("DROP STATISTICS o.st;".to_string(), true)]);
+    assert_eq!(steps("CREATE STATISTICS st ON a, b FROM t;", "CREATE STATISTICS st (mcv) ON a, b FROM t;"), [("DROP STATISTICS public.st;".to_string(), false), ("CREATE STATISTICS st (mcv) ON a, b FROM t;".to_string(), false)]);
+}
+
+#[test]
+fn rules_and_statistics_follow_a_new_name_and_hold_their_columns() {
+    let parts = "CREATE RULE r AS ON UPDATE TO s.t WHERE old.a > 1 DO ALSO INSERT INTO s.l (a) VALUES (new.\"a\");\nCREATE STATISTICS s.st ON a, b, (a + b) FROM s.t;";
+    let l = "CREATE TABLE s.l (a int);";
+    let db = format!("CREATE TABLE s.t (a int, b int); {l}\n{parts}");
+    let renamed = format!("-- @prior t\nCREATE TABLE s.t2 (\n  -- @prior a\n  a2 int,\n  b int\n); {l}\n{}", parts.replace("s.t ", "s.t2 ").replace("s.t;", "s.t2;").replace("old.a", "old.a2").replace("new.\"a\"", "new.a2").replace("ON a, b, (a", "ON a2, b, (a2"));
+    let steps = whole_sql(&db, &renamed);
+    assert!(steps.len() == 2 && steps.iter().all(|s| s.contains("RENAME")), "{steps:#?}");
+
+    let d = ds("");
+    let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let (rule, statistics) = parts.split_once('\n').unwrap();
+    for (kept, why) in [(rule, "The rule r uses the column"), (statistics, "The statistics st use the column")] {
+        let (p, b) = (sch(&format!("CREATE TABLE s.t (b int); {l}")), sch(&format!("CREATE TABLE s.t (a int, b int); {l}\n{kept}")));
+        let made = plan(&p, &b, &compare(&p, &b, None, &o), &["column:s.t.a".into()], &PlanOptions::default(), &o, None).unwrap();
+        assert!(made.steps.is_empty() && made.excluded[0].1.starts_with(why), "{made:#?}");
+    }
+    // A function that they call stays too.
+    let f = "CREATE FUNCTION s.f(i int) RETURNS int LANGUAGE sql IMMUTABLE AS 'SELECT 1';";
+    for (part, why) in [("CREATE RULE r AS ON UPDATE TO s.t WHERE s.f(old.a) > 1 DO INSTEAD NOTHING;", "The rule r uses it"), ("CREATE STATISTICS s.st ON a, s.f(b) FROM s.t;", "The statistics st use it")] {
+        let t = "CREATE TABLE s.t (a int, b int);";
+        let (p, b) = (sch(t), sch(&format!("{t} {f} {part}")));
+        let cmp = compare(&p, &b, None, &o);
+        let id = all_ids(&cmp).into_iter().find(|i| i.starts_with("function:")).unwrap();
+        let made = plan(&p, &b, &cmp, &[id], &PlanOptions::default(), &o, None).unwrap();
+        assert!(made.steps.is_empty() && made.excluded[0].1.starts_with(why), "{made:#?}");
+    }
+}
+
+#[test]
+fn a_rule_that_writes_leaves_before_a_new_type_and_a_view_keeps_its_own() {
+    let l = "CREATE TABLE s.l (a int);";
+    let rule = "CREATE RULE r AS ON INSERT TO s.t DO ALSO INSERT INTO s.l VALUES (new.a);\nCREATE RULE n AS ON DELETE TO s.t DO INSTEAD NOTHING;\nCREATE STATISTICS s.st ON a, b FROM s.t;";
+    let steps = whole_sql(&format!("CREATE TABLE s.t (a int, b int); {l}\n{rule}"), &format!("CREATE TABLE s.t (a bigint, b int); {l}\n{rule}"));
+    assert_eq!(steps.first().map(String::as_str), Some("DROP RULE r ON s.t;"), "{steps:#?}");
+    assert!(steps.last().unwrap().starts_with("CREATE RULE r ") && !steps.iter().any(|s| s.contains("RULE n") || s.contains("STATISTICS")), "{steps:#?}");
+    // The view cannot be replaced: its rule comes back with it.
+    let view = |columns: &str| format!("CREATE TABLE s.t (a int, b int); CREATE VIEW s.v AS SELECT {columns} FROM s.t;\nCREATE RULE vr AS ON INSERT TO s.v DO INSTEAD INSERT INTO s.t (a) VALUES (new.a);");
+    let steps = whole_sql(&view("a, b"), &view("a"));
+    assert!(steps.iter().any(|s| s.starts_with("DROP VIEW")) && steps.iter().filter(|s| s.starts_with("CREATE RULE vr ")).count() == 1, "{steps:#?}");
+    // It is written in the file of the view.
+    let files = open_schema_core::project::layout::render_schema(&sch(&view("a")), &BTreeSet::new());
+    assert!(files["schema/s/views/v.sql"].contains("CREATE RULE vr") && !files["schema/s/t.sql"].contains("RULE"), "{files:#?}");
 }

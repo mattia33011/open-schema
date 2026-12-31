@@ -18,7 +18,8 @@ pub enum Part {
     /// Table comment, owner and native options.
     Props,
     Grants,
-    /// What belongs to a table and is kept as text, one by one: a `policy`, or its `row-security`, which has no name.
+    /// What belongs to a table and is kept as text, one by one: a `policy`, a `rule`, `statistics`, or its
+    /// `row-security`, which has no name. A view has rules too.
     TablePart { object: String, name: String },
     /// Statements kept as text, grouped by kind (`view`, `function`, `trigger`, `type`, …).
     Object { object: String },
