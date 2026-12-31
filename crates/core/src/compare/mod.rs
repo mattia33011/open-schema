@@ -454,11 +454,11 @@ pub(crate) fn rename_column_in(s: &mut Schema, q: &QName, from: &str, to: &str) 
 
 /// Columns that identify a table for a rename guess: names and definitions, not comments.
 fn shape(lang: &dyn CompareLanguage, t: &Table) -> BTreeSet<String> {
-    t.columns.iter().map(|c| lang.write_column(c)).collect()
+    t.columns.iter().map(|c| lang.write_column(&Column { not_null_name: None, ..c.clone() })).collect()
 }
 
 fn column_shape(lang: &dyn CompareLanguage, c: &Column) -> String {
-    lang.write_column(&Column { name: String::new(), ..c.clone() })
+    lang.write_column(&Column { name: String::new(), not_null_name: None, ..c.clone() })
 }
 
 /// Pairs `old → new` only when each side has exactly one candidate.
@@ -477,6 +477,20 @@ struct Sides {
     d: Schema,
     bp: Schema,
     bd: Schema,
+}
+
+/// The name of a `NOT NULL` counts only where both sides have one: PostgreSQL keeps it from 18, and one that it gave
+/// by itself is not read.
+fn names_on_both(s: &mut Sides) {
+    let named = |x: &Schema| -> BTreeSet<(QName, String)> { x.tables.iter().flat_map(|(q, t)| t.columns.iter().filter(|c| c.not_null_name.is_some()).map(|c| (q.clone(), c.name.clone()))).collect() };
+    let both: BTreeSet<(QName, String)> = named(&s.p).intersection(&named(&s.d)).cloned().collect();
+    // A table on one side only is shown as it is.
+    let there: BTreeSet<QName> = s.p.tables.keys().filter(|q| s.d.tables.contains_key(*q)).cloned().collect();
+    for side in [&mut s.p, &mut s.d, &mut s.bp, &mut s.bd] {
+        for (q, t) in side.tables.iter_mut().filter(|(q, _)| there.contains(*q)) {
+            t.columns.iter_mut().filter(|c| !both.contains(&(q.clone(), c.name.clone()))).for_each(|c| c.not_null_name = None);
+        }
+    }
 }
 
 /// Compares the Project with the database. `project` is the Project as loaded (its `@prior`
@@ -558,6 +572,8 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
             rename_column_in(&mut s.bp, q, &from, &to);
         }
     }
+
+    names_on_both(&mut s);
 
     let mut cmp = Comparison { first: !has_base, ..Comparison::default() };
     let mut items: BTreeMap<ItemKey, [Option<Text>; 4]> = BTreeMap::new();

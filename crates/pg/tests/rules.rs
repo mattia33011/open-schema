@@ -7,7 +7,7 @@ use common::Pg;
 use open_schema_core::compare::sync::{base_after_sync, sync_ops, SyncChoice};
 use open_schema_core::compare::{compare, prepare_db, CompareOptions, Comparison};
 use open_schema_core::datasource::Datasource;
-use open_schema_core::model::Schema;
+use open_schema_core::model::{QName, Schema};
 use open_schema_core::ops::{apply_model_op, State};
 use open_schema_core::plan::{plan, Plan, PlanOptions};
 use open_schema_core::sql::{assemble, parse_file};
@@ -302,5 +302,36 @@ fn comments_of_indexes_and_constraints_are_read_applied_and_kept() {
         assert_eq!(pg.value("keys", count), "7");
         Db::new(&pg, "empty", "").apply(&project);
         assert_eq!(pg.value("empty", count), "7");
+    }
+}
+
+/// The name of a `NOT NULL`, that PostgreSQL keeps from 18.
+#[test]
+fn the_name_of_a_not_null_is_read_applied_and_kept() {
+    let base = "CREATE TABLE public.t (id int CONSTRAINT has_id NOT NULL CONSTRAINT t_pk PRIMARY KEY, a int CONSTRAINT \"Has a\" NOT NULL, usual int NOT NULL, later int);
+        CREATE TABLE public.p (a int CONSTRAINT part NOT NULL) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1);";
+    let names = "SELECT string_agg(conname, ',' ORDER BY conname) FROM pg_constraint WHERE contype = 'n' AND conrelid = 'public.t'::regclass";
+    let next = base.replace("has_id", "with_id").replace("later int", "later int CONSTRAINT is_later NOT NULL");
+    for (major, version) in [(15, "15.1"), (18, "18.1")] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let db = Db::new(&pg, "names", base);
+        let read = db.read();
+        let got: Vec<Option<String>> = read.tables[&QName::new("public", "t")].columns.iter().map(|c| c.not_null_name.clone()).collect();
+        assert_eq!(got, if major == 18 { vec![Some("has_id".to_string()), Some("Has a".into()), None, None] } else { vec![None; 4] });
+        assert_eq!(read.opaque.iter().any(|o| o.sql.contains("CONSTRAINT part NOT NULL")), major == 18);
+        assert_eq!(db.compare(&sch(base)).changes, []);
+        let project = sch(&next);
+        let cmp = db.compare(&project);
+        let made = plan(&project, &read, &cmp, &ids(&cmp), &PlanOptions::default(), &db.options(), Some(version)).unwrap();
+        db.run(&made);
+        assert_eq!(db.compare(&project).changes, []);
+        // A script made from the database gives the same names.
+        let again = open_schema_core::ddl::full_script(&db.read()).unwrap().join("\n");
+        let copy = Db::new(&pg, "copy", &again);
+        assert_eq!(copy.compare(&project).changes, []);
+        if major == 18 {
+            assert_eq!(pg.value("names", names), "Has a,is_later,t_usual_not_null,with_id");
+            assert_eq!(pg.value("copy", names), "Has a,is_later,t_usual_not_null,with_id");
+        }
     }
 }

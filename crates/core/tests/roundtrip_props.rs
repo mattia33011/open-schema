@@ -27,6 +27,7 @@ fn column(name: String) -> impl Strategy<Value = Column> {
         annotations(),
     )
         .prop_map(move |(ty, nn, kind, expr, coll, comment, anns)| Column {
+            not_null_name: None,
             native_options: vec![],
             name: name.clone(),
             data_type: ty.to_string(),

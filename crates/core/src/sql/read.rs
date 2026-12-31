@@ -27,7 +27,9 @@ pub enum ColumnChange {
     Drop(String),
     SetDefault(String, Option<String>),
     SetNotNull(String, bool),
-    NotNullNotValid(String),
+    /// `ADD NOT NULL`, with its name.
+    NotNull(String, Option<String>),
+    NotNullNotValid(String, Option<String>),
     SetType(String, String),
     SetIdentity(String, Identity),
 }
@@ -464,7 +466,7 @@ impl Names {
 
 /// `name1_name2_label` within 63 bytes: the longer of `name1`/`name2` is shortened first, as
 /// Postgres does for implicit constraint and index names.
-pub(crate) fn object_name(name1: &str, name2: &str, label: &str) -> String {
+pub fn object_name(name1: &str, name2: &str, label: &str) -> String {
     let (mut a, mut b) = (name1.to_string(), name2.to_string());
     let len = |a: &str, b: &str| a.len() + if b.is_empty() { 0 } else { b.len() + 1 } + label.len() + 1;
     while len(&a, &b) > 63 {
@@ -493,13 +495,19 @@ pub(super) fn only_column(expr: &Node) -> Option<String> {
     (columns.len() == 1).then(|| columns.pop_first()).flatten()
 }
 
+/// The name that the text gives to a constraint.
+fn given(name: &str) -> Option<String> {
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: &mut Names, annotations: Vec<Annotation>) -> Result<Column, String> {
     if !cd.compression.is_empty() || !cd.storage.is_empty() || !cd.storage_name.is_empty() || !cd.fdwoptions.is_empty() {
         return unsupported(crate::lang::pick("colonna con compression, storage o opzioni FDW", "column with compression, storage or FDW options"));
     }
     let tn = cd.type_name.as_ref().ok_or(crate::lang::pick("colonna senza tipo", "column without a type"))?;
     let mut col = Column {
-        native_options: vec![],
+        not_null_name: None,
+            native_options: vec![],
         name: cd.colname.clone(),
         data_type: deparse_type(tn)?,
         not_null: cd.is_not_null,
@@ -517,7 +525,10 @@ fn column_from(cd: &protobuf::ColumnDef, tname: &str, table: &mut Table, names: 
             Ok(ConstrType::ConstrNotnull) if c.is_no_inherit => {
                 return unsupported(crate::lang::pick("vincolo non modellato (EXCLUDE, NO INHERIT, opzioni di indice…)", "constraint not modelled (EXCLUDE, NO INHERIT, index options…)"));
             }
-            Ok(ConstrType::ConstrNotnull) => col.not_null = true,
+            Ok(ConstrType::ConstrNotnull) => {
+                col.not_null = true;
+                col.not_null_name = given(&c.conname).or(col.not_null_name);
+            }
             Ok(ConstrType::ConstrDefault) => col.default = Some(deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("DEFAULT vuoto", "empty DEFAULT"))?)?),
             Ok(ConstrType::ConstrIdentity) => {
                 if !super::text_table::usual_identity(&c.options) {
@@ -648,7 +659,7 @@ fn alter_item(a: &protobuf::AlterTableStmt) -> Result<Item, String> {
                 return Ok(Item::ForeignKey { fk: fk_from(c, &table.name, &[], &mut names)?, implicit: implicit(strings(&c.fk_attrs).join("_"), "fkey"), table });
             }
             if let ([column], false, true) = (strings(&c.keys).as_slice(), c.is_no_inherit, c.contype == ConstrType::ConstrNotnull as i32) {
-                let change = if c.skip_validation { ColumnChange::NotNullNotValid(column.clone()) } else { ColumnChange::SetNotNull(column.clone(), true) };
+                let change = if c.skip_validation { ColumnChange::NotNullNotValid(column.clone(), given(&c.conname)) } else { ColumnChange::NotNull(column.clone(), given(&c.conname)) };
                 return Ok(Item::Column { table, change });
             }
             let mut tmp = Table::new(table.clone());

@@ -216,6 +216,10 @@ fn keep_column(to: &mut Column, from: &Column, comments: bool) {
     if !comments {
         to.comment = from.comment.clone();
     }
+    // Where the database has no name to say, that of the Project stays.
+    if to.not_null && to.not_null_name.is_none() {
+        to.not_null_name = from.not_null_name.clone();
+    }
 }
 
 /// As [`keep_table`], for one part of a table.

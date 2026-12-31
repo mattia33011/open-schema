@@ -393,6 +393,8 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
             *c = x;
         }
         c.not_null |= c.identity.is_some() || own.contains(&c.name);
+        // Of a table kept as text it is kept, not compared.
+        c.not_null_name = None;
     }
     for f in t.foreign_keys.iter_mut().filter(|f| f.ref_columns.is_empty()) {
         f.ref_columns = if f.ref_table == q { own.clone() } else { primary_key(&f.ref_table) };

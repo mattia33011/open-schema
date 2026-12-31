@@ -224,7 +224,9 @@ fn index_name_clash(t: &Table, c: &Constraint) -> bool {
     has_index(c) && t.indexes.iter().any(|i| i.name == c.name)
 }
 
-fn set_not_null(c: &mut Column, valid: bool, not_valid: bool) {
+fn set_not_null(c: &mut Column, valid: bool, not_valid: bool, name: Option<String>) {
+    // What makes one valid keeps its name.
+    c.not_null_name = name.or(c.not_null_name.take()).filter(|_| valid || not_valid);
     c.not_null = valid;
     c.native_options = if not_valid { vec![super::write::NOT_NULL_NOT_VALID.into()] } else { vec![] };
 }
@@ -252,8 +254,9 @@ fn apply_column_change(t: &mut Table, change: ColumnChange, annotations: &[Annot
             None => false,
         },
         ColumnChange::SetDefault(name, expr) => col(t, &name).map(|i| t.columns[i].default = expr).is_some(),
-        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], nn, false)).is_some(),
-        ColumnChange::NotNullNotValid(name) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], false, true)).is_some(),
+        ColumnChange::SetNotNull(name, nn) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], nn, false, None)).is_some(),
+        ColumnChange::NotNull(name, called) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], true, false, called)).is_some(),
+        ColumnChange::NotNullNotValid(name, called) => col(t, &name).map(|i| set_not_null(&mut t.columns[i], false, true, called)).is_some(),
         ColumnChange::SetIdentity(name, i) => col(t, &name).map(|n| t.columns[n].identity = Some(i)).is_some(),
         ColumnChange::SetType(name, ty) => col(t, &name).map(|i| t.columns[i].data_type = ty).is_some(),
     }

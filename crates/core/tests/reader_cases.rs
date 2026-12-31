@@ -326,7 +326,7 @@ fn what_is_not_valid_is_written_after_the_table() {
          ALTER TABLE t ADD CONSTRAINT m NOT NULL c;",
     );
     let t = table(&s, "public", "t");
-    let text = "CREATE TABLE public.t (\n  a integer,\n  b integer NOT NULL,\n  c integer NOT NULL,\n  CONSTRAINT v CHECK (a > 0)\n);\n\nALTER TABLE public.t ADD NOT NULL a NOT VALID;\n\n-- @note later\nALTER TABLE public.t ADD CONSTRAINT t_a_check CHECK (a < 9) NOT VALID;\n";
+    let text = "CREATE TABLE public.t (\n  a integer,\n  b integer NOT NULL,\n  c integer CONSTRAINT m NOT NULL,\n  CONSTRAINT v CHECK (a > 0)\n);\n\nALTER TABLE public.t ADD CONSTRAINT n NOT NULL a NOT VALID;\n\n-- @note later\nALTER TABLE public.t ADD CONSTRAINT t_a_check CHECK (a < 9) NOT VALID;\n";
     assert_eq!(open_schema_core::sql::write_table(t), text);
     assert_eq!(table(&load(text).0, "public", "t"), t);
     let script = open_schema_core::ddl::full_script(&s).unwrap();

@@ -244,7 +244,7 @@ pub async fn an_applied_change_is_gone_from_the_next_compare<D: Database>(db: &D
     t.assert_clean().await;
     t.run(&format!("INSERT INTO {} ({}, {}) VALUES (1, 'kept')", t.sql("parent"), db.quote("id"), db.quote("note")));
 
-    let column = Column { native_options: vec![], name: "extra".into(), data_type: db.text().into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
+    let column = Column { not_null_name: None, native_options: vec![], name: "extra".into(), data_type: db.text().into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
     t.edit(vec![
         ModelOp::RenameColumn { table: t.table("parent"), column: "note".into(), new_name: "remark".into() },
         ModelOp::AddColumn { table: t.table("parent"), column, position: None },
@@ -393,7 +393,7 @@ pub async fn hostile_names_stay_data<D: Database>(db: &D) {
     let evil = |c: &str| format!("{c}\"`]; DROP TABLE victim; --");
     let mut x = Table::new(t.table(&evil("x")));
     x.comment = db.comments().then(|| "it's'; DROP TABLE victim; --".into());
-    x.columns.push(Column { native_options: vec![], name: evil("c"), data_type: db.text().into(), not_null: false, default: Some("'a''; DROP TABLE victim; --'".into()), identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
+    x.columns.push(Column { not_null_name: None, native_options: vec![], name: evil("c"), data_type: db.text().into(), not_null: false, default: Some("'a''; DROP TABLE victim; --'".into()), identity: None, generated: None, collation: None, comment: None, annotations: vec![] });
     t.edit(vec![ModelOp::CreateTable { table: x }]);
     t.apply().await;
 

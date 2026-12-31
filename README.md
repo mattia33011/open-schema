@@ -131,6 +131,8 @@ does the same on request. Only packages signed with the project's key are instal
   (`ALTER TABLE … DISABLE TRIGGER`) is compared too, and stays disabled when it is created again; disabling one is
   confirmed. The comments of all of these, and of the sequences, the indexes and the
   constraints, are compared with them.
+- **The name of a `NOT NULL`** (from version 0.2.0) is read from PostgreSQL 18, which keeps it, unless it is the one
+  that PostgreSQL gives by itself. It is a difference only when the Project and the database both have one.
 
 ## SQLite
 

@@ -658,7 +658,7 @@ fn get_and_set_part_for_every_part() {
     // Missing table; a part of a missing table creates it empty; wrong value kinds are no-ops.
     assert!(get_part(&s, &ItemKey::new(q("s", "nope"), Part::Props)).is_none());
     let mut c = Schema::default();
-    let col = Column { native_options: vec![], name: "x".into(), data_type: "int".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
+    let col = Column { not_null_name: None, native_options: vec![], name: "x".into(), data_type: "int".into(), not_null: false, default: None, identity: None, generated: None, collation: None, comment: None, annotations: vec![] };
     set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Column { name: "x".into() }), Some(PartValue::Column(col)));
     assert_eq!(c.tables[&q("s", "n")].columns.len(), 1);
     set_part(&mut c, &ItemKey::new(q("s", "n"), Part::Index { name: "zz".into() }), None);

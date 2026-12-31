@@ -7,7 +7,7 @@ use open_schema_core::compare::{Attached, PlainTable};
 use open_schema_core::datasource::{included, Datasource};
 use open_schema_core::model::{FunctionRights, Opaque, QName, Schema, Severity, Table};
 use open_schema_core::sql::pg::{literal, quote_ident, quote_qname};
-use open_schema_core::sql::read::Item;
+use open_schema_core::sql::read::{object_name, Item};
 use open_schema_core::sql::{assemble, parse_file};
 use open_schema_db::driver::ReadSchema;
 use std::collections::HashMap;
@@ -136,8 +136,10 @@ pub struct ColumnRow {
     pub inherited: bool,
     /// Its `NOT NULL` is `NO INHERIT`.
     pub no_inherit: bool,
-    /// The name of its `NOT NULL`, if that is `NOT VALID`.
-    pub not_valid: Option<String>,
+    /// Its `NOT NULL` is `NOT VALID`.
+    pub not_valid: bool,
+    /// The name of its `NOT NULL`, if it is not the one that PostgreSQL gives.
+    pub not_null_name: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +170,10 @@ fn column_def(c: &ColumnRow) -> String {
     format!("{} {}{}{}", quote_ident(&c.name), c.data_type, storage.collect::<String>(), column_rest(c))
 }
 
+fn not_null_name(c: &ColumnRow) -> String {
+    c.not_null_name.as_ref().map(|n| format!("CONSTRAINT {} ", quote_ident(n))).unwrap_or_default()
+}
+
 fn column_rest(c: &ColumnRow) -> String {
     let mut s = String::new();
     if let Some(co) = &c.collation {
@@ -183,7 +189,7 @@ fn column_rest(c: &ColumnRow) -> String {
         _ => {}
     }
     if c.not_null {
-        s += if c.no_inherit { " NOT NULL NO INHERIT" } else { " NOT NULL" };
+        s += &format!(" {}NOT NULL{}", not_null_name(c), if c.no_inherit { " NO INHERIT" } else { "" });
     }
     s
 }
@@ -369,8 +375,8 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         let as_text = child || r.unlogged || r.partition_by.is_some() || !r.options().is_empty();
         let later = |k: &ConstraintRow| k.kind == 'c' && k.def.ends_with(" NOT VALID") && (as_text || !k.def.ends_with(" NO INHERIT NOT VALID"));
         let mut r = std::borrow::Cow::Borrowed(r);
-        if r.columns.iter().any(|c| c.not_valid.is_some()) {
-            r.to_mut().columns.iter_mut().for_each(|c| c.not_null &= c.not_valid.is_none());
+        if r.columns.iter().any(|c| c.not_valid) {
+            r.to_mut().columns.iter_mut().for_each(|c| c.not_null &= !c.not_valid);
         }
         let r = r.as_ref();
         let (create, what) = match &r.view {
@@ -427,8 +433,8 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
                 add(&label, format!("ALTER TABLE {q} {change};"));
             }
         }
-        for (c, name) in r.columns.iter().filter_map(|c| c.not_valid.as_ref().map(|n| (c, n))) {
-            add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} NOT NULL {} NOT VALID;", quote_ident(name), quote_ident(&c.name)));
+        for c in r.columns.iter().filter(|c| c.not_valid) {
+            add(&label, format!("ALTER TABLE {q} ADD {}NOT NULL {} NOT VALID;", not_null_name(c), quote_ident(&c.name)));
         }
         for k in r.constraints.iter().filter(|k| (child || later(k) || (k.kind == 'f' && !k.only_text())) && !k.inherited) {
             add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} {};", quote_ident(&k.name), k.definition()));
@@ -706,8 +712,8 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
            WHERE sd.classid = 'pg_class'::regclass AND sd.refclassid = 'pg_class'::regclass AND sd.refobjid = a.attrelid AND sd.refobjsubid = a.attnum AND sd.deptype = 'i') END, \
          CASE WHEN c.relkind IN ('r', 'p') AND a.attstorage <> t.typstorage THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' WHEN 'x' THEN 'EXTENDED' END END, \
          CASE to_jsonb(a) ->> 'attcompression' WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' END, \
-         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition, coalesce(nn.connoinherit, false), CASE WHEN NOT nn.convalidated THEN nn.conname::text END, \
-         CASE t.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' ELSE 'EXTENDED' END \
+         a.attinhcount > 0 AND NOT a.attislocal AND NOT c.relispartition, coalesce(nn.connoinherit, false), NOT coalesce(nn.convalidated, true), \
+         CASE t.typstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'm' THEN 'MAIN' ELSE 'EXTENDED' END, CASE WHEN nn.conislocal THEN nn.conname::text END \
          FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid \
          LEFT JOIN pg_constraint nn ON nn.conrelid = a.attrelid AND nn.contype = 'n' AND nn.conkey[1] = a.attnum \
          LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
@@ -716,8 +722,10 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
     );
     for r in rows(tx, &columns).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
+            let usual = object_name(&cat.relations[i].name.name, r.get(1), "not_null");
+            let not_null_name = r.get::<_, Option<String>>(17).filter(|n| *n != usual);
             let collation = r.get::<_, Option<String>>(7).zip(r.get::<_, Option<String>>(8)).map(|(s, n)| QName::new(s, n));
-            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), usual_storage: r.get(16), compression: r.get(12), inherited: r.get(13), no_inherit: r.get(14), not_valid: r.get(15) });
+            cat.relations[i].columns.push(ColumnRow { name: r.get(1), data_type: r.get(2), not_null: r.get(3), identity: r.get(4), generated: r.get(5), default: r.get(6), collation, comment: r.get(9), sequence: r.get(10), storage: r.get(11), usual_storage: r.get(16), compression: r.get(12), inherited: r.get(13), no_inherit: r.get(14), not_valid: r.get(15), not_null_name });
         }
     }
     // Inherited constraints, indexes and triggers of partitions come from the parent.
@@ -973,7 +981,7 @@ mod tests {
     const EVIL: &str = r#"x"; DROP TABLE v; --"#;
 
     fn column(name: &str, ty: &str) -> ColumnRow {
-        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, usual_storage: "PLAIN".into(), compression: None, inherited: false, no_inherit: false, not_valid: None }
+        ColumnRow { name: name.into(), data_type: ty.into(), not_null: false, identity: String::new(), generated: String::new(), default: None, collation: None, comment: None, sequence: None, storage: None, usual_storage: "PLAIN".into(), compression: None, inherited: false, no_inherit: false, not_valid: false, not_null_name: None }
     }
 
     fn relation(name: QName) -> Relation {
