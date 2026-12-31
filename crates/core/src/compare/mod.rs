@@ -292,6 +292,7 @@ struct Owners {
 
 /// A sequence with every option written out.
 fn sequence_as_text(lang: &dyn CompareLanguage, q: &QName, stmts: &[&Opaque], owners: &Owners) -> Option<Text> {
+    let (comments, stmts): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| lang.is_comment(o));
     let (role, rest): (Vec<&Opaque>, Vec<&Opaque>) = stmts.iter().copied().partition(|o| lang.read_role(o).is_some());
     let mut s = lang.read_sequence(&rest, owners.stated_apart.get(q))?;
     let mut show = terminate(&rest[0].sql);
@@ -305,6 +306,10 @@ fn sequence_as_text(lang: &dyn CompareLanguage, q: &QName, stmts: &[&Opaque], ow
     if let Some(o) = role.last() {
         norm.push_str(&format!(" {:?}", lang.read_role(o)));
         show.push_str(&format!("\n\n{}", terminate(&o.sql)));
+    }
+    if let Some(c) = comments.last() {
+        norm.push_str(&format!(" {}", lang.comparable_statement(&c.sql)));
+        show.push_str(&format!("\n\n{}", terminate(&c.sql)));
     }
     Some(Text { norm, show })
 }

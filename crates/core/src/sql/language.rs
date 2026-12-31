@@ -186,6 +186,10 @@ pub trait CompareLanguage: Language {
     fn table_part(&self, _o: &Opaque) -> Option<Part> {
         None
     }
+    /// Whether the statement is the comment of an object kept as text.
+    fn is_comment(&self, _o: &Opaque) -> bool {
+        false
+    }
     /// Such a part as compared; `s` is the schema it belongs to.
     fn comparable_table_part(&self, _o: &Opaque, _s: &Schema, _domains: &Domains) -> Option<String> {
         None

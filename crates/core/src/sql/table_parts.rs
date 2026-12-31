@@ -45,9 +45,14 @@ fn statistics_of(sql: &str) -> Option<CreateStatsStmt> {
 }
 
 /// The name of the statistics, which have a schema of their own, and their table.
-fn statistics_names(s: &CreateStatsStmt) -> Option<(QName, QName)> {
+pub(super) fn statistics_names(s: &CreateStatsStmt) -> Option<(QName, QName)> {
     let [Node { node: Some(NodeEnum::RangeVar(table)) }] = s.relations.as_slice() else { return None };
     Some((pg::qname_of(&pg::strings(&s.defnames))?, pg::qname(table)))
+}
+
+/// The name of the statistics among the parts of their table.
+pub(super) fn statistics_name(name: &QName, table: &QName) -> String {
+    if name.schema == table.schema { name.name.clone() } else { name.to_string() }
 }
 
 /// What an `ALTER TABLE` that says only this turns on: `ENABLE`, `FORCE`.
@@ -76,13 +81,15 @@ pub(super) fn kind_of(node: &NodeEnum) -> Option<(&'static str, Option<QName>)> 
 
 /// The part of its table that the statement is; `None` for any other.
 pub(super) fn part_of(o: &Opaque) -> Option<Part> {
+    let comment = || super::part_comments::part_name(&o.sql, o.name.as_ref()?);
     let name = match o.kind.as_str() {
+        kind if KINDS.contains(&kind) && comment().is_some() => comment()?,
         POLICY => policy_of(&o.sql)?.policy_name,
         ROW_SECURITY => String::new(),
         RULE => rule_of(&o.sql).map(|r| r.rulename).or_else(|| super::trigger_states::rule(&o.sql))?,
         STATISTICS => {
             let (name, table) = statistics_names(&statistics_of(&o.sql)?)?;
-            if name.schema == table.schema { name.name } else { name.to_string() }
+            statistics_name(&name, &table)
         }
         _ => return None,
     };
@@ -99,6 +106,9 @@ pub(super) fn key(o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
     let q = o.name.as_ref()?;
     if let Some(state) = super::trigger_states::key(&o.sql).filter(|_| matches!(o.kind.as_str(), RULE | super::trigger_states::TRIGGER)) {
         return Some(state);
+    }
+    if let Some(comment) = super::part_comments::text(&o.sql) {
+        return Some(comment);
     }
     if o.kind == ROW_SECURITY {
         let NodeEnum::AlterTableStmt(a) = node_of(&o.sql)? else { return None };

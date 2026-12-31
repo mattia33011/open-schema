@@ -466,6 +466,10 @@ fn a_trigger_that_is_only_disabled_is_made_again_by_its_file() {
         assert_eq!(r.contains("DISABLE TRIGGER a;"), current == new, "{r}");
         assert!(r.contains("CREATE TRIGGER a ") && r.find("DISABLE").is_none_or(|at| r.find("CREATE TRIGGER b ").unwrap() < at), "{r}");
     }
+    // So it is for its comment.
+    let out = inc(&format!("{old}\nCOMMENT ON TRIGGER a ON s.t IS 'x';"), old, false).unwrap();
+    assert_eq!(names(&out), ["V202601020304__my_change.sql", "R__90_s.t.sql"]);
+    assert!(out[0].sql.contains("DROP TRIGGER IF EXISTS a ON s.t;") && !out[0].sql.contains("COMMENT ON") && out[1].sql.contains("COMMENT ON TRIGGER a ON s.t IS 'x';"), "{out:#?}");
     // A new one is only in its file.
     let out = inc(&new, "CREATE TABLE s.t (id int);", false).unwrap();
     assert_eq!(names(&out), ["R__90_s.t.sql"]);

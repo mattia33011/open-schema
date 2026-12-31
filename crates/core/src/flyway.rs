@@ -357,7 +357,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     // The functions replaced in place, as the plan writes them: `CREATE` alone would find them there.
     let mut replaced: Vec<String> = vec![];
-    // Triggers that are only enabled or disabled, and the ones that are dropped or created.
+    // Triggers of which only the state or the comment changes, and the ones that are dropped or created.
     let (mut switched, mut remade): (BTreeSet<String>, BTreeSet<String>) = Default::default();
     let (mut tx, mut outside) = (vec![], vec![]);
     for s in p.steps.iter().filter(|s| s.item.is_some() || lang.local_setting(&s.sql).is_none()) {
@@ -373,7 +373,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             sql = lang.if_view_exists(view, &sql);
         }
         if kind == "trigger" {
-            if sql.starts_with("ALTER ") { &mut switched } else { &mut remade }.insert(name.to_string());
+            if sql.starts_with("ALTER ") || sql.starts_with("COMMENT ") { &mut switched } else { &mut remade }.insert(name.to_string());
         }
         if REPEATABLE.contains(&kind) {
             if sql.starts_with("DROP ") {
@@ -419,7 +419,7 @@ pub fn incremental(current: &Schema, old: &Schema, ts: &str, desc: &str, from: &
             tx.extend(lang.drop_object("trigger", q, &stmts).into_iter().flatten().map(|(sql, _)| lang.if_exists(&terminate(&sql))));
         }
     }
-    // Their file creates them and then disables them: they are dropped for it.
+    // Their file creates them all: they are dropped for it.
     for q in current.opaque.iter().filter(|o| o.kind == "trigger").filter_map(|o| o.name.as_ref()).collect::<BTreeSet<_>>() {
         if switched.contains(&object_name(q)) && !remade.contains(&object_name(q)) {
             let stmts: Vec<&Opaque> = current.opaque.iter().filter(|o| o.kind == "trigger" && o.name.as_ref() == Some(q)).collect();

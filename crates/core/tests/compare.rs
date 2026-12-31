@@ -1430,6 +1430,9 @@ fn a_serial_of_the_project_is_the_sequence_of_the_database() {
     let (db, w) = follow(serial, None, SERIAL_DB);
     assert!(w.is_empty() && db.opaque.is_empty(), "{w:?} {:?}", db.opaque);
     assert!(compare(&sch(serial), &db, None, &o).changes.is_empty());
+    // Its comment has no place in the Project: that is said.
+    let (db, w) = follow(serial, None, &format!("{SERIAL_DB}\nCOMMENT ON SEQUENCE s.x_id_seq IS 'c';"));
+    assert!(db.opaque.is_empty() && w.len() == 1 && w[0].starts_with("s.x.id: the comment of the sequence s.x_id_seq"), "{w:?} {:?}", db.opaque);
     // The table or the column has a new name in the Project.
     for p in ["-- @prior x\nCREATE TABLE s.y (id serial, n integer);", "CREATE TABLE s.x (\n  -- @prior id\n  code serial,\n  n integer\n);"] {
         assert!(follow(p, None, SERIAL_DB).0.opaque.is_empty(), "{p}");

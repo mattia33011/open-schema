@@ -336,6 +336,8 @@ fn opaque_item(node: &NodeEnum) -> Item {
             _ => ("other", None),
         },
         NodeEnum::CreateStmt(c) => ("table", c.relation.as_ref().map(qname)),
+        // `assemble` finds their object.
+        NodeEnum::CommentStmt(c) if super::part_comments::of(c).is_some() => (OBJECT_COMMENT, None),
         // A part of its object: with none, it has no name.
         NodeEnum::CommentStmt(c) if super::comments::of(c).is_some() => match super::comments::of(c) {
             Some(c) => (OBJECT_COMMENT, Some(c.name)),

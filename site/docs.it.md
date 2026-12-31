@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @3f0baa9448 -->
+<!-- Databases (PostgreSQL) @bca206a05f -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -124,7 +124,8 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   Eliminarne una, o disattivare la sicurezza, si conferma come ogni passo distruttivo. Una policy o una regola che usa
   ciò che cambia, come una colonna con un nuovo tipo, viene eliminata prima e ricreata dopo, nella stessa transazione.
   Anche un trigger o una regola disattivati (`ALTER TABLE … DISABLE TRIGGER`) sono confrontati, e restano disattivati
-  quando vengono ricreati; disattivarne uno si conferma.
+  quando vengono ricreati; disattivarne uno si conferma. I commenti di tutti questi, e delle sequenze, sono confrontati
+  con loro.
 
 <!-- SQLite @1f99b463ba -->
 ## SQLite

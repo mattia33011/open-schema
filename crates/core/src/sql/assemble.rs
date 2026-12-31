@@ -168,6 +168,7 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
         }
     }
+    super::part_comments::resolve(&mut schema);
     let Schema { tables, opaque, .. } = &mut schema;
     opaque.retain(|o| o.name.is_some() || !o.sql.to_uppercase().contains("USING INDEX") || !key_from_index(tables, &o.sql));
     (schema, issues)
