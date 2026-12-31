@@ -385,6 +385,25 @@ test('diagrams: create, switch, add a table, rename, delete; "Tutte le tabelle" 
   await expect(page.locator('.tnode')).toHaveCount(3);
 });
 
+test('two relations with the same name leave no lines behind when the diagram changes', async ({ page }) => {
+  const table = (name: string, fks: [string, string, string][]): Table => ({
+    ...customer, name: { schema: 'public', name }, comment: null, columns: [col('id', 'bigint', true), ...fks.map(([, c]) => col(c, 'bigint'))],
+    foreign_keys: fks.map(([fk, c, to]) => ({ ...orders.foreign_keys[0], name: fk, columns: [c], ref_table: { schema: 'public', name: to } })),
+  });
+  const tables = [table('a', []), table('b', [['same', 'x', 'a'], ['same', 'y', 'a']]), table('c', [['c_fk', 'x', 'b']])];
+  const diagram = (name: string, at: Record<string, [number, number]>) => ({ diagram: name, show: 'columns' as const, entities: Object.entries(at).map(([t, [x, y]]) => ({ ref: `public.${t}`, x, y })), areas: [], notes: [] });
+  await boot(page, { view: { ...VIEW, tables, objects: [], issues: [], diagrams: {
+    'diagrams/one.yaml': diagram('One', { a: [0, 0], b: [400, 100], c: [0, 300] }), 'diagrams/two.yaml': diagram('Two', { b: [100, 400], c: [500, 100] }),
+  } } });
+  await page.getByRole('button', { name: /Apri Progetto/ }).click();
+  const nav = page.getByRole('navigation', { name: 'Diagrammi' });
+  for (const [name, relations] of [['One', 3], ['Two', 1], ['One', 3], ['Two', 1]] as const) {
+    await nav.getByRole('button', { name, exact: true }).click();
+    await expect(page.locator('.tnode')).toHaveCount(name === 'One' ? 3 : 2);
+    await expect(page.locator('.react-flow__edge')).toHaveCount(relations);
+  }
+});
+
 test('notes, areas and the show mode on a diagram', async ({ page }) => {
   await boot(page);
   await openProject(page);
