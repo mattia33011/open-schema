@@ -572,7 +572,21 @@ fn setting(option: &mut Value) {
     }
 }
 
-/// The key of a function or a domain; `None` for anything else.
+/// `public` is implied in the names of the relations.
+fn in_public(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            if m.contains_key("relname") && m.get("schemaname").is_some_and(|s| s == "") {
+                m.insert("schemaname".into(), "public".into());
+            }
+            m.values_mut().for_each(in_public);
+        }
+        Value::Array(a) => a.iter_mut().for_each(in_public),
+        _ => {}
+    }
+}
+
+/// The key of a function, a domain or a rule; `None` for anything else.
 pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
     let parsed = pg_query::parse(sql, 0).ok()?;
     let [stmt] = parsed.protobuf.stmts.as_slice() else { return None };
@@ -633,6 +647,10 @@ pub(crate) fn object(sql: &str, domains: &Domains) -> Option<String> {
             if let Some(params) = v["node"]["CreateRangeStmt"]["params"].as_array_mut() {
                 params.sort_by_key(|p| p["node"]["DefElem"]["defname"].as_str().unwrap_or_default().to_string());
             }
+        }
+        NodeEnum::RuleStmt(_) => {
+            v["node"]["RuleStmt"]["replace"] = false.into();
+            in_public(&mut v);
         }
         NodeEnum::CreateExtensionStmt(_) => v["node"]["CreateExtensionStmt"]["if_not_exists"] = false.into(),
         NodeEnum::CreateDomainStmt(_) => {

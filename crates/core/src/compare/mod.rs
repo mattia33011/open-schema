@@ -354,6 +354,11 @@ fn priors(anns: &[Annotation]) -> impl Iterator<Item = &str> {
     anns.iter().filter(|a| a.key() == Some("prior")).map(|a| a.value()).filter(|v| !v.is_empty())
 }
 
+/// The kinds kept as text that have parts of their own: a table, and a view, which has rules.
+pub(crate) fn has_parts(kind: &str) -> bool {
+    matches!(kind, "table" | "view")
+}
+
 /// A rename declared in the Project, as Postgres does it: the table's triggers move with it.
 pub(crate) fn rename_table_in(s: &mut Schema, from: &QName, to: &QName) {
     if let (true, Ok(lang)) = (s.tables.contains_key(from), s.dialect.compare_language()) {
@@ -590,9 +595,9 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     let okeys: BTreeSet<&ItemKey> = objs.iter().flat_map(|m| m.keys()).collect();
     let mut one_sided: Vec<(QName, usize, String)> = vec![];
     let in_use: BTreeSet<&str> = s.p.tables.keys().chain(s.p.opaque.iter().filter_map(|o| o.name.as_ref())).map(|q| q.schema.as_str()).collect();
-    let there = |s: &Schema, q: &QName| s.tables.contains_key(q) || s.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(q));
+    let there = |s: &Schema, q: &QName| s.tables.contains_key(q) || s.opaque.iter().any(|o| has_parts(&o.kind) && o.name.as_ref() == Some(q));
     // They come and go with a table that only one side has: they are shown there.
-    for (q, sides) in names.iter().map(|q| (q, [there(&s.p, q), there(&s.d, q)])).chain(okeys.iter().filter(|k| matches!(&k.part, Part::Object { object } if object == "table")).map(|k| (&k.name, [there(&s.p, &k.name), there(&s.d, &k.name)]))) {
+    for (q, sides) in names.iter().map(|q| (q, [there(&s.p, q), there(&s.d, q)])).chain(okeys.iter().filter(|k| matches!(&k.part, Part::Object { object } if has_parts(object))).map(|k| (&k.name, [there(&s.p, &k.name), there(&s.d, &k.name)]))) {
         if sides[0] == sides[1] {
             continue;
         }
@@ -626,7 +631,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     }
 
     for (q, side, show) in one_sided {
-        for part in [Part::Table, Part::Object { object: "table".into() }] {
+        for part in [Part::Table, Part::Object { object: "table".into() }, Part::Object { object: "view".into() }] {
             if let Some(t) = items.get_mut(&ItemKey::new(q.clone(), part)).and_then(|i| i[side].as_mut()) {
                 t.show = format!("{}\n\n{show}", t.show.trim_end());
             }

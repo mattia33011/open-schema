@@ -246,7 +246,7 @@ pub fn plan(project: &Schema, db: &Schema, cmp: &Comparison, selected: &[String]
         // partial table.
         // A trigger is one too, when its table is modelled.
         let table_part = !matches!(c.key.part, Part::Table | Part::Grants | Part::Object { .. }) || matches!(&c.key.part, Part::Object { object } if object == "trigger" && p.tables.contains_key(&c.key.name));
-        let as_text = matches!(c.key.part, Part::TablePart { .. }) && target.opaque.iter().any(|o| o.kind == "table" && o.name.as_ref() == Some(&c.key.name));
+        let as_text = matches!(c.key.part, Part::TablePart { .. }) && target.opaque.iter().any(|o| crate::compare::has_parts(&o.kind) && o.name.as_ref() == Some(&c.key.name));
         if table_part && !as_text && !target.tables.contains_key(&c.key.name) {
             excluded.push((c.id.clone(), crate::tr!("Scegli anche la creazione o il rename di {}", "Also choose the creation or the rename of {}", c.key.name)));
             continue;

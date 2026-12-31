@@ -119,6 +119,7 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
         files.entry(path.clone()).or_default().push(lang.write_table(t));
         table_files.insert(q.clone(), path);
     }
+    let views: BTreeSet<&QName> = schema.opaque.iter().filter(|o| o.kind == "view").filter_map(|o| o.name.as_ref()).collect();
     for o in &schema.opaque {
         let canonical = match (o.kind.as_str(), &o.name) {
             ("view", Some(q)) => Some((format!("{}/views/{}.sql", dir(&q.schema), encode(&q.name)), format!("view:{q}"))),
@@ -129,7 +130,8 @@ pub fn render_schema(schema: &Schema, blocked: &BTreeSet<String>) -> BTreeMap<St
             ("extension", _) => Some(("schema/_extensions.sql".to_string(), "extensions".to_string())),
             ("trigger" | "grant", Some(q)) => table_files.get(q).map(|p| (p.clone(), format!("table:{q}"))),
             // The parts of a table kept as text, that are compared one by one.
-            ("policy" | "row-security", Some(q)) => Some((table_files.get(q).cloned().unwrap_or_else(|| table_path(q)), format!("table:{q}"))),
+            ("rule", Some(q)) if !table_files.contains_key(q) && views.contains(q) => Some((format!("{}/views/{}.sql", dir(&q.schema), encode(&q.name)), format!("view:{q}"))),
+            ("policy" | "row-security" | "rule" | "statistics", Some(q)) => Some((table_files.get(q).cloned().unwrap_or_else(|| table_path(q)), format!("table:{q}"))),
             ("table" | "table-part", Some(q)) => Some((table_path(q), format!("table:{q}"))),
             _ => None,
         };

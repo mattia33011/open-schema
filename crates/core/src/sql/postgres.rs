@@ -139,7 +139,7 @@ impl CompareLanguage for Postgres {
     }
 
     fn rewrites(&self, kind: &str, sql: &str) -> bool {
-        kind == "view" || (kind == "function" && plan::reads_body(sql)) || (kind == table_parts::POLICY && table_parts::rewrites(sql))
+        kind == "view" || (kind == "function" && plan::reads_body(sql)) || table_parts::rewrites(kind, sql)
     }
 
     fn comparable_statement(&self, sql: &str) -> String {

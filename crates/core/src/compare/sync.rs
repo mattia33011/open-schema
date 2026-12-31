@@ -29,9 +29,9 @@ fn object_kind(k: &ItemKey) -> Option<&str> {
     }
 }
 
-/// Whether the item is a whole table: what belongs to it comes and goes with it.
+/// Whether the item is a whole table or a view: what belongs to it comes and goes with it.
 fn is_table(k: &ItemKey) -> bool {
-    matches!(&k.part, Part::Table) || matches!(&k.part, Part::Object { object } if object == "table")
+    matches!(&k.part, Part::Table) || matches!(&k.part, Part::Object { object } if super::has_parts(object))
 }
 
 /// The parts of the table that are kept as text and compared one by one.
@@ -369,8 +369,10 @@ pub fn follow_created_again(b: &mut Baseline, project: &Schema, db_after: &Schem
 }
 
 fn copy(into: &mut Schema, from: &Schema, k: &ItemKey) {
+    // The rules of a view that both have are compared, and copied, one by one.
+    let view = object_kind(k) == Some("view") && get_part(into, k).is_some() && get_part(from, k).is_some();
     set_part(into, k, get_part(from, k));
-    if is_table(k) {
+    if is_table(k) && !view {
         drop_table_parts(into, &k.name);
         into.opaque.extend(table_parts(from, &k.name).cloned());
     }

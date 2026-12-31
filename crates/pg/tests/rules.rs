@@ -1,0 +1,201 @@
+//! Rules and statistics, compared and applied on a real Postgres.
+//! Needs Docker; set OPEN_SCHEMA_SKIP_DOCKER=1 to skip where Docker is unavailable.
+
+mod common;
+
+use common::Pg;
+use open_schema_core::compare::sync::{base_after_sync, sync_ops, SyncChoice};
+use open_schema_core::compare::{compare, prepare_db, CompareOptions, Comparison};
+use open_schema_core::datasource::Datasource;
+use open_schema_core::model::Schema;
+use open_schema_core::ops::{apply_model_op, State};
+use open_schema_core::plan::{plan, Plan, PlanOptions};
+use open_schema_core::sql::{assemble, parse_file};
+use open_schema_db::driver::Driver;
+use open_schema_pg::driver::Postgres;
+use std::collections::BTreeSet;
+
+fn sch(sql: &str) -> Schema {
+    assemble(vec![("t.sql".into(), parse_file(sql).unwrap().0)]).0
+}
+
+struct Db<'a> {
+    pg: &'a Pg,
+    ds: Datasource,
+}
+
+impl<'a> Db<'a> {
+    fn new(pg: &'a Pg, name: &str, sql: &str) -> Self {
+        pg.psql("postgres", &format!("CREATE DATABASE {name}")).unwrap();
+        pg.psql(name, sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        Self { pg, ds: pg.datasource("d1", name) }
+    }
+
+    fn read(&self) -> Schema {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let r = rt.block_on(async { Postgres.read(&self.ds, None).await.unwrap().schema(&self.ds, &[], true).await.unwrap() });
+        assert_eq!(r.warnings, Vec::<String>::new());
+        r.schema
+    }
+
+    fn options(&self) -> CompareOptions<'_> {
+        CompareOptions { ds: &self.ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() }
+    }
+
+    fn compare(&self, project: &Schema) -> Comparison {
+        compare(project, &self.read(), None, &self.options()).unwrap()
+    }
+
+    fn plan(&self, project: &Schema, ids: &[String]) -> Plan {
+        let cmp = self.compare(project);
+        plan(project, &self.read(), &cmp, ids, &PlanOptions::default(), &self.options(), Some("18.1")).unwrap()
+    }
+
+    fn run(&self, plan: &Plan) {
+        let sql = plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
+        self.pg.psql(&self.ds.database, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{sql}: {e}"));
+    }
+
+    /// Applies every difference; what is left can only be the same in other words.
+    fn apply(&self, project: &Schema) -> Plan {
+        let made = self.plan(project, &ids(&self.compare(project)));
+        assert_eq!(made.excluded, []);
+        self.run(&made);
+        let left = self.compare(project).changes;
+        assert!(left.iter().all(|c| c.maybe_same), "{left:#?}\n{:#?}", made.steps);
+        made
+    }
+}
+
+fn ids(c: &Comparison) -> Vec<String> {
+    c.changes.iter().map(|c| c.id.clone()).collect()
+}
+
+const X: &str = "CREATE TABLE public.x (a int, b text, c int); CREATE TABLE public.log (a int, b text);";
+const RULES: &str = "CREATE RULE nothing AS ON DELETE TO public.x DO INSTEAD NOTHING;
+    CREATE RULE written AS ON INSERT TO public.x DO ALSO INSERT INTO public.log (a, b) VALUES (new.a, new.b);
+    CREATE RULE \"Only big\" AS ON UPDATE TO public.x WHERE old.a > 10 DO INSTEAD NOTHING;";
+const STATISTICS: &str = "CREATE STATISTICS public.all_kinds ON a, c FROM public.x; CREATE STATISTICS public.one (ndistinct) ON c, b FROM public.x;
+    CREATE SCHEMA s; CREATE STATISTICS s.apart (mcv, dependencies) ON a, b FROM public.x;";
+
+#[test]
+fn they_are_read_as_they_are_written() {
+    let view = "CREATE VIEW public.v AS SELECT a, b FROM public.x; CREATE RULE into_x AS ON INSERT TO public.v DO INSTEAD INSERT INTO public.x (a, b) VALUES (new.a, new.b);";
+    let all = format!("{X} {RULES} {STATISTICS} CREATE STATISTICS public.expr ON (a + 1), lower(b) FROM public.x; {view}");
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let project = sch(&all);
+        let db = Db::new(&pg, "one", &all);
+        let found = db.compare(&project);
+        assert!(found.changes.is_empty() && found.unnamed == 0, "{major}: {found:#?}");
+        for (from, to, id) in [
+            ("ON DELETE TO", "ON UPDATE TO", "rule:public.x:nothing"),
+            ("log (a, b) VALUES (new.a, new.b)", "log (a, b) VALUES (new.a, 'z')", "rule:public.x:written"),
+            ("old.a > 10", "old.a > 11", "rule:public.x:Only big"),
+            ("(ndistinct)", "(mcv)", "statistics:public.x:one"),
+            ("ON a, c FROM", "ON a, b, c FROM", "statistics:public.x:all_kinds"),
+            ("(a + 1)", "(a + 2)", "statistics:public.x:expr"),
+            ("s.apart (mcv, dependencies)", "s.apart (mcv)", "statistics:public.x:s.apart"),
+        ] {
+            assert_eq!(ids(&db.compare(&sch(&all.replace(from, to)))), [id], "{major} {from}");
+        }
+        // The order of the columns and of the kinds says nothing.
+        let other = all.replace("ON a, c FROM", "(mcv, ndistinct, dependencies) ON c, a FROM").replace("(mcv, dependencies) ON a, b", "(dependencies, mcv) ON b, a");
+        assert_eq!(ids(&db.compare(&sch(&other))), Vec::<String>::new());
+        // From nothing to all, and back.
+        let two = Db::new(&pg, "two", "");
+        two.apply(&project);
+        assert_eq!(pg.value("two", "SELECT (SELECT count(*) FROM pg_rewrite WHERE rulename <> '_RETURN' AND oid >= 16384) || ' ' || (SELECT count(*) FROM pg_statistic_ext)"), "4 4");
+        two.apply(&sch(""));
+        assert_eq!(pg.value("two", "SELECT (SELECT count(*) FROM pg_rewrite WHERE rulename <> '_RETURN' AND oid >= 16384) || ' ' || (SELECT count(*) FROM pg_statistic_ext)"), "0 0");
+    }
+}
+
+#[test]
+fn what_only_the_database_has_goes_with_a_confirmation() {
+    let Some(pg) = Pg::start(None) else { return };
+    let db = Db::new(&pg, "gone", &format!("{X} {RULES} {STATISTICS}"));
+    let made = db.apply(&sch(&format!("{X} CREATE SCHEMA s;")));
+    let dropped: Vec<(&str, bool)> = made.steps.iter().map(|s| (s.sql.as_str(), s.destructive)).collect();
+    assert_eq!(dropped, [
+        ("DROP RULE \"Only big\" ON public.x;", true),
+        ("DROP RULE nothing ON public.x;", true),
+        ("DROP RULE written ON public.x;", true),
+        ("DROP STATISTICS public.all_kinds;", true),
+        ("DROP STATISTICS public.one;", true),
+        ("DROP STATISTICS s.apart;", true),
+    ]);
+    // Changed: dropped and made again, without a confirmation.
+    let db = Db::new(&pg, "changed", &format!("{X} {RULES} {STATISTICS}"));
+    let made = db.apply(&sch(&format!("{X} {} {}", RULES.replace("> 10", "> 11"), STATISTICS.replace("(ndistinct)", "(mcv)"))));
+    assert!(made.steps.iter().all(|s| !s.destructive), "{:#?}", made.steps);
+    assert_eq!(pg.value("changed", "SELECT pg_get_statisticsobjdef(oid) FROM pg_statistic_ext WHERE stxname = 'one'"), "CREATE STATISTICS public.one (mcv) ON b, c FROM x");
+}
+
+#[test]
+fn what_they_use_changes_under_them() {
+    let Some(pg) = Pg::start(None) else { return };
+    let db = Db::new(&pg, "under", &format!("{X} {RULES} {STATISTICS} INSERT INTO public.x VALUES (1, 'q', 2);"));
+    let project = sch(&format!("{} {RULES} {STATISTICS}", X.replace("a int", "a bigint").replace("c int", "c bigint")));
+    let chosen: Vec<String> = ids(&db.compare(&project)).into_iter().filter(|i| i.starts_with("column:")).collect();
+    assert_eq!(chosen, ["column:public.log.a", "column:public.x.a", "column:public.x.c"]);
+    let made = db.plan(&project, &chosen);
+    assert_eq!(made.excluded, []);
+    assert!(made.steps.iter().all(|s| !s.sql.contains("STATISTICS")) && made.steps.iter().any(|s| s.sql.starts_with("DROP RULE written")), "{:#?}", made.steps);
+    db.run(&made);
+    assert_eq!(pg.value("under", "SELECT (SELECT count(*) FROM pg_rewrite WHERE rulename <> '_RETURN' AND oid >= 16384) || ' ' || (SELECT count(*) FROM pg_statistic_ext)"), "3 3");
+    let left = db.compare(&project);
+    assert!(left.changes.iter().all(|c| c.maybe_same), "{left:#?}");
+    // A column waits for the statistics and the rules that use it, and goes with them.
+    let less = sch(&format!("{} {} CREATE STATISTICS public.all_kinds ON a, c FROM public.x; CREATE SCHEMA s;", X.replace("a int, b text, c int", "a bigint, c bigint").replace("a int", "a bigint"), RULES.lines().filter(|l| !l.contains("written")).collect::<String>()));
+    let alone = db.plan(&less, &["column:public.x.b".into()]);
+    assert!(alone.steps.is_empty() && alone.excluded.len() == 1, "{alone:#?}");
+    let without_rule = db.plan(&less, &["column:public.x.b".into(), "rule:public.x:written".into()]);
+    assert!(without_rule.steps.iter().all(|s| !s.sql.contains("DROP COLUMN")) && without_rule.excluded[0].1.contains("statistics"), "{without_rule:#?}");
+    db.apply(&less);
+    assert_eq!(pg.value("under", "SELECT string_agg(stxname, ',') FROM pg_statistic_ext"), "all_kinds");
+}
+
+#[test]
+fn renames_keep_them() {
+    let Some(pg) = Pg::start(None) else { return };
+    let db = Db::new(&pg, "renamed", &format!("{X} {RULES} {STATISTICS}"));
+    let renamed = |s: &str| s.replace("public.x", "public.z").replace("new.a", "new.a2").replace("old.a", "old.a2").replace("ON a,", "ON a2,");
+    let project = sch(&format!("-- @prior x\nCREATE TABLE public.z (\n  -- @prior a\n  a2 int,\n  b text,\n  c int\n); CREATE TABLE public.log (a int, b text); {} {}", renamed(RULES), renamed(STATISTICS)));
+    let made = db.apply(&project);
+    assert!(!made.steps.iter().any(|s| s.sql.contains("RULE") || s.sql.contains("STATISTICS")), "{:#?}", made.steps);
+}
+
+#[test]
+fn a_view_made_again_keeps_its_rules() {
+    let Some(pg) = Pg::start(None) else { return };
+    let rule = "CREATE RULE into_x AS ON INSERT TO public.v DO INSTEAD INSERT INTO public.x (a) VALUES (new.a);";
+    let db = Db::new(&pg, "views", &format!("{X} CREATE VIEW public.v AS SELECT a, b FROM public.x; {rule}"));
+    // A column less: the view cannot be replaced.
+    let project = sch(&format!("{X} CREATE VIEW public.v AS SELECT a FROM public.x; {rule}"));
+    let made = db.plan(&project, &["view:public.v".into()]);
+    db.run(&made);
+    assert_eq!(pg.value("views", "SELECT count(*) FROM pg_rewrite WHERE rulename = 'into_x'"), "1", "{:#?}", made.steps);
+    // And when the type of a column that it reads changes.
+    let project = sch(&format!("{} CREATE VIEW public.v AS SELECT a FROM public.x; {rule}", X.replace("a int", "a bigint")));
+    db.apply(&project);
+    assert_eq!(pg.value("views", "SELECT count(*) FROM pg_rewrite WHERE rulename = 'into_x'"), "1");
+}
+
+#[test]
+fn a_sync_brings_them_into_the_project() {
+    let Some(pg) = Pg::start(None) else { return };
+    let db = Db::new(&pg, "sync", &format!("{X} {RULES} {STATISTICS}"));
+    let project = sch(&format!("{X} CREATE SCHEMA s;"));
+    let found = db.compare(&project);
+    let read = prepare_db(&db.read(), &db.options());
+    let choice = SyncChoice { import: ids(&found), ..Default::default() };
+    let mut state = State { tables: project.tables.clone(), opaque: project.opaque.clone(), ..Default::default() };
+    for op in sync_ops(&project, &read, &found, &choice).unwrap() {
+        apply_model_op(&mut state, op).unwrap();
+    }
+    let after = Schema { tables: state.tables, opaque: state.opaque, ..Schema::default() };
+    assert_eq!(ids(&db.compare(&after)), Vec::<String>::new());
+    let base = base_after_sync(None, &read, &found, &choice);
+    assert_eq!(ids(&compare(&after, &db.read(), Some(&base), &db.options()).unwrap()), Vec::<String>::new());
+}
