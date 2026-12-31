@@ -344,6 +344,8 @@ fn objects(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, owners: &O
                 return (k, Text { norm, show });
             }
             let mut norm: Vec<String> = v.iter().map(|o| lang.comparable_table_part(o, s, domains).unwrap_or_else(|| lang.comparable_object(&o.sql, domains))).collect();
+            // A statement that says what is there anyway.
+            norm.retain(|n| !n.is_empty());
             norm.sort();
             (k, Text { norm: norm.join(";\n"), show })
         })

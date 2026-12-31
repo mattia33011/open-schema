@@ -1,4 +1,4 @@
-//! Rules and statistics, compared and applied on a real Postgres.
+//! Rules, statistics and disabled triggers, compared and applied on a real Postgres.
 //! Needs Docker; set OPEN_SCHEMA_SKIP_DOCKER=1 to skip where Docker is unavailable.
 
 mod common;
@@ -185,8 +185,8 @@ fn a_view_made_again_keeps_its_rules() {
 #[test]
 fn a_sync_brings_them_into_the_project() {
     let Some(pg) = Pg::start(None) else { return };
-    let db = Db::new(&pg, "sync", &format!("{X} {RULES} {STATISTICS}"));
-    let project = sch(&format!("{X} CREATE SCHEMA s;"));
+    let db = Db::new(&pg, "sync", &format!("{F} {X} {RULES} {STATISTICS} {TRIGGERS} {STATES}"));
+    let project = sch(&format!("{F} {X} CREATE SCHEMA s;"));
     let found = db.compare(&project);
     let read = prepare_db(&db.read(), &db.options());
     let choice = SyncChoice { import: ids(&found), ..Default::default() };
@@ -198,4 +198,53 @@ fn a_sync_brings_them_into_the_project() {
     assert_eq!(ids(&db.compare(&after)), Vec::<String>::new());
     let base = base_after_sync(None, &read, &found, &choice);
     assert_eq!(ids(&compare(&after, &db.read(), Some(&base), &db.options()).unwrap()), Vec::<String>::new());
+}
+
+const F: &str = "CREATE FUNCTION public.f() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';";
+const TRIGGERS: &str = "CREATE TRIGGER off BEFORE UPDATE OF a ON public.x FOR EACH ROW EXECUTE FUNCTION public.f(); CREATE TRIGGER \"On all\" AFTER INSERT ON public.x FOR EACH ROW EXECUTE FUNCTION public.f();
+    CREATE TRIGGER plain AFTER DELETE ON public.x FOR EACH ROW EXECUTE FUNCTION public.f();";
+const STATES: &str = "ALTER TABLE public.x DISABLE TRIGGER off; ALTER TABLE public.x ENABLE ALWAYS TRIGGER \"On all\"; ALTER TABLE public.x ENABLE REPLICA RULE written; ALTER TABLE public.x DISABLE RULE \"Only big\";";
+const AS_THEY_ARE: &str = "SELECT (SELECT string_agg(tgname || tgenabled::text, ',' ORDER BY tgname COLLATE \"C\") FROM pg_trigger WHERE NOT tgisinternal) || ' ' || (SELECT string_agg(rulename || ev_enabled::text, ',' ORDER BY rulename COLLATE \"C\") FROM pg_rewrite WHERE rulename <> '_RETURN' AND oid >= 16384)";
+
+#[test]
+fn what_is_disabled_is_read_applied_and_kept() {
+    let all = format!("{F} {X} {RULES} {TRIGGERS} {STATES}");
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let project = sch(&all);
+        let db = Db::new(&pg, "states", &all);
+        assert_eq!(ids(&db.compare(&project)), Vec::<String>::new());
+        assert_eq!(ids(&db.compare(&sch(&all.replace("DISABLE TRIGGER off", "ENABLE TRIGGER off")))), ["trigger:public.x"]);
+        assert_eq!(ids(&db.compare(&sch(&all.replace("ENABLE REPLICA RULE", "DISABLE RULE")))), ["rule:public.x:written"]);
+        let states = "On allA,offD,plainO Only bigD,nothingO,writtenR";
+        assert_eq!(pg.value("states", AS_THEY_ARE), states);
+        // What a new type drops and creates again is as before.
+        db.apply(&sch(&all.replace("a int", "a bigint")));
+        assert_eq!(pg.value("states", AS_THEY_ARE), states);
+        // Only the states, there and back, and all of it on an empty database.
+        let plain = sch(&format!("{F} {} {RULES} {TRIGGERS}", X.replace("a int", "a bigint")));
+        let made = db.apply(&plain);
+        assert!(made.steps.len() == 4 && made.steps.iter().all(|s| s.sql.starts_with("ALTER TABLE public.x ENABLE ")), "{:#?}", made.steps);
+        let made = db.apply(&sch(&all.replace("a int", "a bigint")));
+        assert_eq!((made.steps.len(), made.steps.iter().filter(|s| s.destructive).count()), (4, 3), "{:#?}", made.steps);
+        assert_eq!(pg.value("states", AS_THEY_ARE), states);
+        Db::new(&pg, "empty", "").apply(&project);
+        assert_eq!(pg.value("empty", AS_THEY_ARE), states);
+    }
+}
+
+/// A partition has the triggers of its parent: only what it says of its own is not read, and that is said.
+#[test]
+fn the_triggers_of_a_partitioned_table_are_disabled_with_it() {
+    let Some(pg) = Pg::start(None) else { return };
+    let all = format!("{F} CREATE TABLE public.p (a int) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1); CREATE TRIGGER g AFTER INSERT ON public.p FOR EACH ROW EXECUTE FUNCTION public.f(); ALTER TABLE public.p DISABLE TRIGGER g;");
+    let db = Db::new(&pg, "parts", &all);
+    assert_eq!(ids(&db.compare(&sch(&all))), Vec::<String>::new());
+    let two = Db::new(&pg, "parts2", "");
+    two.apply(&sch(&all));
+    assert_eq!(pg.value("parts2", "SELECT string_agg(tgenabled::text, '') FROM pg_trigger"), "DD");
+    pg.psql("parts", "ALTER TABLE public.p1 ENABLE TRIGGER g").unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let r = rt.block_on(async { Postgres.read(&db.ds, None).await.unwrap().schema(&db.ds, &[], true).await.unwrap() });
+    assert_eq!(r.warnings, ["In the database, neither read nor compared: DISABLE TRIGGER (1)"]);
 }

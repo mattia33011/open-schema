@@ -21,6 +21,7 @@ pub(crate) mod same;
 mod script;
 mod serial;
 mod table_parts;
+mod trigger_states;
 mod text_table;
 pub mod write;
 

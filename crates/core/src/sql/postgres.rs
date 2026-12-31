@@ -2,7 +2,7 @@
 
 use super::language::{CompareLanguage, Domains, Language, MigrationLanguage, ScriptLanguage, Sequence, TextFacts, TypeIssue, UserTypes};
 use super::read::{Item, Stmt};
-use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, table_parts, text_table, write};
+use super::{comments, partitions, alike, facts, flyway, grant, pg, plan, rewrite, same, script, serial, table_parts, text_table, trigger_states, write};
 use crate::compare::{ItemKey, Part};
 use crate::model::*;
 use crate::plan::{Plan, PlanOptions, Renames, Step};
@@ -252,7 +252,9 @@ impl ScriptLanguage for Postgres {
     }
 
     fn migrate(&self, from: &Schema, to: &Schema, renames: &Renames, o: &PlanOptions, version: Option<&str>, roles: &dyn Fn(&str) -> String) -> Plan {
-        let (steps, excluded) = comments::after(from, to, o, |from, to| table_parts::around(from, to, renames, roles, |from, to| plan::migrate(from, to, renames, o, version, roles)));
+        let (steps, excluded) = comments::after(from, to, o, |from, to| trigger_states::after(from, to, renames, |from, to| {
+            table_parts::around(from, to, renames, roles, |from, to| plan::migrate(from, to, renames, o, version, roles))
+        }));
         // Not known: the statements are only those that every version has.
         let old = version.and_then(|v| v.split('.').next()?.parse::<u32>().ok()).is_none_or(|v| v < 16);
         let apart = |s: Step| match write::storage_apart(&s.sql).filter(|_| old) {
