@@ -127,7 +127,7 @@ fn fk(name: &str, col: &str, target: QName, ref_col: &str) -> ForeignKey {
         deferrable: false,
         initially_deferred: false,
         not_valid: false,
-        annotations: vec![],
+        comment: None, annotations: vec![],
     }
 }
 
@@ -277,7 +277,7 @@ fn diagram_paths_are_normalised_and_unique() {
 fn every_edit_must_survive_a_round_trip_through_sql() {
     let (_dir, mut s) = session();
     let mut evil = open_schema_core::model::Table::new(q("public", "evil"));
-    evil.indexes.push(Index { name: "i".into(), unique: false, columns: vec![], definition: "CREATE INDEX i ON public.evil (id); DROP SCHEMA public CASCADE".into(), annotations: vec![] });
+    evil.indexes.push(Index { name: "i".into(), unique: false, columns: vec![], definition: "CREATE INDEX i ON public.evil (id); DROP SCHEMA public CASCADE".into(), comment: None, annotations: vec![] });
     assert!(s.apply(vec![m(ModelOp::CreateTable { table: evil })], None).is_err());
     assert!(s.apply(vec![m(ModelOp::CreateTable { table: Table::new(q("", "x")) })], None).is_err(), "empty schema");
     let t = q("public", "customer");
@@ -335,7 +335,7 @@ fn an_edit_that_reads_back_differently_is_refused_even_without_leftovers() {
     let mut t = Table::new(q("public", "renamed_on_read"));
     t.columns.push(col("id", "integer"));
     // Valid SQL for this very table, but under another name: the index would come back as `j`.
-    t.indexes.push(Index { name: "i".into(), unique: false, columns: vec!["id".into()], definition: "CREATE INDEX j ON public.renamed_on_read USING btree (id)".into(), annotations: vec![] });
+    t.indexes.push(Index { name: "i".into(), unique: false, columns: vec!["id".into()], definition: "CREATE INDEX j ON public.renamed_on_read USING btree (id)".into(), comment: None, annotations: vec![] });
     assert!(s.apply(vec![m(ModelOp::CreateTable { table: t })], None).is_err());
 }
 

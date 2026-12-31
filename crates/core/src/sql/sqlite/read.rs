@@ -92,7 +92,7 @@ fn classify(tokens: &[Token], leading: &[Note], inner: &[Note]) -> (Item, Option
     match (kind.as_str(), name) {
         ("index", _) => match index_parts(tokens) {
             Ok(p) => {
-                let index = Index { name: p.name.clone(), unique, columns: p.columns(), definition: p.definition(&p.table, &write(&p.rest)), annotations: vec![] };
+                let index = Index { name: p.name.clone(), unique, columns: p.columns(), definition: p.definition(&p.table, &write(&p.rest)), comment: None, annotations: vec![] };
                 (Item::Index { table: QName::new(MAIN, p.table), index, implicit: false }, None)
             }
             Err(e) => (text("other", None), Some(e)),
@@ -435,7 +435,7 @@ fn foreign_key(b: &mut Cursor, columns: Vec<String>) -> Result<ForeignKey, Strin
     let ref_table = QName::new(MAIN, b.name()?);
     let ref_columns = if b.sees("(") { b.columns()?.0 } else { vec![] };
     let none = FkAction::NoAction;
-    let mut fk = ForeignKey { name: String::new(), columns, ref_table, ref_columns, on_delete: none, on_update: none, match_full: false, deferrable: false, initially_deferred: false, not_valid: false, annotations: vec![] };
+    let mut fk = ForeignKey { name: String::new(), columns, ref_table, ref_columns, on_delete: none, on_update: none, match_full: false, deferrable: false, initially_deferred: false, not_valid: false, comment: None, annotations: vec![] };
     loop {
         if b.eat("MATCH") {
             fk.match_full = b.eat("FULL");
@@ -490,7 +490,7 @@ fn name_parts(t: &mut Table, parts: Vec<Part>) -> Result<(), String> {
                 if let ConstraintKind::PrimaryKey { columns } | ConstraintKind::Unique { columns, .. } = &mut kind {
                     spelled(columns);
                 }
-                t.constraints.push(Constraint { name, kind, native_options: p.options, annotations: p.annotations });
+                t.constraints.push(Constraint { name, kind, native_options: p.options, comment: None, annotations: p.annotations });
             }
             PartKind::ForeignKey(mut fk) => {
                 spelled(&mut fk.columns);

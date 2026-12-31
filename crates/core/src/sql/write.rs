@@ -185,7 +185,7 @@ pub fn create_statement(t: &Table) -> String {
     create
 }
 
-/// `COMMENT ON TABLE/COLUMN …;` statements, in column order. Empty comments are absent.
+/// `COMMENT ON TABLE/COLUMN …;` statements, in column order, then those of the constraints and the indexes. Empty comments are absent.
 pub fn comment_statements(t: &Table) -> Vec<String> {
     let q = quote_qname(&t.name);
     let mut out = vec![];
@@ -197,7 +197,24 @@ pub fn comment_statements(t: &Table) -> Vec<String> {
             out.push(format!("COMMENT ON COLUMN {q}.{} IS {};", quote_ident(&c.name), literal(cm)));
         }
     }
+    out.extend(part_comments(t));
     out
+}
+
+/// The comments of the constraints and of the indexes.
+pub(super) fn part_comments(t: &Table) -> Vec<String> {
+    let mut out = vec![];
+    let of_keys = t.constraints.iter().map(|c| (&c.name, &c.comment)).chain(t.foreign_keys.iter().map(|f| (&f.name, &f.comment))).map(|(n, c)| (false, n, c));
+    for (index, name, comment) in of_keys.chain(t.indexes.iter().map(|i| (true, &i.name, &i.comment))) {
+        out.extend(comment.as_ref().map(|c| part_comment(&t.name, index, name, c)));
+    }
+    out
+}
+
+/// `COMMENT ON` an index or a constraint of the table.
+pub(super) fn part_comment(table: &QName, index: bool, name: &str, comment: &str) -> String {
+    let on = if index { format!("INDEX {}", quote_qname(&QName::new(&table.schema, name))) } else { format!("CONSTRAINT {} ON {}", quote_ident(name), quote_qname(table)) };
+    format!("COMMENT ON {on} IS {};", literal(comment))
 }
 
 pub fn owner_statement(t: &Table) -> Option<String> {

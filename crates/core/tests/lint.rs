@@ -82,7 +82,7 @@ fn extension_types_need_their_extension_and_long_names_are_reported() {
     let mut s = schema(OK);
     let t = s.tables.get_mut(&QName::new("public", "a")).unwrap();
     t.columns[0].name = "x".repeat(64);
-    t.indexes.push(Index { name: "i".repeat(64), unique: false, columns: vec![], definition: String::new(), annotations: vec![] });
+    t.indexes.push(Index { name: "i".repeat(64), unique: false, columns: vec![], definition: String::new(), comment: None, annotations: vec![] });
     let issues = lint(&s, &cfg);
     assert_eq!(issues.iter().filter(|i| i.code == "name-too-long").count(), 2, "{issues:#?}");
 }
@@ -284,7 +284,7 @@ fn exactly_63_bytes_is_fine_and_known_suggestions_stay_errors() {
     let mut s = schema(OK);
     let t = s.tables.get_mut(&QName::new("public", "a")).unwrap();
     t.columns[0].name = "x".repeat(63);
-    t.indexes.push(Index { name: "i".repeat(63), unique: false, columns: vec![], definition: String::new(), annotations: vec![] });
+    t.indexes.push(Index { name: "i".repeat(63), unique: false, columns: vec![], definition: String::new(), comment: None, annotations: vec![] });
     assert!(!lint(&s, &Config::new("t")).iter().any(|i| i.code == "name-too-long"));
     // An unknown extension makes guesses warnings, but a type from another database stays an error.
     let sql = "CREATE EXTENSION myext;\nCREATE TABLE public.e (id int PRIMARY KEY, d datetime);\nCOMMENT ON TABLE public.e IS 'x';";

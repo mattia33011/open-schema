@@ -129,7 +129,8 @@ does the same on request. Only packages signed with the project's key are instal
   security off, is confirmed like any destructive step. A policy or a rule that uses what changes, as a column with a
   new type, is dropped before and created again after, in the same transaction. A trigger or a rule that is disabled
   (`ALTER TABLE … DISABLE TRIGGER`) is compared too, and stays disabled when it is created again; disabling one is
-  confirmed. The comments of all of these, and of the sequences, are compared with them.
+  confirmed. The comments of all of these, and of the sequences, the indexes and the
+  constraints, are compared with them.
 
 ## SQLite
 

@@ -186,6 +186,10 @@ pub trait CompareLanguage: Language {
     fn table_part(&self, _o: &Opaque) -> Option<Part> {
         None
     }
+    /// The comment of an index, or of a constraint, of the table.
+    fn write_part_comment(&self, _table: &QName, _index: bool, _name: &str, _comment: &str) -> String {
+        String::new()
+    }
     /// Whether the statement is the comment of an object kept as text.
     fn is_comment(&self, _o: &Opaque) -> bool {
         false

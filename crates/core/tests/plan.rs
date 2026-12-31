@@ -1607,7 +1607,7 @@ fn the_statements_without_a_name_come_with_their_table() {
         let changed = sch(&project.replace("b int,", "b int, c int,"));
         // What is compared one by one comes also where the table is.
         let whole = Dialect::Postgres.script_language().unwrap().migrate(&sch(create), &sch(&project), &Renames::default(), &PlanOptions::default(), Some("18.1"), &plain);
-        assert_eq!(steps_sql(&whole.steps), ["ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;", "CREATE POLICY p ON s.t USING (a > 0);", "CREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING;", "CREATE STATISTICS s.st ON a, b FROM s.t;"]);
+        assert_eq!(steps_sql(&whole.steps), ["ALTER TABLE s.t ENABLE ROW LEVEL SECURITY;", "CREATE POLICY p ON s.t USING (a > 0);", "CREATE RULE r AS ON INSERT TO s.t DO INSTEAD NOTHING;", "CREATE STATISTICS s.st ON a, b FROM s.t;", "COMMENT ON CONSTRAINT k ON s.t IS 'x';"]);
         assert!(!migrate(&sch(create), &changed, &Renames::default(), &PlanOptions::default(), &plain).0.iter().any(|s| s.sql.contains("EXCLUDE")));
     }
 }
@@ -1959,4 +1959,55 @@ fn a_comment_is_a_part_of_its_trigger_rule_policy_statistics_or_sequence() {
     assert_eq!((files["schema/s/t.sql"].matches("COMMENT ON").count(), files["schema/s/_schema.sql"].matches("COMMENT ON").count()), (4, 1), "{files:#?}");
     let script = Dialect::Postgres.script_language().unwrap().full_script(&sch(&format!("{all}{t}")));
     assert!(script[script.len() - 5..].iter().all(|s| s.starts_with("COMMENT ON")), "{script:#?}");
+}
+
+#[test]
+fn a_comment_is_a_part_of_its_index_or_constraint() {
+    let u = "CREATE TABLE s.u (id int CONSTRAINT u_pk PRIMARY KEY);\n";
+    let t = format!("{u}CREATE TABLE s.t (a int, b int, CONSTRAINT k CHECK (a > 0));\nALTER TABLE s.t ADD CONSTRAINT fk FOREIGN KEY (b) REFERENCES s.u (id);\nCREATE INDEX \"I i\" ON s.t (a);\n");
+    let on = ["CONSTRAINT k ON s.t", "CONSTRAINT fk ON s.t", "INDEX s.\"I i\""];
+    let ids = ["constraint:s.t:k", "fk:s.t:fk", "index:s.t:I i"];
+    let steps = |db: &str, project: &str| whole(&format!("{t}{db}"), &format!("{t}{project}"), &ds("")).steps.into_iter().map(|s| (s.sql, s.destructive, s.item.unwrap())).collect::<Vec<_>>();
+    for (on, id) in on.iter().zip(ids) {
+        let one = |text: &str| format!("COMMENT ON {on} IS {text};");
+        let read = sch(&format!("{t}{}", one("'x'")));
+        assert!(read.opaque.is_empty(), "{:?}", read.opaque);
+        assert_eq!(steps("", &one("'it''s'")), [(one("'it''s'"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), &one("'y'")), [(one("'y'"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), ""), [(one("NULL"), false, id.to_string())]);
+        assert_eq!(steps(&one("'x'"), &one("'x'")), []);
+        assert_eq!(whole_sql("", &format!("{t}{}", one("'x'"))).last(), Some(&one("'x'")));
+    }
+    let all: String = on.iter().map(|on| format!("COMMENT ON {on} IS 'x';\n")).collect();
+    // One that changes is made again, and says it again; the others stay.
+    let made = whole_sql(&format!("{t}{all}"), &format!("{}{all}", t.replace("a > 0", "a > 1").replace("ON s.t (a)", "ON s.t (a, b)")));
+    let said: Vec<&String> = made.iter().filter(|s| s.starts_with("COMMENT")).collect();
+    assert_eq!(said, ["COMMENT ON CONSTRAINT k ON s.t IS 'x';", "COMMENT ON INDEX s.\"I i\" IS 'x';"], "{made:#?}");
+    let renamed = format!("{t}{all}").replace("CREATE TABLE s.t ", "-- @prior t\nCREATE TABLE s.t2 ").replace(" ON s.t", " ON s.t2").replace("TABLE s.t ADD", "TABLE s.t2 ADD");
+    assert_eq!(whole_sql(&format!("{t}{all}"), &renamed), ["ALTER TABLE s.t RENAME TO t2;"]);
+    // An index made out of the transaction gets it after, there.
+    let d = ds("");
+    let o = CompareOptions { ds: &d, manage_grants: false, ignore: vec![], lint_errors: BTreeSet::new() };
+    let (p, b) = (sch(&format!("{t}{all}")), sch(&t.replace("CREATE INDEX \"I i\" ON s.t (a);\n", "")));
+    let cmp = compare(&p, &b, None, &o);
+    let made = plan(&p, &b, &cmp, &all_ids(&cmp), &PlanOptions { concurrently: true, ..PlanOptions::default() }, &o, None).unwrap().steps;
+    let at = made.iter().position(|s| s.sql.starts_with("CREATE INDEX CONCURRENTLY")).unwrap();
+    assert!(made[at + 1].sql.starts_with("COMMENT ON INDEX") && made[at + 1].phase == made[at].phase, "{made:#?}");
+    // What is written is read back; the index of a key, or one that is not there, has no place for it.
+    let files = open_schema_core::project::layout::render_schema(&sch(&format!("{t}{all}")), &BTreeSet::new());
+    assert_eq!(sch(&files["schema/s/t.sql"]).tables.values().next(), sch(&format!("{t}{all}")).tables.get(&QName::new("s", "t")));
+    assert_eq!(sch(&format!("{t}COMMENT ON INDEX s.u_pk IS 'x';\nCOMMENT ON CONSTRAINT z ON s.t IS 'x';")).opaque.iter().filter(|o| o.name.is_none()).count(), 2);
+}
+
+#[test]
+fn a_table_kept_as_text_has_the_comments_of_its_parts() {
+    let t = "CREATE TABLE public.p (a int, CONSTRAINT k CHECK (a > 0)) PARTITION BY LIST (a);\nALTER TABLE public.p ADD CONSTRAINT k2 CHECK (a < 9);\nCREATE INDEX i ON public.p (a);\n";
+    let on = ["CONSTRAINT k ON public.p", "CONSTRAINT k2 ON public.p", "INDEX public.i"];
+    let all: String = on.iter().map(|on| format!("COMMENT ON {on} IS 'x';\n")).collect();
+    let (db, project) = (t.to_string(), format!("{t}{all}"));
+    let made = whole(&db, &project, &ds("")).steps;
+    assert!(made.len() == 3 && made.iter().all(|s| s.sql.starts_with("COMMENT ON") && s.item.as_deref() == Some("table-text:public.p")), "{made:#?}");
+    assert!(whole_sql(&project, &db).iter().all(|s| s.ends_with(" IS NULL;")));
+    assert_eq!(whole_sql(&project, &project.replace("INDEX public.i IS", "INDEX i IS")), Vec::<String>::new());
+    assert_eq!(whole_sql("", &project).iter().filter(|s| s.starts_with("COMMENT ON")).count(), 3);
 }

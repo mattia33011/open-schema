@@ -550,18 +550,18 @@ fn table_constraint(c: &protobuf::Constraint, tname: &str, column: &[String], ta
     match ConstrType::try_from(c.contype) {
         Ok(ConstrType::ConstrPrimary) if plain => {
             let name = names.pick(&c.conname, (tname, "", "pkey"));
-            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::PrimaryKey { columns: keys }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::PrimaryKey { columns: keys }, comment: None, annotations });
         }
         Ok(ConstrType::ConstrUnique) if plain => {
             let name = names.pick(&c.conname, (tname, &keys.join("_"), "key"));
-            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Unique { columns: keys, nulls_not_distinct: c.nulls_not_distinct }, comment: None, annotations });
         }
         // In `CREATE TABLE` a `NOT VALID` check is valid.
         Ok(ConstrType::ConstrCheck) if !c.is_no_inherit && c.is_enforced => {
             let col = c.raw_expr.as_deref().and_then(only_column);
             let name = names.pick(&c.conname, (tname, col.as_deref().unwrap_or(""), "check"));
             let expr = deparse_expr(c.raw_expr.as_deref().ok_or(crate::lang::pick("CHECK vuoto", "empty CHECK"))?)?;
-            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Check { expr }, annotations });
+            table.constraints.push(Constraint { native_options: vec![], name, kind: ConstraintKind::Check { expr }, comment: None, annotations });
         }
         Ok(ConstrType::ConstrForeign) => {
             let mut fk = fk_from(c, tname, column, names)?;
@@ -596,7 +596,7 @@ fn fk_from(c: &protobuf::Constraint, tname: &str, column: &[String], names: &mut
         deferrable: c.deferrable,
         initially_deferred: c.initdeferred,
         not_valid: c.skip_validation,
-        annotations: vec![],
+        comment: None, annotations: vec![],
     })
 }
 
@@ -693,7 +693,7 @@ fn index_item(ix: &protobuf::IndexStmt) -> Result<Item, String> {
         canon.access_method.clear();
     }
     let definition = NodeEnum::IndexStmt(Box::new(canon.clone())).deparse(DeparseOptions::default()).map_err(|e| e.to_string())?;
-    Ok(Item::Index { implicit: ix.idxname.is_empty(), table, index: Index { name: canon.idxname, unique: ix.unique, columns, definition, annotations: vec![] } })
+    Ok(Item::Index { implicit: ix.idxname.is_empty(), table, index: Index { name: canon.idxname, unique: ix.unique, columns, definition, comment: None, annotations: vec![] } })
 }
 
 fn comment_item(c: &protobuf::CommentStmt) -> Result<Item, String> {

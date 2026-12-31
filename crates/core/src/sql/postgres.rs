@@ -126,6 +126,10 @@ impl CompareLanguage for Postgres {
         table_parts::part_of(o)
     }
 
+    fn write_part_comment(&self, table: &QName, index: bool, name: &str, comment: &str) -> String {
+        write::part_comment(table, index, name, comment)
+    }
+
     fn is_comment(&self, o: &Opaque) -> bool {
         part_comments::is_one(o)
     }

@@ -497,7 +497,7 @@ fn any_table() -> impl Strategy<Value = Table> {
         // A generated column cannot be in a primary key, and one is enough for SQLite.
         let plain: Vec<String> = t.columns.iter().filter(|c| c.generated.is_none()).map(|c| c.name.clone()).collect();
         let options = |o: bool| if o { vec![conflict.to_string()] } else { vec![] };
-        let mut add = |name: &str, kind, native_options| t.constraints.push(Constraint { name: name.into(), kind, native_options, annotations: annotations.clone() });
+        let mut add = |name: &str, kind, native_options| t.constraints.push(Constraint { name: name.into(), kind, native_options, comment: None, annotations: annotations.clone() });
         if on[0] && !plain.is_empty() {
             add("pk", ConstraintKind::PrimaryKey { columns: plain.clone() }, options(on[1]));
         }
@@ -509,7 +509,7 @@ fn any_table() -> impl Strategy<Value = Table> {
         }
         if on[4] {
             let action = if on[1] { FkAction::Cascade } else { FkAction::SetNull };
-            t.foreign_keys.push(ForeignKey { name: "fk".into(), columns: vec![t.columns[0].name.clone()], ref_table: q("Other one"), ref_columns: if on[5] { vec!["a b".into()] } else { vec![] }, on_delete: action, on_update: FkAction::NoAction, match_full: on[5], deferrable: on[6], initially_deferred: on[6] && on[1], not_valid: false, annotations: annotations.clone() });
+            t.foreign_keys.push(ForeignKey { name: "fk".into(), columns: vec![t.columns[0].name.clone()], ref_table: q("Other one"), ref_columns: if on[5] { vec!["a b".into()] } else { vec![] }, on_delete: action, on_update: FkAction::NoAction, match_full: on[5], deferrable: on[6], initially_deferred: on[6] && on[1], not_valid: false, comment: None, annotations: annotations.clone() });
             t.indexes.push(Index { annotations, ..lang().new_index(&t.name, "ix 1", &[t.columns[0].name.clone()], on[2]).unwrap() });
         }
         if on[7] {

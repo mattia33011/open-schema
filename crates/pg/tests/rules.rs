@@ -185,7 +185,7 @@ fn a_view_made_again_keeps_its_rules() {
 #[test]
 fn a_sync_brings_them_into_the_project() {
     let Some(pg) = Pg::start(None) else { return };
-    let db = Db::new(&pg, "sync", &format!("{F} {X} {RULES} {STATISTICS} {TRIGGERS} {STATES} COMMENT ON TRIGGER off ON public.x IS 't'; COMMENT ON STATISTICS s.apart IS 's';"));
+    let db = Db::new(&pg, "sync", &format!("{F} {X} {RULES} {STATISTICS} {TRIGGERS} {STATES} COMMENT ON TRIGGER off ON public.x IS 't'; COMMENT ON STATISTICS s.apart IS 's'; CREATE INDEX xi ON public.x (a); COMMENT ON INDEX public.xi IS 'i';"));
     let project = sch(&format!("{F} {X} CREATE SCHEMA s;"));
     let found = db.compare(&project);
     let read = prepare_db(&db.read(), &db.options());
@@ -277,5 +277,30 @@ fn comments_are_read_applied_and_kept() {
         assert_eq!(pg.value("said", count), "5");
         Db::new(&pg, "empty", "").apply(&project);
         assert_eq!(pg.value("empty", count), "5");
+    }
+}
+
+#[test]
+fn comments_of_indexes_and_constraints_are_read_applied_and_kept() {
+    let base = "CREATE TABLE public.u (id int CONSTRAINT u_pk PRIMARY KEY); CREATE TABLE public.t (a int, b int CONSTRAINT nn NOT NULL, CONSTRAINT k CHECK (a > 0), CONSTRAINT uq UNIQUE (a), CONSTRAINT fk FOREIGN KEY (b) REFERENCES public.u (id));
+        CREATE INDEX \"I i\" ON public.t (a); CREATE TABLE public.p (a int, CONSTRAINT pk2 CHECK (a > 0)) PARTITION BY LIST (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES IN (1); CREATE INDEX pi ON public.p (a);";
+    let on = ["CONSTRAINT u_pk ON public.u", "CONSTRAINT k ON public.t", "CONSTRAINT uq ON public.t", "CONSTRAINT fk ON public.t", "INDEX public.\"I i\"", "CONSTRAINT pk2 ON public.p", "INDEX public.pi"];
+    let all = format!("{base} {}", on.map(|on| format!("COMMENT ON {on} IS 'x';")).join(" "));
+    let count = "SELECT count(*) FROM pg_description WHERE objoid >= 16384 AND classoid IN ('pg_constraint'::regclass, 'pg_class'::regclass)";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let project = sch(&all);
+        let db = Db::new(&pg, "keys", &all);
+        let found = db.compare(&project);
+        assert!(found.changes.is_empty() && found.unnamed == 0, "{found:#?}");
+        let wide = |s: &str| sch(&s.replace("a int, b int", "a bigint, b int").replace("a > 0), CONSTRAINT uq", "a > 1), CONSTRAINT uq").replace("ON public.t (a)", "ON public.t (a, b)"));
+        db.apply(&wide(&all));
+        assert_eq!(pg.value("keys", count), "7");
+        let made = db.apply(&wide(base));
+        assert!(made.steps.len() == 7 && made.steps.iter().all(|s| s.sql.ends_with(" IS NULL;")), "{:#?}", made.steps);
+        db.apply(&wide(&all));
+        assert_eq!(pg.value("keys", count), "7");
+        Db::new(&pg, "empty", "").apply(&project);
+        assert_eq!(pg.value("empty", count), "7");
     }
 }

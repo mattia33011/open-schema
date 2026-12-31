@@ -496,6 +496,10 @@ fn qn(r: &Row, i: usize) -> QName {
     QName::new(r.get::<_, String>(i), r.get::<_, String>(i + 1))
 }
 
+/// The indexes that have a place of their own in the model: not those of a constraint, of a partition that has them
+/// from its parent, or of a materialized view.
+const OWN_INDEX: &str = "NOT ic.relispartition AND t.relkind <> 'm' AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))";
+
 /// What says that a trigger, or a rule, does not run as the others do.
 fn state_of(table: &QName, enabled: &str, kind: &str, name: &str) -> Option<String> {
     let words = match enabled {
@@ -523,9 +527,9 @@ async fn not_read(tx: &Transaction<'_>, ds: &Datasource, grants: bool) -> Result
         of_schema("OPERATOR", "pg_operator", "oprnamespace", "true"),
         of_schema("TEXT SEARCH CONFIGURATION", "pg_ts_config", "cfgnamespace", "true"),
         of_schema("TEXT SEARCH DICTIONARY", "pg_ts_dict", "dictnamespace", "true"),
-        of_relation("COMMENT ON INDEX", "(SELECT 1) x", "c.oid", &format!("c.relkind IN ('i', 'I') AND {}", commented("c", "pg_class"))),
+        of_relation("COMMENT ON INDEX", "(SELECT 1) x", "c.oid", &format!("c.relkind IN ('i', 'I') AND NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid WHERE i.indexrelid = c.oid AND {}) AND {}", OWN_INDEX, commented("c", "pg_class"))),
         of_relation("COMMENT ON SEQUENCE", "(SELECT 1) x", "c.oid", &format!("c.relkind = 'S' AND EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'i') AND {}", commented("c", "pg_class"))),
-        of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &commented("x", "pg_constraint")),
+        of_relation("COMMENT ON CONSTRAINT", "pg_constraint x", "x.conrelid", &format!("NOT (x.contype IN ('p', 'u', 'c', 'x', 'f') AND x.conparentid = 0 AND x.conislocal) AND {}", commented("x", "pg_constraint"))),
         of_relation("COMMENT ON TRIGGER", "pg_trigger x", "x.tgrelid", &format!("x.tgparentid <> 0 AND {}", commented("x", "pg_trigger"))),
     ];
     if grants {
@@ -785,7 +789,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             cat.relations[i].policies.extend(state);
         }
     }
-    // The comments of the triggers, the rules, the policies and the statistics, with their table.
+    // The comments of what belongs to a table, with it.
     let on = |class: &str, table: &str, word: &str, name: &str| {
         format!("SELECT x.{table} AS relation, format('COMMENT ON {word} %I ON %I.%I IS %L', x.{name}, n.nspname, c.relname, d.description) AS sql \
             FROM {class} x JOIN pg_class c ON c.oid = x.{table} JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_description d ON d.classoid = '{class}'::regclass AND d.objoid = x.oid AND d.objsubid = 0")
@@ -796,6 +800,9 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         on("pg_policy", "polrelid", "POLICY", "polname"),
         "SELECT x.stxrelid, format('COMMENT ON STATISTICS %I.%I IS %L', x.stxnamespace::regnamespace::name, x.stxname, d.description) FROM pg_statistic_ext x \
             JOIN pg_description d ON d.classoid = 'pg_statistic_ext'::regclass AND d.objoid = x.oid".to_string(),
+        format!("{} WHERE x.contype IN ('p', 'u', 'c', 'x', 'f') AND x.conparentid = 0 AND x.conislocal", on("pg_constraint", "conrelid", "CONSTRAINT", "conname")),
+        format!("SELECT i.indrelid, format('COMMENT ON INDEX %I.%I IS %L', n.nspname, ic.relname, d.description) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_namespace n ON n.oid = ic.relnamespace \
+            JOIN pg_class t ON t.oid = i.indrelid JOIN pg_description d ON d.classoid = 'pg_class'::regclass AND d.objoid = ic.oid AND d.objsubid = 0 WHERE {OWN_INDEX}"),
     ];
     for r in rows(tx, &format!("{} ORDER BY 1, 2", of_parts.join(" UNION ALL "))).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
