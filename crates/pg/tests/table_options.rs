@@ -827,9 +827,7 @@ fn an_index_attached_piece_by_piece_is_whole() {
     let db = read(&pg, "one", &open_schema_core::ddl::full_script(&pieces).unwrap().join("\n")).schema;
     assert_eq!(changes(&pg, &pieces, &db), []);
     assert_eq!(pg.value("one", "SELECT string_agg(i.indisvalid::text, ' ') FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid WHERE c.relnamespace = 'public'::regnamespace"), "true true true");
-    // The names of the pieces count only where the Project says them.
-    let whole = sch(&format!("{tables} CREATE INDEX i ON public.p (b);"));
-    assert_eq!(changes(&pg, &whole, &read_again(&pg, "one").following(&whole, None).0), []);
+    assert_eq!(changes(&pg, &sch(&format!("{tables} CREATE INDEX i ON public.p (b);")), &db), []);
 }
 
 /// The index of a partition that has a name of its own, and is a piece of the one of the partitioned table (#257).

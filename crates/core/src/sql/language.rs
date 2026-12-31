@@ -216,6 +216,8 @@ pub trait CompareLanguage: Language {
     fn domains(&self, _s: &Schema) -> Domains {
         Domains::new()
     }
+    /// Leaves out what is a difference only when both sides, prepared, say it.
+    fn settle_both(&self, _project: &mut Schema, _db: &mut Schema, _base: [&mut Schema; 2]) {}
     /// Writes as one what a schema says in more statements than it needs, before it is compared.
     fn settle(&self, _s: &mut Schema) {}
     /// A type, a function or another object as compared.
@@ -259,9 +261,6 @@ pub trait CompareLanguage: Language {
     /// The whole schema as an ordered list of statements, each ending with `;`.
     fn full_script(&self, schema: &Schema) -> Vec<String>;
     /// An index with the place of its data, as the definition without it and that place.
-    fn index_name(&self, _sql: &str) -> Option<String> {
-        None
-    }
     fn index_place(&self, _definition: &str) -> Option<(String, String)> {
         None
     }

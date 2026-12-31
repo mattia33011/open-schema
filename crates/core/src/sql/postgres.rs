@@ -156,7 +156,10 @@ impl CompareLanguage for Postgres {
 
     fn settle(&self, s: &mut Schema) {
         partitions::whole_indexes(s);
-        partitions::without_usual_pieces(s);
+    }
+
+    fn settle_both(&self, project: &mut Schema, db: &mut Schema, base: [&mut Schema; 2]) {
+        partitions::names_on_both(project, db, base);
     }
 
     fn domains(&self, s: &Schema) -> Domains {
@@ -233,10 +236,6 @@ impl CompareLanguage for Postgres {
         let mut script = partitions::script(&schema, script::full_script(&schema));
         script.extend(comments.into_iter().chain(of_parts));
         script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
-    }
-
-    fn index_name(&self, sql: &str) -> Option<String> {
-        partitions::index_name(sql)
     }
 
     fn index_place(&self, definition: &str) -> Option<(String, String)> {

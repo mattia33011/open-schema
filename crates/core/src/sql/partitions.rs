@@ -113,11 +113,6 @@ fn index_of(sql: &str) -> Option<(QName, Box<IndexStmt>)> {
     Some((QName::new(&qname(i.relation.as_ref()?).schema, &i.idxname), i))
 }
 
-/// The name of the index that a statement makes.
-pub(super) fn index_name(sql: &str) -> Option<String> {
-    index_of(sql).map(|(q, _)| q.name)
-}
-
 /// What an index is, without its name and its table.
 fn shape(i: &IndexStmt) -> Option<String> {
     let mut i = Box::new(i.clone());
@@ -131,8 +126,10 @@ fn shape(i: &IndexStmt) -> Option<String> {
     NodeEnum::IndexStmt(i).deparse(DeparseOptions::default()).ok()
 }
 
-/// The indexes of the partitions that are pieces of one of the partitioned table, each with that.
-fn pieces(s: &Schema) -> BTreeMap<QName, (QName, Box<IndexStmt>)> {
+/// By name, with the index of the partitioned table that each is a piece of.
+type Pieces = BTreeMap<QName, (QName, Box<IndexStmt>)>;
+
+fn pieces(s: &Schema) -> Pieces {
     let of_table = || s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part"));
     let parent = |sql: &str| match node(sql)? {
         NodeEnum::CreateStmt(c) if c.partbound.is_some() => match c.inh_relations.first()?.node.as_ref()? {
@@ -149,23 +146,39 @@ fn pieces(s: &Schema) -> BTreeMap<QName, (QName, Box<IndexStmt>)> {
     let mut out = BTreeMap::new();
     for (name, i, table, shape) in &indexes {
         let Some(above) = parents.get(table) else { continue };
-        if let Some((whole, ..)) = indexes.iter().find(|(.., t, x)| t == above && x == shape && x.is_some()) {
+        // One written `ON ONLY` its table takes only what is attached to it.
+        let makes = |i: &IndexStmt| i.relation.as_ref().is_some_and(|r| r.inh);
+        if let Some((whole, ..)) = indexes.iter().find(|(_, w, t, x)| t == above && makes(w) && x == shape && x.is_some()) {
             out.insert(name.clone(), (whole.clone(), i.clone()));
         }
     }
     out
 }
 
-/// Leaves out the pieces that PostgreSQL would call the same: the index of the partitioned table makes them.
-pub(super) fn without_usual_pieces(s: &mut Schema) {
-    let usual: BTreeSet<QName> = pieces(s).into_iter().filter(|(q, (_, i))| is_usual(&q.name, i)).map(|(q, _)| q).collect();
-    if !usual.is_empty() {
-        s.opaque.retain(|o| o.kind != "table-part" || !index_of(&o.sql).is_some_and(|(q, _)| usual.contains(&q)));
+/// The name of a piece counts only where both sides say one: PostgreSQL gives the others, and they are not read.
+pub(super) fn names_on_both(project: &mut Schema, db: &mut Schema, base: [&mut Schema; 2]) {
+    let (p, d) = (pieces(project), pieces(db));
+    if p.is_empty() && d.is_empty() {
+        return;
+    }
+    let there = |s: &Schema| -> BTreeSet<QName> { s.opaque.iter().filter(|o| o.kind == "table").filter_map(|o| o.name.clone()).collect() };
+    // A table on one side only is shown as it is.
+    let both: BTreeSet<QName> = there(project).intersection(&there(db)).cloned().collect();
+    let table = |i: &IndexStmt| i.relation.as_ref().map(qname);
+    let alone = |mine: &Pieces, other: &Pieces| -> Vec<QName> {
+        let said = |q: &QName, whole: &QName, i: &IndexStmt| other.contains_key(q) || (!is_usual(&q.name, i) && other.values().any(|(w, x)| w == whole && table(x) == table(i)));
+        mine.iter().filter(|(q, (whole, i))| table(i).is_some_and(|t| both.contains(&t)) && !said(q, whole, i)).map(|(q, _)| q.clone()).collect()
+    };
+    let gone: BTreeSet<QName> = alone(&p, &d).into_iter().chain(alone(&d, &p)).collect();
+    if !gone.is_empty() {
+        for s in [project, db].into_iter().chain(base) {
+            s.opaque.retain(|o| o.kind != "table-part" || !index_of(&o.sql).is_some_and(|(q, _)| gone.contains(&q)));
+        }
     }
 }
 
 /// Moves the index of a partitioned table after its pieces.
-fn wholes_last<T>(made: &mut Vec<T>, sql: &dyn Fn(&T) -> &str, pieces: &BTreeMap<QName, (QName, Box<IndexStmt>)>) {
+fn wholes_last<T>(made: &mut [T], sql: &dyn Fn(&T) -> &str, pieces: &Pieces) {
     let mut names: Vec<Option<QName>> = made.iter().map(|x| index_of(sql(x)).map(|(q, _)| q)).collect();
     let last = |names: &[Option<QName>], at: usize| {
         let whole = names[at].as_ref()?;

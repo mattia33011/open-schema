@@ -87,7 +87,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   oppure sostituiscono, estendono o saltano quella esistente. Trigger e procedure non vengono convertiti.
   L'importazione è un solo passo, che puoi annullare.
 
-<!-- Databases (PostgreSQL) @94a79b9052 -->
+<!-- Databases (PostgreSQL) @06c1f27685 -->
 ## Database (PostgreSQL)
 
 - **I datasource** sono personali: `datasources.yaml` nella tua cartella di configurazione
@@ -130,7 +130,7 @@ stesso su richiesta. Si installano solo pacchetti firmati con la chiave del prog
   quello che PostgreSQL dà da solo. È una differenza solo quando sia il Progetto sia il database ne hanno uno.
 - **L'indice di una partizione con un nome tutto suo** (dalla versione 0.2.0) è scritto nel file della partizione, come
   ogni indice: `CREATE INDEX my_name ON orders_2026 (customer_id);`. Quando è uguale a uno della tabella partizionata,
-  ne è un pezzo. Un nome che ha solo il database non è una differenza.
+  ne è un pezzo. Come sopra, il nome è una differenza solo quando lo hanno entrambi.
 
 <!-- SQLite @1f99b463ba -->
 ## SQLite

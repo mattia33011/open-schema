@@ -135,7 +135,7 @@ does the same on request. Only packages signed with the project's key are instal
   that PostgreSQL gives by itself. It is a difference only when the Project and the database both have one.
 - **The index of a partition with a name of its own** (from version 0.2.0) is written in the file of the partition, as
   any index: `CREATE INDEX my_name ON orders_2026 (customer_id);`. When it is like one of the partitioned table, it is
-  a piece of that. A name that only the database has is not a difference.
+  a piece of that. As above, its name is a difference only when both have one.
 
 ## SQLite
 

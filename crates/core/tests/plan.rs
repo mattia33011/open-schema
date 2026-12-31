@@ -2078,25 +2078,13 @@ fn the_index_of_a_partition_is_a_piece_with_its_name() {
     let made = whole_sql(&format!("{p} {whole}"), &project);
     let renames: Vec<&String> = made.iter().filter(|s| s.contains("INDEX")).collect();
     assert!(renames.len() == 2 && renames[0].contains("'s.a_whole'::regclass AND i.indrelid = 's.p1'::regclass), 'm1')") && renames[1].contains("'s.m1'::regclass AND i.indrelid = 's.p11'::regclass), 'M 11')"), "{made:#?}");
-    // One with the usual name is not a difference; one that is not a piece is.
+    // The name counts where both sides have one; an index that is not a piece always does.
     let changes = |db: &str, project: &str| compare(&sch(project), &sch(db), None, &opts(&ds(""))).changes.len();
     let base = format!("{p} {parts} {whole}");
     assert_eq!(changes(&base, &format!("{base} CREATE INDEX p1_lower_expr_idx1 ON s.p1 (lower(b::text), (a + b));")), 0);
     assert_eq!(changes(&base, &format!("{base} CREATE INDEX p1_b_idx ON s.p1 (b);")), 1);
-    assert_eq!(changes(&base, &project), 2);
+    assert_eq!([changes(&base, &project), changes(&project, &base), changes(&project, &project.replace("INDEX m1", "INDEX m2"))], [0, 0, 1]);
     // Attached one by one, those with a name of their own stay.
     let only = format!("{p} {parts} {} {} ALTER INDEX s.m1 ATTACH PARTITION s.\"M 11\"; ALTER INDEX s.a_whole ATTACH PARTITION s.m1;", whole.replace("ON s.p", "ON ONLY s.p"), named.replace("ON s.p1 ", "ON ONLY s.p1 "));
     assert_eq!(changes(&only, &project), 0);
-    // The database has a name that the Project does not say.
-    let attached = |q: &str, name: &str| open_schema_core::compare::PlainTable {
-        table: open_schema_core::model::Table::new(QName::new("s", q)),
-        options: vec![],
-        attached: Some(open_schema_core::compare::Attached { statement: format!("ALTER TABLE ONLY s.p ATTACH PARTITION s.{q}"), from_parent: vec![name.into()], instants: false, text: vec![] }),
-    };
-    let plain = [attached("p1", "m1"), attached("p11", "M 11")];
-    for (project, left) in [(&base, 0), (&project, 2)] {
-        let mut db = sch(&format!("{p} {parts} {whole} {named}"));
-        open_schema_core::compare::follow_project(&sch(project), None, &mut db, &plain);
-        assert_eq!(db.opaque.iter().filter(|o| o.sql.contains("INDEX m1") || o.sql.contains("M 11")).count(), left);
-    }
 }
