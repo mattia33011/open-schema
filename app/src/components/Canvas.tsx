@@ -393,11 +393,13 @@ export function Canvas({ tables, layout, bad, review, reading, reviewAt, reviewB
     const edges: Edge<FkData>[] = [];
     for (const t of tables) {
       const from = tkey(t);
-      for (const fk of t.foreign_keys) {
+      for (const [n, fk] of t.foreign_keys.entries()) {
         const to = qkey(fk.ref_table);
         if (!sizes.has(to)) continue;
         const toCols = refColumns(fk.ref_columns, byKey.get(to));
-        const id = `${from}:${fk.name}`;
+        // Two keys may have the same name while the Project has that error: with one id for both, React leaves lines behind.
+        const again = t.foreign_keys.slice(0, n).filter((x) => x.name === fk.name).length;
+        const id = `${from}:${fk.name}${again ? `:${again}` : ''}`;
         const a = pos(to), b = pos(from);
         const self = to === from; // self-reference: loop out of the right side
         const leftToRight = self || a.x + sizes.get(to)!.w / 2 < b.x + sizes.get(from)!.w / 2;
