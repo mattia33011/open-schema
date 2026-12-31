@@ -574,6 +574,7 @@ pub fn compare(project: &Schema, db: &Schema, base: Option<&Baseline>, o: &Compa
     }
 
     names_on_both(&mut s);
+    lang.settle_both(&mut s.p, &mut s.d, [&mut s.bp, &mut s.bd]);
 
     let mut cmp = Comparison { first: !has_base, ..Comparison::default() };
     let mut items: BTreeMap<ItemKey, [Option<Text>; 4]> = BTreeMap::new();

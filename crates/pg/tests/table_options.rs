@@ -830,6 +830,56 @@ fn an_index_attached_piece_by_piece_is_whole() {
     assert_eq!(changes(&pg, &sch(&format!("{tables} CREATE INDEX i ON public.p (b);")), &db), []);
 }
 
+/// The index of a partition that has a name of its own, and is a piece of the one of the partitioned table (#257).
+#[test]
+fn the_piece_of_an_index_keeps_its_name() {
+    let tables = "CREATE TABLE public.p (a int, b int) PARTITION BY RANGE (a); CREATE TABLE public.p1 PARTITION OF public.p FOR VALUES FROM (1) TO (10) PARTITION BY RANGE (b);
+        CREATE TABLE public.p11 PARTITION OF public.p1 DEFAULT; CREATE TABLE public.p2 PARTITION OF public.p FOR VALUES FROM (10) TO (20);";
+    let whole = "CREATE INDEX a_whole ON public.p (lower(b::text), a) INCLUDE (b);";
+    let named = "CREATE INDEX \"My 1\" ON public.p1 (lower(b::text), a) INCLUDE (b); CREATE INDEX z11 ON public.p11 (lower(b::text), a) INCLUDE (b);";
+    let tree = "SELECT string_agg(inhrelid::regclass || ' ' || inhparent::regclass, ', ' ORDER BY inhrelid::regclass::text) FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid WHERE c.relkind IN ('i', 'I')";
+    let want = "\"My 1\" a_whole, p2_lower_a_b_idx a_whole, z11 \"My 1\"";
+    for major in [15, 18] {
+        let Some(pg) = Pg::start_version(major, None) else { return };
+        let project = sch(&format!("{tables} {whole} {named}"));
+        let same = |name: &str, project: &Schema| assert_eq!(changes(&pg, project, &read_again(&pg, name).following(project, None).0), [], "{major} {name}");
+        // Read: only the names that someone gave.
+        let (outer, inner) = named.trim_end_matches(';').split_once("; ").unwrap();
+        let db = read(&pg, "one", &format!("{tables} {inner}; {outer}; {whole}")).schema;
+        assert_eq!(pg.value("one", tree), want);
+        let indexes: Vec<&str> = db.opaque.iter().filter(|o| o.sql.contains("INDEX")).map(|o| o.sql.as_str()).collect();
+        assert!(indexes.len() == 3 && !indexes.iter().any(|i| i.contains("p2")), "{indexes:?}");
+        // One that the Project does not say is not a difference, also with the usual name written.
+        same("one", &project);
+        same("one", &sch(&format!("{tables} {whole}")));
+        same("one", &sch(&format!("{tables} {whole} CREATE INDEX p2_lower_a_b_idx ON public.p2 (lower(b::text), a) INCLUDE (b);")));
+        // The script from the database, and the one from the Project.
+        for (name, from) in [("two", &db), ("three", &project)] {
+            read(&pg, name, &open_schema_core::ddl::full_script(from).unwrap().join("\n"));
+            assert_eq!(pg.value(name, tree), want, "{major} {name}");
+        }
+        // Applied where there is nothing, and where only the partitions are missing.
+        for (name, there) in [("four", ""), ("five", "CREATE TABLE public.p (a int, b int) PARTITION BY RANGE (a); CREATE INDEX a_whole ON public.p (lower(b::text), a) INCLUDE (b);")] {
+            let ds = pg.datasource("t", name);
+            let o = CompareOptions { ds: &ds, manage_grants: true, ignore: vec![], lint_errors: BTreeSet::new() };
+            let from = read(&pg, name, there).following(&project, None).0;
+            let cmp = compare(&project, &from, None, &o).unwrap();
+            let ids: Vec<String> = cmp.changes.iter().map(|c| c.id.clone()).collect();
+            let plan = open_schema_core::plan::plan(&project, &from, &cmp, &ids, &Default::default(), &o, Some(&major.to_string())).unwrap();
+            assert_eq!(plan.excluded, []);
+            let sql = plan.steps.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>().join("\n");
+            pg.psql(name, &format!("BEGIN;\n{sql}\nCOMMIT;")).unwrap_or_else(|e| panic!("{sql}: {e}"));
+            assert_eq!(pg.value(name, tree), want, "{major} {name} {sql}");
+            same(name, &project);
+        }
+        // Another index like it, which is not a piece, does not take its place.
+        let twice = read(&pg, "six", "CREATE TABLE public.p (a int, b int) PARTITION BY RANGE (a); CREATE TABLE public.p1 PARTITION OF public.p DEFAULT; CREATE INDEX i ON public.p (b); CREATE INDEX again ON public.p1 (b);").schema;
+        read(&pg, "seven", &open_schema_core::ddl::full_script(&twice).unwrap().join("\n"));
+        assert_eq!(pg.value("seven", "SELECT string_agg(indexname, ' ' ORDER BY indexname) FROM pg_indexes WHERE tablename = 'p1'"), "again p1_b_idx");
+        assert_eq!(changes(&pg, &twice, &read_again(&pg, "seven").following(&twice, None).0), []);
+    }
+}
+
 /// PostgreSQL computes the constants of a type and gives them back in its own form (#260).
 #[test]
 fn constants_that_postgres_computes_are_not_differences() {

@@ -216,6 +216,8 @@ pub trait CompareLanguage: Language {
     fn domains(&self, _s: &Schema) -> Domains {
         Domains::new()
     }
+    /// Leaves out what is a difference only when both sides, prepared, say it.
+    fn settle_both(&self, _project: &mut Schema, _db: &mut Schema, _base: [&mut Schema; 2]) {}
     /// Writes as one what a schema says in more statements than it needs, before it is compared.
     fn settle(&self, _s: &mut Schema) {}
     /// A type, a function or another object as compared.

@@ -158,6 +158,10 @@ impl CompareLanguage for Postgres {
         partitions::whole_indexes(s);
     }
 
+    fn settle_both(&self, project: &mut Schema, db: &mut Schema, base: [&mut Schema; 2]) {
+        partitions::names_on_both(project, db, base);
+    }
+
     fn domains(&self, s: &Schema) -> Domains {
         alike::domains(s)
     }
@@ -229,7 +233,7 @@ impl CompareLanguage for Postgres {
         let (schema, comments) = comments::last(schema);
         let (mut schema, of_parts) = part_comments::last(&schema);
         partitions::whole_indexes(&mut schema);
-        let mut script = script::full_script(&schema);
+        let mut script = partitions::script(&schema, script::full_script(&schema));
         script.extend(comments.into_iter().chain(of_parts));
         script.into_iter().flat_map(|s| write::storage_apart(&s).map_or(vec![s], |(create, later)| std::iter::once(create).chain(later).collect())).collect()
     }
@@ -270,7 +274,7 @@ impl ScriptLanguage for Postgres {
             Some((create, later)) => std::iter::once(create).chain(later).map(|sql| Step { sql, ..s.clone() }).collect(),
             None => vec![s],
         };
-        Plan { steps: steps.into_iter().flat_map(apart).collect(), excluded, ..Plan::default() }
+        Plan { steps: partitions::plan(to, steps.into_iter().flat_map(apart).collect()), excluded, ..Plan::default() }
     }
 
     fn about_tables(&self, sql: &str) -> Vec<QName> {

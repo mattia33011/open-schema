@@ -2061,3 +2061,30 @@ fn a_not_null_has_the_name_it_was_given() {
     assert_eq!(synced(&named("x"), &named("y")), Some("x".into()));
     assert_eq!(synced(&typed, &named("y")), Some("y".into()));
 }
+
+#[test]
+fn the_index_of_a_partition_is_a_piece_with_its_name() {
+    let p = "CREATE TABLE s.p (a int, b int) PARTITION BY RANGE (a);";
+    let parts = "CREATE TABLE s.p1 PARTITION OF s.p FOR VALUES FROM (1) TO (2) PARTITION BY RANGE (b); CREATE TABLE s.p11 PARTITION OF s.p1 DEFAULT;";
+    let whole = "CREATE INDEX a_whole ON s.p (lower(b::text), (a + b));";
+    let named = "CREATE INDEX m1 ON s.p1 (lower(b::text), (a + b)); CREATE INDEX \"M 11\" ON s.p11 (lower(b::text), (a + b));";
+    let project = format!("{p} {parts} {whole} {named}");
+    let order = |v: &[String]| -> Vec<String> { v.iter().filter(|s| s.contains("INDEX")).map(|s| s.split(" ON ").next().unwrap().replace("CREATE INDEX ", "")).collect() };
+    // Made before what they are pieces of.
+    let first = ["\"M 11\"", "m1", "a_whole"];
+    assert_eq!(order(&open_schema_core::ddl::full_script(&sch(&project)).unwrap()), first);
+    assert_eq!(order(&whole_sql("", &project)), first);
+    // Where the whole one is there already, a new partition has its piece: it takes the name, from the top down.
+    let made = whole_sql(&format!("{p} {whole}"), &project);
+    let renames: Vec<&String> = made.iter().filter(|s| s.contains("INDEX")).collect();
+    assert!(renames.len() == 2 && renames[0].contains("'s.a_whole'::regclass AND i.indrelid = 's.p1'::regclass), 'm1')") && renames[1].contains("'s.m1'::regclass AND i.indrelid = 's.p11'::regclass), 'M 11')"), "{made:#?}");
+    // The name counts where both sides have one; an index that is not a piece always does.
+    let changes = |db: &str, project: &str| compare(&sch(project), &sch(db), None, &opts(&ds(""))).changes.len();
+    let base = format!("{p} {parts} {whole}");
+    assert_eq!(changes(&base, &format!("{base} CREATE INDEX p1_lower_expr_idx1 ON s.p1 (lower(b::text), (a + b));")), 0);
+    assert_eq!(changes(&base, &format!("{base} CREATE INDEX p1_b_idx ON s.p1 (b);")), 1);
+    assert_eq!([changes(&base, &project), changes(&project, &base), changes(&project, &project.replace("INDEX m1", "INDEX m2"))], [0, 0, 1]);
+    // Attached one by one, those with a name of their own stay.
+    let only = format!("{p} {parts} {} {} ALTER INDEX s.m1 ATTACH PARTITION s.\"M 11\"; ALTER INDEX s.a_whole ATTACH PARTITION s.m1;", whole.replace("ON s.p", "ON ONLY s.p"), named.replace("ON s.p1 ", "ON ONLY s.p1 "));
+    assert_eq!(changes(&only, &project), 0);
+}

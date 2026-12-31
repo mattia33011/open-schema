@@ -92,6 +92,8 @@ pub struct Relation {
     pub indexes: Vec<String>,
     /// Of a partition: the keys and indexes that belong to those of its parent, `(name, statement)`.
     pub from_parent: Vec<(String, String)>,
+    /// Of these, the indexes with a name that PostgreSQL did not give.
+    pub named_pieces: Vec<String>,
     /// `pg_get_triggerdef`, each with what disables it.
     pub triggers: Vec<String>,
     pub grants: Vec<GrantRow>,
@@ -439,7 +441,7 @@ pub fn statements(cat: &Catalog) -> Vec<(String, String)> {
         for k in r.constraints.iter().filter(|k| (child || later(k) || (k.kind == 'f' && !k.only_text())) && !k.inherited) {
             add(&label, format!("ALTER TABLE {q} ADD CONSTRAINT {} {};", quote_ident(&k.name), k.definition()));
         }
-        for i in &r.indexes {
+        for i in r.indexes.iter().chain(r.named_pieces.iter().filter(|_| child)) {
             add(&label, format!("{i};"));
         }
         for t in &r.triggers {
@@ -684,6 +686,7 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
             constraints: vec![],
             indexes: vec![],
             from_parent: vec![],
+            named_pieces: vec![],
             triggers: vec![],
             grants: vec![],
             policies: vec![],
@@ -757,13 +760,22 @@ async fn read_catalog(tx: &Transaction<'_>, ds: &Datasource, grants: bool, warni
         }
     }
     // What a partition has because its parent has it. A foreign key to a partitioned table has one for each of its partitions, on the same table.
-    let from_parent = "SELECT k.conrelid, k.conname::text, format('ALTER TABLE %s ADD CONSTRAINT %I %s', k.conrelid::regclass, k.conname, pg_get_constraintdef(k.oid)) \
+    let from_parent = "SELECT k.conrelid, k.conname::text, format('ALTER TABLE %s ADD CONSTRAINT %I %s', k.conrelid::regclass, k.conname, pg_get_constraintdef(k.oid)), NULL::text \
         FROM pg_constraint k JOIN pg_constraint up ON up.oid = k.conparentid AND up.conrelid <> k.conrelid WHERE k.contype IN ('p', 'u', 'x', 'f') \
-        UNION ALL SELECT i.indrelid, ic.relname::text, pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
+        UNION ALL SELECT i.indrelid, ic.relname::text, regexp_replace(pg_get_indexdef(i.indexrelid), '^(CREATE (UNIQUE )?INDEX (\"([^\"]|\"\")*\"|[^ ]+) ON )ONLY ', CASE WHEN i.indisvalid THEN '\\1' ELSE '\\1ONLY ' END), \
+        (SELECT string_agg(a.attname, '_' ORDER BY a.attnum) FROM pg_attribute a WHERE a.attrelid = i.indexrelid) FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid \
         WHERE ic.relispartition AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x')) ORDER BY 1, 2";
     for r in rows(tx, from_parent).await? {
         if let Some(&i) = idx.get(&r.get::<_, u32>(0)) {
-            cat.relations[i].from_parent.push((r.get(1), r.get(2)));
+            let (r, (name, def, columns)) = (&mut cat.relations[i], (r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, Option<String>>(3)));
+            // PostgreSQL adds a number when the name is taken.
+            let usual = columns.as_ref().is_none_or(|c| name.strip_prefix(&object_name(&r.name.name, c, "idx")).is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())));
+            // Next to another like it, which must not take its place.
+            let what = |def: &str| def.split_once(" ON ").map(|(_, what)| what.to_string());
+            if !usual || (columns.is_some() && r.indexes.iter().any(|i| what(i) == what(&def))) {
+                r.named_pieces.push(def.clone());
+            }
+            r.from_parent.push((name, def));
         }
     }
     for r in rows(tx, "SELECT t.tgrelid, pg_get_triggerdef(t.oid), t.tgenabled::text, t.tgname::text FROM pg_trigger t WHERE NOT t.tgisinternal AND t.tgparentid = 0 ORDER BY t.tgrelid, t.tgname").await? {
@@ -985,7 +997,7 @@ mod tests {
     }
 
     fn relation(name: QName) -> Relation {
-        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], from_parent: vec![], triggers: vec![], grants: vec![], policies: vec![], row_security: (false, false), options: TableOptions::default() }
+        Relation { name, unlogged: false, owner: "postgres".into(), comment: None, partition_by: None, partition_of: None, view: None, columns: vec![], constraints: vec![], indexes: vec![], from_parent: vec![], named_pieces: vec![], triggers: vec![], grants: vec![], policies: vec![], row_security: (false, false), options: TableOptions::default() }
     }
 
     #[test]
