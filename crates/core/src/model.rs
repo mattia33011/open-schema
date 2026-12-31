@@ -118,6 +118,10 @@ pub struct Constraint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "ts", ts(optional, as = "Option<Vec<String>>"))]
     pub native_options: Vec<String>,
+    /// `COMMENT ON` it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub comment: Option<String>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -146,6 +150,10 @@ pub struct ForeignKey {
     pub deferrable: bool,
     pub initially_deferred: bool,
     pub not_valid: bool,
+    /// `COMMENT ON` it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub comment: Option<String>,
     pub annotations: Vec<Annotation>,
 }
 
@@ -159,6 +167,10 @@ pub struct Index {
     pub columns: Vec<String>,
     /// Canonical `CREATE INDEX …` statement (deparsed, without the trailing `;`).
     pub definition: String,
+    /// `COMMENT ON` it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub comment: Option<String>,
     pub annotations: Vec<Annotation>,
 }
 

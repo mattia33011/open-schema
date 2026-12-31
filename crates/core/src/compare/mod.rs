@@ -242,7 +242,7 @@ fn table_text(lang: &dyn CompareLanguage, t: &Table, owner: bool) -> String {
 }
 
 /// The columns of the primary key; empty when it has none.
-fn primary_key(lang: &dyn CompareLanguage, s: &Schema, table: &QName) -> Vec<String> {
+pub(crate) fn primary_key(lang: &dyn CompareLanguage, s: &Schema, table: &QName) -> Vec<String> {
     if !s.tables.contains_key(table) {
         let stmts: Vec<&Opaque> = s.opaque.iter().filter(|o| matches!(o.kind.as_str(), "table" | "table-part") && o.name.as_ref() == Some(table)).collect();
         return lang.text_primary_key(&stmts);
@@ -264,18 +264,25 @@ fn comparable_foreign_key(lang: &dyn CompareLanguage, s: &Schema, f: &ForeignKey
 pub(crate) fn parts(lang: &dyn CompareLanguage, s: &Schema, domains: &Domains, t: &Table, owner: bool) -> BTreeMap<Part, Text> {
     let mut m = BTreeMap::new();
     let k = lang.comparable_table(t, domains);
+    let said = |index: bool, name: &str, comment: &Option<String>, text: Text| match comment {
+        Some(c) => {
+            let c = lang.write_part_comment(&t.name, index, name, c);
+            Text { norm: format!("{}\n{c}", text.norm), show: format!("{}\n{c}", text.show) }
+        }
+        None => text,
+    };
     for (c, k) in t.columns.iter().zip(&k.columns) {
         m.insert(Part::Column { name: c.name.clone() }, Text { norm: column_text(lang, &t.name, k), show: column_text(lang, &t.name, c) });
     }
     for (c, k) in t.constraints.iter().zip(&k.constraints) {
-        m.insert(Part::Constraint { name: c.name.clone() }, Text { norm: lang.write_constraint(k), show: lang.write_constraint(c) });
+        m.insert(Part::Constraint { name: c.name.clone() }, said(false, &c.name, &c.comment, Text { norm: lang.write_constraint(k), show: lang.write_constraint(c) }));
     }
     for f in &t.foreign_keys {
         let full = comparable_foreign_key(lang, s, f);
-        m.insert(Part::ForeignKey { name: f.name.clone() }, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) });
+        m.insert(Part::ForeignKey { name: f.name.clone() }, said(false, &f.name, &f.comment, Text { norm: lang.write_foreign_key(&t.name, &full), show: lang.write_foreign_key(&t.name, f) }));
     }
     for (i, k) in t.indexes.iter().zip(&k.indexes) {
-        m.insert(Part::Index { name: i.name.clone() }, Text { norm: k.definition.clone(), show: i.definition.clone() });
+        m.insert(Part::Index { name: i.name.clone() }, said(true, &i.name, &i.comment, Text { norm: k.definition.clone(), show: i.definition.clone() }));
     }
     if let Some(p) = props_text(lang, t, owner) {
         m.insert(Part::Props, Text::same(p));

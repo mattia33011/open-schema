@@ -86,13 +86,13 @@ fn table() -> impl Strategy<Value = Table> {
             t.owner = owner.map(str::to_string);
             t.annotations = anns;
             if pk && !picked.is_empty() {
-                t.constraints.push(Constraint { native_options: vec![], name: "pk".into(), kind: ConstraintKind::PrimaryKey { columns: picked.clone() }, annotations: cons_anns.clone() });
+                t.constraints.push(Constraint { native_options: vec![], name: "pk".into(), kind: ConstraintKind::PrimaryKey { columns: picked.clone() }, comment: None, annotations: cons_anns.clone() });
             }
             if uq && !picked.is_empty() {
-                t.constraints.push(Constraint { native_options: vec![], name: "Uq 1".into(), kind: ConstraintKind::Unique { columns: picked.clone(), nulls_not_distinct: pk }, annotations: vec![] });
+                t.constraints.push(Constraint { native_options: vec![], name: "Uq 1".into(), kind: ConstraintKind::Unique { columns: picked.clone(), nulls_not_distinct: pk }, comment: None, annotations: vec![] });
             }
             if ck {
-                t.constraints.push(Constraint { native_options: vec![], name: "ck".into(), kind: ConstraintKind::Check { expr: "1 + 2 > 0".into() }, annotations: vec![] });
+                t.constraints.push(Constraint { native_options: vec![], name: "ck".into(), kind: ConstraintKind::Check { expr: "1 + 2 > 0".into() }, comment: None, annotations: vec![] });
             }
             if fk && !picked.is_empty() {
                 t.foreign_keys.push(ForeignKey {
@@ -106,7 +106,7 @@ fn table() -> impl Strategy<Value = Table> {
                     deferrable: pk,
                     initially_deferred: pk && uq,
                     not_valid: ck,
-                    annotations: cons_anns,
+                    comment: None, annotations: cons_anns,
                 });
                 let mut ix = index_def(&name, "ix fk", uq, &picked);
                 ix.annotations = vec![Annotation::new("@note indice")];

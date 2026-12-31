@@ -407,7 +407,7 @@ pub(super) fn key(stmts: &[&Opaque], primary_key: &dyn Fn(&QName) -> Vec<String>
     let comment = |c: &Column| c.comment.as_ref().map(|x| format!(" -- {x:?}")).unwrap_or_default();
     let mut lines = vec![format!("{q} {:?} {:?}", t.owner, t.comment)];
     lines.extend(t.columns.iter().map(|c| write::column_line(c) + &comment(c)));
-    let mut parts: Vec<String> = t.constraints.iter().map(write::constraint_line).chain(t.foreign_keys.iter().map(|f| write::fk_statement(&q, f))).chain(t.indexes.iter().map(|i| i.definition.clone())).chain(extras).collect();
+    let mut parts: Vec<String> = t.constraints.iter().map(write::constraint_line).chain(t.foreign_keys.iter().map(|f| write::fk_statement(&q, f))).chain(t.indexes.iter().map(|i| i.definition.clone())).chain(extras).chain(write::part_comments(&t)).collect();
     parts.sort();
     lines.extend(parts);
     Some(lines.join("\n"))

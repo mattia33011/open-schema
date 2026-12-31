@@ -168,9 +168,9 @@ pub fn assemble(files: Vec<(String, Vec<Stmt>)>) -> (Schema, Vec<Issue>) {
             schema.opaque.push(Opaque { kind: "other".into(), name: None, sql, annotations, source: Some(file.clone()) });
         }
     }
-    super::part_comments::resolve(&mut schema);
     let Schema { tables, opaque, .. } = &mut schema;
     opaque.retain(|o| o.name.is_some() || !o.sql.to_uppercase().contains("USING INDEX") || !key_from_index(tables, &o.sql));
+    super::part_comments::resolve(&mut schema);
     (schema, issues)
 }
 
@@ -190,7 +190,7 @@ fn key_from_index(tables: &mut std::collections::BTreeMap<QName, Table>, sql: &s
             _ => return None,
         };
         let i = t.indexes.remove(at);
-        t.constraints.push(Constraint { native_options: vec![], name: if c.conname.is_empty() { i.name } else { c.conname.clone() }, kind, annotations: i.annotations });
+        t.constraints.push(Constraint { native_options: vec![], name: if c.conname.is_empty() { i.name } else { c.conname.clone() }, kind, comment: i.comment, annotations: i.annotations });
         Some(())
     };
     run().is_some()

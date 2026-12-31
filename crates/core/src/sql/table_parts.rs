@@ -133,7 +133,7 @@ pub(super) fn key(o: &Opaque, s: &Schema, domains: &Domains) -> Option<String> {
 fn expressions(parts: Vec<(String, String)>, q: &QName, s: &Schema, domains: &Domains) -> Vec<String> {
     let mut t = s.tables.get(q).cloned().unwrap_or_else(|| Table::new(q.clone()));
     t.indexes.clear();
-    t.constraints = parts.into_iter().map(|(name, e)| Constraint { name, kind: ConstraintKind::Check { expr: own_columns(e, q) }, annotations: vec![], native_options: vec![] }).collect();
+    t.constraints = parts.into_iter().map(|(name, e)| Constraint { name, kind: ConstraintKind::Check { expr: own_columns(e, q) }, comment: None, annotations: vec![], native_options: vec![] }).collect();
     alike::table(&t, domains).constraints.iter().map(|c| match &c.kind {
         ConstraintKind::Check { expr } => format!("{} {expr}", c.name),
         _ => String::new(),

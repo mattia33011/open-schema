@@ -91,11 +91,19 @@ export type Constraint = { name: string, kind: ConstraintKind,
 /**
  * What only the native dialect has, as written in it (e.g. `ON CONFLICT REPLACE`). For PostgreSQL only `NOT VALID` of a check.
  */
-native_options?: Array<string>, annotations: Array<Annotation>, };
+native_options?: Array<string>, 
+/**
+ * `COMMENT ON` it.
+ */
+comment?: string, annotations: Array<Annotation>, };
 
 export type FkAction = "NoAction" | "Restrict" | "Cascade" | "SetNull" | "SetDefault";
 
-export type ForeignKey = { name: string, columns: Array<string>, ref_table: QName, ref_columns: Array<string>, on_delete: FkAction, on_update: FkAction, match_full: boolean, deferrable: boolean, initially_deferred: boolean, not_valid: boolean, annotations: Array<Annotation>, };
+export type ForeignKey = { name: string, columns: Array<string>, ref_table: QName, ref_columns: Array<string>, on_delete: FkAction, on_update: FkAction, match_full: boolean, deferrable: boolean, initially_deferred: boolean, not_valid: boolean, 
+/**
+ * `COMMENT ON` it.
+ */
+comment?: string, annotations: Array<Annotation>, };
 
 export type Index = { name: string, unique: boolean, 
 /**
@@ -105,7 +113,11 @@ columns: Array<string>,
 /**
  * Canonical `CREATE INDEX …` statement (deparsed, without the trailing `;`).
  */
-definition: string, annotations: Array<Annotation>, };
+definition: string, 
+/**
+ * `COMMENT ON` it.
+ */
+comment?: string, annotations: Array<Annotation>, };
 
 export type Table = { name: QName, columns: Array<Column>, constraints: Array<Constraint>, foreign_keys: Array<ForeignKey>, indexes: Array<Index>, comment: string | null, owner: string | null, 
 /**
