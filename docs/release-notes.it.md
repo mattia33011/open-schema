@@ -1,9 +1,9 @@
-Ora l'app funziona anche con SQLite, accanto a PostgreSQL.
+L'app è più bella e più facile da leggere, e Applica conosce meglio PostgreSQL.
 
-- *Nuovo Progetto* chiede il database. Un Progetto SQLite ha diagrammi, documentazione, Sincronizza, Applica e la revisione dei coding agent.
-- Prima di ricostruire una tabella SQLite, Applica controlla le righe, copia il database e mostra che cosa si perde.
-- Un Progetto SQLite richiede questa versione: quelle precedenti, fino alla 0.1.4, lo aprono come PostgreSQL.
-- PostgreSQL: Sincronizza e Applica capiscono molti più casi, con meno differenze false.
-- *Analizza* chiede all'agente il rapporto nella tua lingua.
+- I diagrammi si aprono dove sono le relazioni, con testi più grandi e tabelle più facili da distinguere. Anche la Documentazione ha un nuovo aspetto.
+- *Ambienti*: li crei nell'app, con colore, datasource e protezione. Un datasource si collega dal menu dell'ambiente.
+- PostgreSQL: policy, sicurezza delle righe, regole e statistiche sono confrontate e applicate, con i loro commenti e con i trigger disattivati.
+- SQLite: `open-schema migrate` scrive le migrazioni Flyway.
+- Cambiando diagramma non restano più linee collegate a nulla.
 
 Sviluppo iniziale: tieni il tuo Progetto in Git.

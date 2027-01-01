@@ -1,9 +1,9 @@
-The app now works with SQLite too, beside PostgreSQL.
+The app looks better and is easier to read, and Apply knows more of PostgreSQL.
 
-- *New Project* asks for the database. A SQLite Project has diagrams, documentation, Sync, Apply and review by coding agents.
-- Before Apply makes a SQLite table again, it looks at your rows, copies the database and shows what will be lost.
-- A SQLite Project needs this version: older ones, up to 0.1.4, open it as PostgreSQL.
-- PostgreSQL: Sync and Apply understand many more cases, with fewer false differences.
-- *Analyze* asks the agent for the report in your language.
+- Diagrams open where the relations are, with larger text and tables that are easier to tell apart. The Documentation has a new look too.
+- *Environments*: create them in the app, with a color, a datasource and protection. A datasource is connected from the environment menu.
+- PostgreSQL: policies, row level security, rules and statistics are compared and applied, with their comments and with triggers that are disabled.
+- SQLite: `open-schema migrate` writes Flyway migrations.
+- Changing diagram no longer leaves lines linked to nothing.
 
 Early development: keep your Project in Git.

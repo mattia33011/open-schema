@@ -1,9 +1,9 @@
-L'application fonctionne maintenant aussi avec SQLite, en plus de PostgreSQL.
+L'application est plus belle et plus facile à lire, et appliquer connaît mieux PostgreSQL.
 
-- *Nouveau Projet* demande la base de données. Un Projet SQLite a les diagrammes, la documentation, la synchronisation, l'application des changements et la revue des agents.
-- Avant de reconstruire une table SQLite, l'application vérifie les lignes, copie la base et montre ce qui sera perdu.
-- Un Projet SQLite demande cette version : les précédentes, jusqu'à la 0.1.4, l'ouvrent comme PostgreSQL.
-- PostgreSQL : synchroniser et appliquer comprennent beaucoup plus de cas, avec moins de fausses différences.
-- *Analyser* demande à l'agent le rapport dans votre langue.
+- Les diagrammes s'ouvrent là où sont les relations, avec des textes plus grands et des tables plus faciles à distinguer. La Documentation a aussi un nouvel aspect.
+- *Environnements* : vous les créez dans l'application, avec une couleur, une datasource et une protection. Une datasource se connecte depuis le menu de l'environnement.
+- PostgreSQL : les policies, la sécurité au niveau des lignes, les règles et les statistiques sont comparées et appliquées, avec leurs commentaires et avec les triggers désactivés.
+- SQLite : `open-schema migrate` écrit les migrations Flyway.
+- Changer de diagramme ne laisse plus de lignes reliées à rien.
 
 Début de développement : gardez votre Projet dans Git.
